@@ -135,6 +135,8 @@ type Bot struct {
 	// scans keeps the latest discovery results per user so that the
 	// "pick a device" buttons can refer to them by index.
 	scans *scanRegistry
+	// link tracks whether Telegram is reachable (link.go).
+	link *link
 	// callbacks routes stateless callback queries by data prefix.
 	callbacks *callbackRegistry
 	// wizard implements the cold-start onboarding dialogue.
@@ -184,6 +186,12 @@ func New(cfg *config.Config, deps Deps) (*Bot, error) {
 		bot.WithDefaultHandler(b.onUpdate),
 		bot.WithAllowedUpdates(bot.AllowedUpdates{"message", "callback_query"}),
 		bot.WithErrorsHandler(func(err error) {
+			// While Telegram is known to be unreachable every poll fails;
+			// the outage itself is logged once by the link watcher.
+			if isNetworkError(err) && b.link.offline() {
+				b.log.Debug("telegram: update polling error while offline", "err", err)
+				return
+			}
 			b.log.Warn("telegram: update polling error", "err", err)
 		}),
 	)
@@ -209,6 +217,7 @@ func newBot(cfg *config.Config, deps Deps, a api) *Bot {
 		log:   logger.With("component", "telegram"),
 		http:  &http.Client{Timeout: 60 * time.Second},
 		scans: newScanRegistry(),
+		link:  &link{},
 		now:   time.Now,
 	}
 	b.fsm = fsm.New(&dialogStore{repo: deps.Repos.DialogStates})
@@ -219,8 +228,9 @@ func newBot(cfg *config.Config, deps Deps, a api) *Bot {
 	return b
 }
 
-// Run publishes the localized command list and polls for updates until ctx
-// is cancelled. It returns nil on cancellation.
+// Run publishes the localized command list, watches the connection to
+// Telegram (link.go) and polls for updates until ctx is cancelled. It
+// returns nil on cancellation.
 func (b *Bot) Run(ctx context.Context) error {
 	b.setCommands(ctx)
 	if me, err := b.api.GetMe(ctx); err != nil {
@@ -228,18 +238,42 @@ func (b *Bot) Run(ctx context.Context) error {
 	} else {
 		b.log.Info("telegram: bot identified", "username", me.Username, "id", me.ID)
 	}
+	var watcher sync.WaitGroup
+	if b.delivery() {
+		watcher.Add(1)
+		go func() {
+			defer watcher.Done()
+			b.watchLink(ctx)
+		}()
+	}
 	b.log.Info("telegram: polling started")
 	b.api.Start(ctx)
+	watcher.Wait()
 	b.log.Info("telegram: polling stopped")
 	return nil
 }
 
-// Send implements domain.Notifier: plain text with an optional inline keyboard.
+// Send implements domain.Notifier: plain text with an optional inline
+// keyboard. When notifications go through the outbox, one that cannot reach
+// Telegram, or that comes while older ones still wait, is kept and delivered
+// with the digest once Telegram answers again (link.go); the caller then gets
+// nil because the notification is not lost.
 func (b *Bot) Send(ctx context.Context, chatID int64, text string, buttons [][]domain.InlineButton) error {
 	if chatID == 0 {
 		return errors.New("telegram: notifier: chat id is zero")
 	}
-	return b.sendText(ctx, chatID, text, keyboardFrom(buttons))
+	if !b.delivery() {
+		return b.sendText(ctx, chatID, text, keyboardFrom(buttons))
+	}
+	if b.link.holding() {
+		return b.keep(ctx, chatID, text, buttons)
+	}
+	err := b.sendText(ctx, chatID, text, keyboardFrom(buttons))
+	if err == nil || !isNetworkError(err) {
+		return err
+	}
+	b.linkFailed(ctx, err)
+	return b.keep(ctx, chatID, text, buttons)
 }
 
 // --- Telegram API helpers ---------------------------------------------------

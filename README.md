@@ -7,6 +7,9 @@
 Telegram home-management bot: rent and utility reminders, meter readings,
 bills with optional receipt OCR (local Ollama), monthly reports, and
 inverter monitoring over the local network (Deye / Solarman / Modbus TCP).
+Notifications that cannot reach Telegram (no internet, the server restarting
+after a power cut) are kept in the database and delivered as one digest,
+with the outages and what happened meanwhile, once the connection is back.
 
 * Go 1.27.1 · PostgreSQL 18.6 · Alpine-only Docker images
 * Languages: English (default), Ukrainian, Russian

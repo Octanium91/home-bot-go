@@ -1,0 +1,415 @@
+package telegram
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-telegram/bot"
+
+	"github.com/Octanium91/home-bot-go/internal/domain"
+)
+
+// --- in-memory delivery repositories -------------------------------------------
+
+type memOutbox struct {
+	mu   sync.Mutex
+	next int64
+	msgs []*domain.OutboxMessage
+}
+
+func (r *memOutbox) Add(_ context.Context, m *domain.OutboxMessage) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.next++
+	m.ID = r.next
+	cp := *m
+	r.msgs = append(r.msgs, &cp)
+	return nil
+}
+
+func (r *memOutbox) List(context.Context) ([]*domain.OutboxMessage, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]*domain.OutboxMessage, 0, len(r.msgs))
+	for _, m := range r.msgs {
+		cp := *m
+		out = append(out, &cp)
+	}
+	return out, nil
+}
+
+func (r *memOutbox) Delete(_ context.Context, ids []int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	drop := map[int64]bool{}
+	for _, id := range ids {
+		drop[id] = true
+	}
+	var kept []*domain.OutboxMessage
+	for _, m := range r.msgs {
+		if !drop[m.ID] {
+			kept = append(kept, m)
+		}
+	}
+	r.msgs = kept
+	return nil
+}
+
+func (r *memOutbox) len() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.msgs)
+}
+
+type memOutages struct {
+	mu        sync.Mutex
+	next      int64
+	outages   []*domain.Outage
+	heartbeat time.Time
+}
+
+func (r *memOutages) Create(_ context.Context, o *domain.Outage) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.next++
+	o.ID = r.next
+	cp := *o
+	r.outages = append(r.outages, &cp)
+	return nil
+}
+
+func (r *memOutages) End(_ context.Context, id int64, at time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, o := range r.outages {
+		if o.ID == id {
+			end := at
+			o.EndedAt = &end
+			return nil
+		}
+	}
+	return domain.ErrNotFound
+}
+
+func (r *memOutages) Open(_ context.Context, kind domain.OutageKind) (*domain.Outage, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := len(r.outages) - 1; i >= 0; i-- {
+		if o := r.outages[i]; o.Kind == kind && o.EndedAt == nil {
+			cp := *o
+			return &cp, nil
+		}
+	}
+	return nil, domain.ErrNotFound
+}
+
+func (r *memOutages) Unreported(context.Context) ([]*domain.Outage, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []*domain.Outage
+	for _, o := range r.outages {
+		if !o.Reported && o.EndedAt != nil {
+			cp := *o
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
+}
+
+func (r *memOutages) MarkReported(_ context.Context, ids []int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, id := range ids {
+		for _, o := range r.outages {
+			if o.ID == id {
+				o.Reported = true
+			}
+		}
+	}
+	return nil
+}
+
+func (r *memOutages) Heartbeat(_ context.Context, at time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.heartbeat = at
+	return nil
+}
+
+func (r *memOutages) LastHeartbeat(context.Context) (time.Time, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.heartbeat.IsZero() {
+		return time.Time{}, domain.ErrNotFound
+	}
+	return r.heartbeat, nil
+}
+
+// memStates holds the persisted inverter states read by the downtime record.
+type memStates struct {
+	mu     sync.Mutex
+	states map[int64]*domain.InverterState
+}
+
+func (r *memStates) Get(_ context.Context, id int64) (*domain.InverterState, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if st, ok := r.states[id]; ok {
+		cp := *st
+		return &cp, nil
+	}
+	return nil, domain.ErrNotFound
+}
+
+func (r *memStates) Save(_ context.Context, s *domain.InverterState) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cp := *s
+	r.states[s.InverterID] = &cp
+	return nil
+}
+
+func (r *memStates) SaveTelemetry(context.Context, int64, *domain.Telemetry) error { return nil }
+
+// --- harness ------------------------------------------------------------------
+
+// errUnreachable is how a request fails without a connection: go-telegram/bot
+// wraps the *url.Error of net/http.
+var errUnreachable = fmt.Errorf("error do request for method sendMessage, %w", &url.Error{
+	Op:  "Post",
+	URL: "https://api.telegram.org/bot***/sendMessage",
+	Err: &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connect: network is unreachable")},
+})
+
+// linkBot is a test bot with the outbox enabled, a movable clock (14:00 in
+// Kyiv at the start) and an onboarded Ukrainian-speaking user.
+type linkBot struct {
+	*testBot
+	outbox  *memOutbox
+	outages *memOutages
+	states  *memStates
+	clock   time.Time
+	userID  int64
+}
+
+func newLinkBot(t *testing.T) *linkBot {
+	t.Helper()
+	tb := newTestBot(t)
+	lb := &linkBot{
+		testBot: tb,
+		outbox:  &memOutbox{},
+		outages: &memOutages{},
+		states:  &memStates{states: map[int64]*domain.InverterState{}},
+		clock:   time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC),
+	}
+	tb.now = func() time.Time { return lb.clock }
+	repos := tb.deps.Repos
+	repos.Outbox, repos.Outages, repos.InverterStates = lb.outbox, lb.outages, lb.states
+	u := &domain.User{TelegramID: tgUser, ChatID: tgChat, Language: domain.LangUK, Timezone: "Europe/Kyiv", Onboarded: true}
+	if err := repos.Users.Upsert(context.Background(), u); err != nil {
+		t.Fatal(err)
+	}
+	lb.userID = u.ID
+	return lb
+}
+
+func (f *fakeAPI) attempts() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.sendAttempts
+}
+
+func statusButton(id int64) [][]domain.InlineButton {
+	return [][]domain.InlineButton{{{Text: "📊 Стан", Data: domain.CBInverterStatus + strconv.FormatInt(id, 10)}}}
+}
+
+// --- tests --------------------------------------------------------------------------
+
+func TestLinkKeepsNotificationsUntilTelegramAnswers(t *testing.T) {
+	lb := newLinkBot(t)
+	ctx := context.Background()
+	lb.api.fail(errUnreachable, errUnreachable)
+
+	// The first alert fails and is kept; one failure is not an outage yet.
+	if err := lb.Send(ctx, tgChat, "⚡ Зникла мережа", statusButton(1)); err != nil {
+		t.Fatalf("Send while unreachable = %v, want nil (kept)", err)
+	}
+	if lb.outbox.len() != 1 || lb.link.offline() {
+		t.Fatalf("after one failure: kept=%d offline=%v", lb.outbox.len(), lb.link.offline())
+	}
+	// The probe fails as well: offline, dated from the first failure.
+	lb.clock = lb.clock.Add(30 * time.Second)
+	lb.checkLink(ctx)
+	open, err := lb.outages.Open(ctx, domain.OutageOffline)
+	if !lb.link.offline() || err != nil || !open.StartedAt.Equal(time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)) {
+		t.Fatalf("offline=%v open=%v err=%v", lb.link.offline(), open, err)
+	}
+
+	// While offline notifications are kept without trying.
+	attempts := lb.api.attempts()
+	lb.clock = lb.clock.Add(10 * time.Minute)
+	_ = lb.Send(ctx, tgChat, "🔋 Працює від батареї", statusButton(1))
+	_ = lb.Send(ctx, tgChat, "💰 Нагадування про оренду", [][]domain.InlineButton{{{Text: "Сплачено", Data: domain.CBRentPaid + "2026-03"}}})
+	if got := lb.api.attempts(); got != attempts || lb.outbox.len() != 3 {
+		t.Fatalf("offline: %d send attempts, %d kept; want none and 3", got-attempts, lb.outbox.len())
+	}
+
+	// Telegram answers 90 minutes after the first failure: one digest with
+	// the outage and the alerts, then the reminder with its button.
+	lb.api.fail(nil, nil)
+	lb.clock = time.Date(2026, 3, 10, 13, 30, 0, 0, time.UTC)
+	lb.checkLink(ctx)
+	msgs := lb.api.all()
+	if lb.link.offline() || len(msgs) != 2 {
+		t.Fatalf("online again: offline=%v, %d messages, want the digest and the reminder", lb.link.offline(), len(msgs))
+	}
+	want := "🟢 Бот знову на зв'язку.\n" +
+		"📵 Не було зв'язку з Telegram: 14:00 – 15:30 (1 год 30 хв).\n\n" +
+		"Що відбувалося за цей час:\n" +
+		"14:00 ⚡ Зникла мережа\n" +
+		"14:10 🔋 Працює від батареї"
+	if msgs[0].text != want || msgs[0].inlineData() != nil {
+		t.Errorf("digest =\n%s\nbuttons %v\nwant\n%s", msgs[0].text, msgs[0].inlineData(), want)
+	}
+	if !strings.HasPrefix(msgs[1].text, "🕓 14:10, надіслано із запізненням:\n💰 Нагадування") || !msgs[1].hasButton(domain.CBRentPaid+"2026-03") {
+		t.Errorf("reminder = %q %v", msgs[1].text, msgs[1].inlineData())
+	}
+	if unreported, _ := lb.outages.Unreported(ctx); lb.outbox.len() != 0 || len(unreported) != 0 {
+		t.Errorf("after the digest: kept=%d unreported=%d", lb.outbox.len(), len(unreported))
+	}
+
+	// Back to normal: the next alert goes out at once.
+	if err := lb.Send(ctx, tgChat, "✅ Мережу відновлено", statusButton(1)); err != nil || lb.api.last().text != "✅ Мережу відновлено" {
+		t.Errorf("send after recovery: err=%v last=%q", err, lb.api.last().text)
+	}
+}
+
+func TestRecordStartupReportsDowntimeWithLastReadings(t *testing.T) {
+	lb := newLinkBot(t)
+	ctx := context.Background()
+	inv := &domain.Inverter{UserID: lb.userID, Name: "Garage", Host: "10.0.0.5", Port: 502, Protocol: domain.ProtocolModbusTCP, Enabled: true}
+	if err := lb.deps.Repos.Inverters.Create(ctx, inv); err != nil {
+		t.Fatal(err)
+	}
+	seen := time.Date(2026, 3, 10, 8, 55, 0, 0, time.UTC)
+	lb.states.states[inv.ID] = &domain.InverterState{InverterID: inv.ID, LastSeenAt: &seen,
+		Last: &domain.Telemetry{TakenAt: seen, GridPresent: false, BatterySOC: 4}}
+	// The bot last ran at 11:00 Kyiv time and starts again at 14:00.
+	lb.outages.heartbeat = time.Date(2026, 3, 10, 9, 0, 0, 0, time.UTC)
+
+	lb.RecordStartup(ctx)
+	if !lb.outages.heartbeat.Equal(lb.clock) {
+		t.Errorf("heartbeat = %v, want renewed at %v", lb.outages.heartbeat, lb.clock)
+	}
+	lb.checkLink(ctx)
+	want := "🟢 Бот знову на зв'язку.\n" +
+		"🔌 Бот не працював: 11:00 – 14:00 (3 год).\n" +
+		"Останні дані від Garage перед цим (10:55): мережі немає, батарея 4%."
+	if got := lb.api.last().text; got != want {
+		t.Errorf("digest =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestRecordStartupIgnoresQuickRestart(t *testing.T) {
+	lb := newLinkBot(t)
+	ctx := context.Background()
+	lb.outages.heartbeat = lb.clock.Add(-40 * time.Second)
+	lb.RecordStartup(ctx)
+	lb.checkLink(ctx)
+	if len(lb.outages.outages) != 0 || len(lb.api.all()) != 0 {
+		t.Errorf("a quick restart produced outages %v and messages %v", lb.outages.outages, lb.api.all())
+	}
+}
+
+func TestRecordStartupContinuesOfflineOutage(t *testing.T) {
+	lb := newLinkBot(t)
+	ctx := context.Background()
+	// The previous run stopped while Telegram was unreachable.
+	if err := lb.outages.Create(ctx, &domain.Outage{Kind: domain.OutageOffline, StartedAt: lb.clock.Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	lb.outages.heartbeat = lb.clock.Add(-30 * time.Second)
+	lb.RecordStartup(ctx)
+
+	_ = lb.Send(ctx, tgChat, "⚡ Зникла мережа", statusButton(1))
+	if lb.api.attempts() != 0 || lb.outbox.len() != 1 {
+		t.Fatalf("before the first probe: %d attempts, %d kept; want 0 and 1", lb.api.attempts(), lb.outbox.len())
+	}
+	lb.checkLink(ctx)
+	want := "🟢 Бот знову на зв'язку.\n" +
+		"📵 Не було зв'язку з Telegram: 13:00 – 14:00 (1 год).\n\n" +
+		"Що відбувалося за цей час:\n" +
+		"14:00 ⚡ Зникла мережа"
+	if got := lb.api.last().text; got != want {
+		t.Errorf("digest =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestSendDoesNotKeepRefusedNotifications(t *testing.T) {
+	lb := newLinkBot(t)
+	lb.api.fail(fmt.Errorf("%w, Forbidden: bot was blocked by the user", bot.ErrorForbidden), nil)
+	err := lb.Send(context.Background(), tgChat, "⚡ Зникла мережа", nil)
+	if !errors.Is(err, bot.ErrorForbidden) || lb.outbox.len() != 0 || lb.link.offline() {
+		t.Errorf("refused send: err=%v kept=%d offline=%v", err, lb.outbox.len(), lb.link.offline())
+	}
+}
+
+func TestDelayedNotificationsWithoutOutage(t *testing.T) {
+	lb := newLinkBot(t)
+	ctx := context.Background()
+	lb.api.fail(errUnreachable, nil)
+	_ = lb.Send(ctx, tgChat, "⚡ Зникла мережа", statusButton(1))
+	// A single dropped request: the next probe succeeds, no outage opened.
+	lb.api.fail(nil, nil)
+	lb.clock = lb.clock.Add(30 * time.Second)
+	lb.checkLink(ctx)
+	want := "📬 Повідомлення, які не вдалося надіслати одразу:\n14:00 ⚡ Зникла мережа"
+	if got := lb.api.last().text; got != want || len(lb.outages.outages) != 0 || lb.outbox.len() != 0 {
+		t.Errorf("digest = %q outages=%d kept=%d, want %q", got, len(lb.outages.outages), lb.outbox.len(), want)
+	}
+}
+
+func TestFlushKeepsWhatCouldNotBeDelivered(t *testing.T) {
+	lb := newLinkBot(t)
+	ctx := context.Background()
+	lb.api.fail(errUnreachable, errUnreachable)
+	_ = lb.Send(ctx, tgChat, "⚡ Зникла мережа", statusButton(1))
+	lb.checkLink(ctx)
+	// getMe answers but sending still fails: nothing is lost.
+	lb.api.fail(errUnreachable, nil)
+	lb.checkLink(ctx)
+	if lb.outbox.len() != 1 {
+		t.Fatalf("kept = %d after a failed digest, want 1", lb.outbox.len())
+	}
+	lb.api.fail(nil, nil)
+	lb.checkLink(ctx)
+	if got := lb.api.last().text; !strings.Contains(got, "Не було зв'язку з Telegram") || !strings.Contains(got, "⚡ Зникла мережа") || lb.outbox.len() != 0 {
+		t.Errorf("digest after the retry = %q, kept=%d", got, lb.outbox.len())
+	}
+}
+
+func TestIsNetworkError(t *testing.T) {
+	cases := []struct {
+		err  error
+		want bool
+	}{
+		{errUnreachable, true},
+		{&url.Error{Op: "Post", URL: "u", Err: context.DeadlineExceeded}, true},
+		{fmt.Errorf("%w, Forbidden", bot.ErrorForbidden), false},
+		{errors.New("error response from telegram for method sendMessage, 429 Too Many Requests"), false},
+		{nil, false},
+	}
+	for _, tc := range cases {
+		if got := isNetworkError(tc.err); got != tc.want {
+			t.Errorf("isNetworkError(%v) = %v, want %v", tc.err, got, tc.want)
+		}
+	}
+}

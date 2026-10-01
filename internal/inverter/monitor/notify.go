@@ -161,7 +161,7 @@ func alertData(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, 
 	}
 	if v, ok := ev.Details[detailLeft]; ok {
 		if mins, err := strconv.Atoi(detailString(v)); err == nil {
-			data["Left"] = humanDuration(tr, lang, time.Duration(mins)*time.Minute)
+			data["Left"] = HumanDuration(tr, lang, time.Duration(mins)*time.Minute)
 			data["Forecast"] = " " + tr.T(lang, "inverter.drain_forecast", map[string]any{"Left": data["Left"]})
 		}
 	}

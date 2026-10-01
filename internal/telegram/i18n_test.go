@@ -177,6 +177,10 @@ func TestTemplatesRender(t *testing.T) {
 		"bot.invset.delete_confirm":     {"Name": "n"},
 		"bot.invset.deleted":            {"Name": "n"},
 		"bot.invset.power_refreshed":    {"Watts": 6000},
+		"bot.link.offline":              {"From": "14:00", "To": "15:30", "Duration": "1 h 30 min"},
+		"bot.link.down":                 {"From": "11:00", "To": "14:00", "Duration": "3 h"},
+		"bot.link.last_reading":         {"Name": "n", "At": "10:55", "Grid": "no grid", "SOC": 4},
+		"bot.link.sent_late":            {"At": "14:10"},
 	}
 	for id, data := range cases {
 		for _, lang := range domain.Languages {

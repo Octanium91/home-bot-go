@@ -95,6 +95,11 @@ func Run(ctx context.Context, cfg *config.Config) error {
 
 	sched := scheduler.New(repos, tr, bot, logger)
 
+	// Before the workers start, so that the monitor has not replaced the
+	// inverter readings yet: a downtime since the last heartbeat is recorded
+	// together with them, to be reported once Telegram answers.
+	bot.RecordStartup(ctx)
+
 	// --- Run ---------------------------------------------------------------
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error { return bot.Run(gctx) })

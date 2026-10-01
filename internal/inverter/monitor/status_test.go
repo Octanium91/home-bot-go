@@ -151,8 +151,8 @@ func TestHumanDuration(t *testing.T) {
 		{72 * time.Hour, "3 d"},
 	}
 	for _, tc := range cases {
-		if got := humanDuration(tr, domain.LangEN, tc.d); got != tc.want {
-			t.Errorf("humanDuration(%v) = %q, want %q", tc.d, got, tc.want)
+		if got := HumanDuration(tr, domain.LangEN, tc.d); got != tc.want {
+			t.Errorf("HumanDuration(%v) = %q, want %q", tc.d, got, tc.want)
 		}
 	}
 }

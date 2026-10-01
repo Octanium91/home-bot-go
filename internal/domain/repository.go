@@ -118,6 +118,37 @@ type InverterEventRepository interface {
 	ListRecent(ctx context.Context, inverterID int64, limit int) ([]*InverterEvent, error)
 }
 
+// OutboxRepository keeps notifications that could not be delivered yet.
+type OutboxRepository interface {
+	// Add stores m and sets m.ID; a zero CreatedAt is stamped with now.
+	Add(ctx context.Context, m *OutboxMessage) error
+	// List returns every kept message, oldest first.
+	List(ctx context.Context) ([]*OutboxMessage, error)
+	// Delete removes the messages with the given ids.
+	Delete(ctx context.Context, ids []int64) error
+}
+
+// OutageRepository records the periods without notifications and the
+// heartbeat that reveals the bot's own downtime.
+type OutageRepository interface {
+	// Create stores o and sets o.ID.
+	Create(ctx context.Context, o *Outage) error
+	// End sets the end of an outage.
+	End(ctx context.Context, id int64, at time.Time) error
+	// Open returns the newest outage of the kind that has not ended, or
+	// ErrNotFound.
+	Open(ctx context.Context, kind OutageKind) (*Outage, error)
+	// Unreported returns the ended outages not reported yet, oldest first.
+	Unreported(ctx context.Context) ([]*Outage, error)
+	// MarkReported flags the outages as reported.
+	MarkReported(ctx context.Context, ids []int64) error
+	// Heartbeat stores at as the moment the bot was last known to run.
+	Heartbeat(ctx context.Context, at time.Time) error
+	// LastHeartbeat returns the stored heartbeat, or ErrNotFound before the
+	// first one.
+	LastHeartbeat(ctx context.Context) (time.Time, error)
+}
+
 // Repositories aggregates every repository so services receive one dependency.
 type Repositories struct {
 	Users          UserRepository
@@ -130,6 +161,10 @@ type Repositories struct {
 	Inverters      InverterRepository
 	InverterStates InverterStateRepository
 	InverterEvents InverterEventRepository
+	// Outbox and Outages back the delivery of notifications while Telegram
+	// is unreachable; without them notifications are sent directly.
+	Outbox  OutboxRepository
+	Outages OutageRepository
 }
 
 // InlineButton is a Telegram-agnostic description of an inline keyboard button.

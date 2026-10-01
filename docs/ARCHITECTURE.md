@@ -65,6 +65,9 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 | `inverter_state` | serialized `domain.InverterState` (FSM state + timers) |
 | `inverter_events` | history of fired events |
 | `inverter_telemetry` | down-sampled samples (~1/min) |
+| `outbox` | notifications kept while Telegram is unreachable (chat, text, buttons, time) |
+| `bot_outages` | periods without Telegram (`offline`) or without the bot running (`down`, with the last inverter readings before it); `reported` once told |
+| `bot_heartbeat` | when the bot was last alive (one row); a gap at start-up is a `down` outage |
 
 All child tables cascade on user delete, so `/reset` is a single
 `DELETE FROM users WHERE id = $1`.
@@ -227,13 +230,14 @@ The bot shows the extracted values with **Save / Edit / Cancel** buttons. When
 | `monitor` | `New(repos, *i18n.Translator, domain.DriverFactory, domain.MonitorConfig, *slog.Logger) *Monitor`; `SetNotifier(domain.Notifier)`; `Run(ctx) error`; `Reload(ctx) error`; `State(inverterID) (*domain.InverterState, bool)`; `Refresh(ctx, inverterID) (*domain.Telemetry, error)`; `FormatStatus(tr, lang, inv, state) string` |
 | `ollama` | `New(baseURL, model, timeout) *Client`; `Enabled() bool`; `Extract(ctx, image []byte) (*Extraction, error)` |
 | `scheduler` | `New(repos, *i18n.Translator, domain.Notifier, *slog.Logger) *Scheduler`; `Run(ctx) error`; `RunOnce(ctx, now time.Time) error` |
-| `telegram` | `New(*config.Config, Deps) (*Bot, error)`; `Run(ctx) error`; `*Bot` implements `domain.Notifier`. `Deps.Monitor` / `Deps.OCR` are small interfaces satisfied by `*monitor.Monitor` / `*ollama.Client` |
+| `telegram` | `New(*config.Config, Deps) (*Bot, error)`; `RecordStartup(ctx)`; `Run(ctx) error`; `*Bot` implements `domain.Notifier`. `Deps.Monitor` / `Deps.OCR` are small interfaces satisfied by `*monitor.Monitor` / `*ollama.Client` |
 
 Wiring order in `app.Run`: repositories → translator → scanner, driver
 factory, monitor → services → Ollama client → Telegram bot (receives the
 monitor and the OCR client) → `monitor.SetNotifier(bot)` → scheduler (with
-the bot as notifier) → `errgroup` running `bot.Run`, `monitor.Run`,
-`scheduler.Run`; each returns nil on context cancellation.
+the bot as notifier) → `bot.RecordStartup` (before any worker, see §10) →
+`errgroup` running `bot.Run`, `monitor.Run`, `scheduler.Run`; each returns
+nil on context cancellation.
 
 ## 8. i18n
 
@@ -267,3 +271,35 @@ numeric Telegram id only after first contact with the bot) but is not
 silent: `Load` logs it at `WARN` through `slog.Default` and
 `Config.Warnings()` returns it, because every Telegram user can then
 trigger LAN scans, inverter probes and OCR jobs.
+
+## 10. Delivery while Telegram is unreachable (`internal/telegram/link.go`)
+
+Alerts and reminders reach the user through `Bot.Send` (`domain.Notifier`).
+
+* **Detection.** Telegram is probed with `getMe` every 30 s. A request that
+  fails at the network level (DNS, connect, TLS, timeout: a `net.Error` in
+  the chain) counts as a failure; an answer of the Bot API, even an error,
+  proves Telegram is reachable. Two failures in a row (probes or sends) open
+  an `offline` outage dated from the first one; the first successful probe
+  ends it.
+* **Keeping.** While offline, or while older notifications still wait, `Send`
+  stores the notification in `outbox` without trying Telegram and returns
+  nil, so the monitor counts the alert as delivered and the scheduler marks
+  the reminder sent: it is not lost and not duplicated. A failed send is kept
+  the same way. Polling errors are logged at debug level while offline.
+* **Downtime.** A heartbeat row is written every minute and on shutdown.
+  `RecordStartup`, called before the workers start, treats a heartbeat older
+  than 2 minutes as a period the bot did not run (server off, container
+  stopped) and stores a `down` outage together with the last persisted sample
+  of every enabled inverter, read before the monitor replaces it. An
+  `offline` outage left open by the previous run continues until the first
+  successful probe. Everything is in PostgreSQL, so it survives power cuts.
+* **Digest.** When Telegram answers and something waits, every onboarded user
+  (and any other chat with kept notifications) gets one message: "back
+  online", each outage with its period and duration (with the user's last
+  inverter readings before a downtime) and the kept notifications with their
+  times, without buttons. Kept notifications whose buttons act (reminders)
+  follow one by one with their buttons and a "delivered late" line; the
+  inverter Status button is dropped. A send that fails for want of a
+  connection stops the flush and what was not delivered stays; a chat
+  Telegram refuses for good is dropped.

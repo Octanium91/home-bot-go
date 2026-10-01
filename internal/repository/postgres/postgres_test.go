@@ -514,7 +514,8 @@ func TestMeterReadings(t *testing.T) {
 	if latest.ID != latestFeb.ID || latest.Value != 12401 {
 		t.Errorf("Latest = %+v", latest)
 	}
-	_, err = meters.Latest(ctx, u.ID, domain.MeterHeating)
+	// Hot water has no readings (heating has the max-size one from above).
+	_, err = meters.Latest(ctx, u.ID, domain.MeterHotWater)
 	mustErrIs(t, "latest missing", err, domain.ErrNotFound)
 
 	hist, err := meters.History(ctx, u.ID, domain.MeterElectricity, 10)
@@ -826,6 +827,99 @@ func TestInverterEvents(t *testing.T) {
 		t.Errorf("second = %+v", all[1])
 	}
 	mustErrIs(t, "create for unknown inverter", events.Create(ctx, &domain.InverterEvent{InverterID: 999999, Type: domain.EventOnline}), domain.ErrNotFound)
+}
+
+func TestOutbox(t *testing.T) {
+	db := newTestDB(t)
+	ctx, outbox := db.ctx, db.repos.Outbox
+	t0 := micro(time.Now().Add(-time.Hour))
+
+	buttons := [][]domain.InlineButton{{{Text: "Paid", Data: domain.CBRentPaid + "2026-10"}}, {{Text: "Later", Data: domain.CBRentLater + "2026-10"}}}
+	m1 := &domain.OutboxMessage{ChatID: 42, Text: "⚡ Зникла мережа", CreatedAt: t0}
+	m2 := &domain.OutboxMessage{ChatID: 42, Text: "💰 Rent is due", Buttons: buttons}
+	m3 := &domain.OutboxMessage{ChatID: 7, Text: "other chat", CreatedAt: t0.Add(time.Minute)}
+	for _, m := range []*domain.OutboxMessage{m1, m2, m3} {
+		mustNoErr(t, "add", outbox.Add(ctx, m))
+		if m.ID == 0 || m.CreatedAt.IsZero() {
+			t.Fatalf("message not initialised: %+v", m)
+		}
+	}
+
+	all, err := outbox.List(ctx)
+	mustNoErr(t, "list", err)
+	if len(all) != 3 || all[0].ID != m1.ID || all[1].ID != m2.ID || all[2].ID != m3.ID {
+		t.Fatalf("List = %+v", all)
+	}
+	if all[0].ChatID != 42 || all[0].Text != m1.Text || !all[0].CreatedAt.Equal(t0) || len(all[0].Buttons) != 0 {
+		t.Errorf("first = %+v", all[0])
+	}
+	if !reflect.DeepEqual(all[1].Buttons, buttons) {
+		t.Errorf("buttons = %+v, want %+v", all[1].Buttons, buttons)
+	}
+
+	mustNoErr(t, "delete", outbox.Delete(ctx, []int64{m1.ID, m3.ID, 999999}))
+	mustNoErr(t, "delete none", outbox.Delete(ctx, nil))
+	left, err := outbox.List(ctx)
+	mustNoErr(t, "list after delete", err)
+	if len(left) != 1 || left[0].ID != m2.ID {
+		t.Errorf("after delete = %+v", left)
+	}
+}
+
+func TestOutages(t *testing.T) {
+	db := newTestDB(t)
+	ctx, outages := db.ctx, db.repos.Outages
+	t0 := micro(time.Now().Add(-3 * time.Hour))
+
+	_, err := outages.LastHeartbeat(ctx)
+	mustErrIs(t, "heartbeat before the first", err, domain.ErrNotFound)
+	mustNoErr(t, "heartbeat", outages.Heartbeat(ctx, t0))
+	mustNoErr(t, "heartbeat again", outages.Heartbeat(ctx, t0.Add(time.Minute)))
+	if at, err := outages.LastHeartbeat(ctx); err != nil || !at.Equal(t0.Add(time.Minute)) {
+		t.Errorf("LastHeartbeat = %v, %v", at, err)
+	}
+
+	_, err = outages.Open(ctx, domain.OutageOffline)
+	mustErrIs(t, "no open outage", err, domain.ErrNotFound)
+	end := t0.Add(2 * time.Hour)
+	readings := []domain.OutageReading{{UserID: 3, Name: "Garage", At: t0.Add(-time.Minute), GridPresent: false, BatterySOC: 4}}
+	down := &domain.Outage{Kind: domain.OutageDown, StartedAt: t0.Add(30 * time.Minute), EndedAt: &end, Readings: readings}
+	offline := &domain.Outage{Kind: domain.OutageOffline, StartedAt: t0}
+	mustNoErr(t, "create down", outages.Create(ctx, down))
+	mustNoErr(t, "create offline", outages.Create(ctx, offline))
+
+	open, err := outages.Open(ctx, domain.OutageOffline)
+	mustNoErr(t, "open offline", err)
+	if open.ID != offline.ID || open.EndedAt != nil || !open.StartedAt.Equal(t0) || len(open.Readings) != 0 {
+		t.Errorf("open = %+v", open)
+	}
+	// Only ended outages wait to be reported, oldest start first.
+	waiting, err := outages.Unreported(ctx)
+	mustNoErr(t, "unreported", err)
+	if len(waiting) != 1 || waiting[0].ID != down.ID {
+		t.Fatalf("unreported before the end = %+v", waiting)
+	}
+	if got := waiting[0].Readings; len(got) != 1 || got[0].Name != "Garage" || got[0].BatterySOC != 4 || got[0].UserID != 3 ||
+		got[0].GridPresent || !got[0].At.Equal(readings[0].At) {
+		t.Errorf("readings = %+v", got)
+	}
+
+	mustNoErr(t, "end offline", outages.End(ctx, offline.ID, end.Add(time.Hour)))
+	mustErrIs(t, "end unknown", outages.End(ctx, 999999, end), domain.ErrNotFound)
+	_, err = outages.Open(ctx, domain.OutageOffline)
+	mustErrIs(t, "open after end", err, domain.ErrNotFound)
+	waiting, err = outages.Unreported(ctx)
+	mustNoErr(t, "unreported after the end", err)
+	if len(waiting) != 2 || waiting[0].ID != offline.ID || waiting[1].ID != down.ID || !waiting[0].EndedAt.Equal(end.Add(time.Hour)) {
+		t.Fatalf("unreported = %+v", waiting)
+	}
+
+	mustNoErr(t, "mark reported", outages.MarkReported(ctx, []int64{offline.ID, down.ID}))
+	mustNoErr(t, "mark none", outages.MarkReported(ctx, nil))
+	if waiting, err := outages.Unreported(ctx); err != nil || len(waiting) != 0 {
+		t.Errorf("unreported after marking = %+v, %v", waiting, err)
+	}
+	mustErrIs(t, "bad kind", outages.Create(ctx, &domain.Outage{Kind: "nap", StartedAt: t0}), domain.ErrValidation)
 }
 
 func TestCascadeDelete(t *testing.T) {

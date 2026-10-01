@@ -395,13 +395,29 @@ type fakeAPI struct {
 	answers  []string
 	commands []*bot.SetMyCommandsParams
 	markups  []sentMessage
+	// sendErr and getMeErr, when set, make SendMessage and GetMe fail (link
+	// tests); sendAttempts counts SendMessage calls, failed ones included.
+	sendErr      error
+	getMeErr     error
+	sendAttempts int
 }
 
 func newFakeAPI() *fakeAPI { return &fakeAPI{nextID: 100} }
 
+// fail sets the errors of SendMessage and GetMe (nil restores success).
+func (f *fakeAPI) fail(send, getMe error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sendErr, f.getMeErr = send, getMe
+}
+
 func (f *fakeAPI) SendMessage(_ context.Context, p *bot.SendMessageParams) (*models.Message, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.sendAttempts++
+	if f.sendErr != nil {
+		return nil, f.sendErr
+	}
 	f.nextID++
 	chat, _ := p.ChatID.(int64)
 	f.msgs = append(f.msgs, sentMessage{chatID: chat, messageID: f.nextID, text: p.Text, markup: p.ReplyMarkup})
@@ -449,6 +465,11 @@ func (f *fakeAPI) GetFile(context.Context, *bot.GetFileParams) (*models.File, er
 func (f *fakeAPI) FileDownloadLink(*models.File) string { return "" }
 
 func (f *fakeAPI) GetMe(context.Context) (*models.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.getMeErr != nil {
+		return nil, f.getMeErr
+	}
 	return &models.User{ID: 1, Username: "home_test_bot"}, nil
 }
 

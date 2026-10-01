@@ -53,7 +53,7 @@ func formatStatusAt(tr *i18n.Translator, lang domain.Language, inv *domain.Inver
 		if st.LastSeenAt == nil {
 			line("inverter.status.never_seen", nil)
 		} else {
-			line("inverter.status.last_seen", map[string]any{"Ago": humanDuration(tr, lang, now.Sub(*st.LastSeenAt))})
+			line("inverter.status.last_seen", map[string]any{"Ago": HumanDuration(tr, lang, now.Sub(*st.LastSeenAt))})
 		}
 	}
 
@@ -136,9 +136,9 @@ func displayName(inv *domain.Inverter) string {
 	}
 }
 
-// humanDuration renders a duration as "5 min", "2 h 15 min" or "3 d 4 h"
-// using the inverter.dur.* messages.
-func humanDuration(tr *i18n.Translator, lang domain.Language, d time.Duration) string {
+// HumanDuration renders a duration as "5 min", "2 h 15 min" or "3 d 4 h"
+// using the inverter.dur.* messages (the Telegram layer reuses it).
+func HumanDuration(tr *i18n.Translator, lang domain.Language, d time.Duration) string {
 	if d < 0 {
 		d = 0
 	}
