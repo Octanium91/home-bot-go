@@ -1,5 +1,9 @@
 # home-bot-go
 
+<p align="center">
+  <img src="docs/images/avatar.jpg" alt="Household Servitor, the bot's avatar" width="220">
+</p>
+
 Telegram home-management bot: rent and utility reminders, meter readings,
 bills with optional receipt OCR (local Ollama), monthly reports, and
 inverter monitoring over the local network (Deye / Solarman / Modbus TCP).
