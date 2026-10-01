@@ -35,6 +35,7 @@ const (
 	detailSince     = "since"
 	detailMinutes   = "minutes"
 	detailLeft      = "minutes_left"
+	detailBelow     = "below_soc"
 	detailError     = "error"
 	detailErrors    = "consecutive_errors"
 )
@@ -141,16 +142,19 @@ func Evaluate(prev *domain.InverterState, inv *domain.Inverter, t *domain.Teleme
 	}
 	next.BatteryLow = low
 
-	// --- Battery drain forecast (outage, once per discharge) ----------------
+	// --- Battery drain forecast (outage: once, repeated below DrainLowSOC) --
 	// While the grid is absent the battery use of the last DrainWindow is
 	// kept per minute. Once the outage lasted that long and the battery gave
-	// more than DrainMinWatts on average, one forecast goes out; the next one
-	// only after the grid is back and the battery recharged to DrainRearmSOC.
+	// more than DrainMinWatts on average, the forecast goes out; it is
+	// repeated once with fresh figures when the SOC falls below DrainLowSOC,
+	// whatever the drain is by then. Both re-arm only after the grid is back
+	// and the battery recharged to DrainRearmSOC.
 	if gridPresent {
 		next.OffGridSince = nil
 		next.DrainWindow = nil
-		if next.DrainAlerted && t.BatterySOC >= cfg.DrainRearmSOC {
+		if t.BatterySOC >= cfg.DrainRearmSOC {
 			next.DrainAlerted = false
+			next.DrainLowAlerted = false
 		}
 	} else {
 		if next.OffGridSince == nil {
@@ -158,20 +162,28 @@ func Evaluate(prev *domain.InverterState, inv *domain.Inverter, t *domain.Teleme
 			next.OffGridSince = &since
 		}
 		next.DrainWindow = recordDrain(next.DrainWindow, prevSeen, now, t, cfg)
-		if emit && !next.DrainAlerted && now.Sub(*next.OffGridSince) >= cfg.DrainWindow {
-			if avg, ok := drainAverage(next.DrainWindow, cfg); ok && avg > float64(cfg.DrainMinWatts) {
-				next.DrainAlerted = true
-				details := map[string]any{
-					detailPowerW:    int(math.Round(avg)),
-					detailSOC:       t.BatterySOC,
-					detailMinutes:   int(cfg.DrainWindow / time.Minute),
-					detailThreshold: cfg.DrainMinWatts,
-				}
-				if left, ok := drainMinutesLeft(next.DrainWindow, now, t.BatterySOC); ok {
-					details[detailLeft] = left
-				}
-				fire(domain.EventBatteryDrain, details)
+		avg, measured := drainAverage(next.DrainWindow, cfg)
+		low := t.BatterySOC < cfg.DrainLowSOC
+		var details map[string]any
+		switch {
+		case !emit || !measured:
+		case !next.DrainAlerted && now.Sub(*next.OffGridSince) >= cfg.DrainWindow && avg > float64(cfg.DrainMinWatts):
+			next.DrainAlerted = true
+			// Already below DrainLowSOC: this alert shows it, no repeat.
+			next.DrainLowAlerted = low
+			details = map[string]any{detailThreshold: cfg.DrainMinWatts}
+		case next.DrainAlerted && !next.DrainLowAlerted && low:
+			next.DrainLowAlerted = true
+			details = map[string]any{detailBelow: cfg.DrainLowSOC}
+		}
+		if details != nil {
+			details[detailPowerW] = int(math.Round(avg))
+			details[detailSOC] = t.BatterySOC
+			details[detailMinutes] = drainSpanMinutes(next.DrainWindow, now, cfg)
+			if left, ok := drainMinutesLeft(next.DrainWindow, now, t.BatterySOC); ok {
+				details[detailLeft] = left
 			}
+			fire(domain.EventBatteryDrain, details)
 		}
 	}
 
@@ -428,6 +440,18 @@ func drainAverage(window []domain.DrainSample, cfg domain.MonitorConfig) (float6
 		return 0, false
 	}
 	return wh * 3600 / secs, true
+}
+
+// drainSpanMinutes returns how many minutes the window covers, rounded and at
+// most cfg.DrainWindow: a repeat early in a later outage may see less.
+func drainSpanMinutes(window []domain.DrainSample, now time.Time, cfg domain.MonitorConfig) int {
+	span := cfg.DrainWindow
+	if len(window) > 0 {
+		if s := now.Sub(window[0].At); s < span {
+			span = s
+		}
+	}
+	return int(math.Round(span.Minutes()))
 }
 
 // drainMinutesLeft projects when the battery runs empty at the pace the SOC

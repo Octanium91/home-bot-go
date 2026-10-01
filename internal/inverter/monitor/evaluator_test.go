@@ -619,6 +619,51 @@ func TestEvaluate_BatteryDrainNeedsHighAverage(t *testing.T) {
 	}
 }
 
+func TestEvaluate_BatteryDrainRepeatsBelowLowSOC(t *testing.T) {
+	t.Run("repeat with fresh figures", func(t *testing.T) {
+		// 1% every 3 minutes from 80%: the forecast at minute 31 (70%), the
+		// repeat when the SOC first reads 49% (minute 94), nothing after.
+		st, _ := drainRun(t, nil, 0, 0, charging(func(int) int { return 80 }))
+		st, drains := drainRun(t, st, 1, 130, outage(2500, 80, 1, 3))
+		if len(drains) != 2 {
+			t.Fatalf("drain events = %d, want 2", len(drains))
+		}
+		if _, ok := drains[0].Details[detailBelow]; ok || !drains[0].OccurredAt.Equal(base.Add(31*time.Minute)) {
+			t.Errorf("first = %v at %v, want the plain forecast at minute 31", drains[0].Details, drains[0].OccurredAt)
+		}
+		// Window 64..94: 59% -> 49% in 30 minutes, so 49% last ~150 minutes.
+		want := map[string]any{detailPowerW: 2500, detailSOC: 49, detailMinutes: 30, detailBelow: 50, detailLeft: 150}
+		if !reflect.DeepEqual(drains[1].Details, want) || !drains[1].OccurredAt.Equal(base.Add(94*time.Minute)) {
+			t.Errorf("repeat = %v at %v, want %v at minute 94", drains[1].Details, drains[1].OccurredAt, want)
+		}
+		// The grid back and the battery at 90% re-arm both.
+		st, _ = drainRun(t, st, 131, 135, charging(func(int) int { return 90 }))
+		if st.DrainAlerted || st.DrainLowAlerted {
+			t.Errorf("not re-armed: alerted=%v low=%v", st.DrainAlerted, st.DrainLowAlerted)
+		}
+	})
+	t.Run("whatever the drain is by then", func(t *testing.T) {
+		st, _ := drainRun(t, nil, 0, 0, charging(func(int) int { return 80 }))
+		st, drains := drainRun(t, st, 1, 31, outage(2500, 80, 1, 3))
+		if len(drains) != 1 {
+			t.Fatalf("forecast: %d drain events, want 1", len(drains))
+		}
+		// The owner cut the load to 500 W; the SOC still reaches 49%.
+		_, drains = drainRun(t, st, 32, 100, outage(500, 70, 32, 2))
+		if len(drains) != 1 || drains[0].Details[detailBelow] != 50 || drains[0].Details[detailPowerW] != 500 {
+			t.Fatalf("repeat after cutting the load: %v", drains)
+		}
+	})
+	t.Run("no repeat when the forecast already showed it", func(t *testing.T) {
+		// 1% a minute from 60%: the forecast at minute 31 already reads 30%.
+		st, _ := drainRun(t, nil, 0, 0, charging(func(int) int { return 60 }))
+		_, drains := drainRun(t, st, 1, 55, outage(2500, 60, 1, 1))
+		if len(drains) != 1 || drains[0].Details[detailSOC] != 30 {
+			t.Fatalf("drains = %v, want only the forecast at 30%%", drains)
+		}
+	})
+}
+
 func TestEvaluate_BatteryDrainWithoutForecast(t *testing.T) {
 	// A large battery: 30 minutes at 1500 W do not move the SOC, so there is
 	// no pace to project from; the warning goes out without a forecast.

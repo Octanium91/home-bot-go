@@ -19,7 +19,8 @@ const (
 	EventBatteryLow EventType = "battery_low"
 	// EventBatteryDrain: during an outage the battery delivered more than
 	// MonitorConfig.DrainMinWatts on average over MonitorConfig.DrainWindow;
-	// the alert projects when it runs empty. Sent once per discharge.
+	// the alert projects when it runs empty. Sent once per discharge and once
+	// more when the SOC falls below MonitorConfig.DrainLowSOC.
 	EventBatteryDrain EventType = "battery_drain"
 	// EventChargingStarted: battery started charging.
 	EventChargingStarted EventType = "charging_started"
@@ -130,11 +131,13 @@ type InverterState struct {
 	// Battery drain forecast. OffGridSince is when the grid was lost (nil
 	// while it is present) and DrainWindow the battery use of the last
 	// MonitorConfig.DrainWindow, one entry per minute. DrainAlerted is set
-	// once the forecast went out for the current discharge and cleared when
-	// the grid is back and the SOC reached MonitorConfig.DrainRearmSOC.
-	OffGridSince *time.Time    `json:"off_grid_since,omitempty"`
-	DrainWindow  []DrainSample `json:"drain_window,omitempty"`
-	DrainAlerted bool          `json:"drain_alerted"`
+	// once the forecast went out for the current discharge, DrainLowAlerted
+	// once its repeat below MonitorConfig.DrainLowSOC did; both are cleared
+	// when the grid is back and the SOC reached MonitorConfig.DrainRearmSOC.
+	OffGridSince    *time.Time    `json:"off_grid_since,omitempty"`
+	DrainWindow     []DrainSample `json:"drain_window,omitempty"`
+	DrainAlerted    bool          `json:"drain_alerted"`
+	DrainLowAlerted bool          `json:"drain_low_alerted"`
 
 	// LastHistoryAt is when the last down-sampled telemetry row was written.
 	LastHistoryAt *time.Time `json:"last_history_at,omitempty"`
@@ -186,6 +189,8 @@ type MonitorConfig struct {
 	// DrainRearmSOC is the SOC the battery must reach with the grid back
 	// before another drain forecast can be sent.
 	DrainRearmSOC int
+	// DrainLowSOC is the SOC below which the drain forecast is repeated once.
+	DrainLowSOC int
 	// OfflineAfterErrors is how many consecutive read failures mark offline.
 	OfflineAfterErrors int
 	// HistoryInterval is the down-sampling interval for inverter_telemetry rows.
@@ -206,6 +211,7 @@ func DefaultMonitorConfig() MonitorConfig {
 		DrainWindow:             30 * time.Minute,
 		DrainMinWatts:           1000,
 		DrainRearmSOC:           90,
+		DrainLowSOC:             50,
 		OfflineAfterErrors:      3,
 		HistoryInterval:         time.Minute,
 	}
@@ -246,6 +252,9 @@ func (c MonitorConfig) WithDefaults() MonitorConfig {
 	}
 	if c.DrainRearmSOC <= 0 {
 		c.DrainRearmSOC = d.DrainRearmSOC
+	}
+	if c.DrainLowSOC <= 0 {
+		c.DrainLowSOC = d.DrainLowSOC
 	}
 	if c.OfflineAfterErrors <= 0 {
 		c.OfflineAfterErrors = d.OfflineAfterErrors

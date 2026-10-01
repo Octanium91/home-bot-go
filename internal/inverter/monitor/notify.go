@@ -82,21 +82,23 @@ func (m *Monitor) notifyEvent(ctx context.Context, inv *domain.Inverter, st *dom
 func alertText(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, st *domain.InverterState, ev *domain.InverterEvent) string {
 	data := alertData(tr, lang, inv, st, ev)
 	id := "inverter.alert." + string(ev.Type)
-	if _, ok := ev.Details[detailLeft]; ev.Type == domain.EventBatteryDrain && !ok {
-		// The SOC did not fall over the window: no pace to project from.
-		id += "_no_eta"
+	if _, ok := ev.Details[detailBelow]; ev.Type == domain.EventBatteryDrain && ok {
+		// The repeat of the drain forecast once the SOC fell below DrainLowSOC.
+		id += "_low"
 	}
 	return strings.ReplaceAll(tr.T(lang, id, data), "\n", " ")
 }
 
 // alertData assembles the template variables available to every alert
 // message: Name, SOC, Temp, Power, Rated, Percent, Load, PV, Grid, Minutes,
-// Left (a duration such as "4 h 10 min"), Threshold and Error. Values start
-// from the latest telemetry sample and are then overridden by the event's own
-// Details (for example Power means "discharge watts" for on_battery but
-// "generator watts" for generator_started). Percent is Power as a share of
-// Rated, derived last so that the three numbers of a full-load alert always
-// agree.
+// Left (a duration such as "4 h 10 min"), Forecast, Below, Threshold and
+// Error. Values start from the latest telemetry sample and are then
+// overridden by the event's own Details (for example Power means "discharge
+// watts" for on_battery but "generator watts" for generator_started).
+// Percent is Power as a share of Rated, derived last so that the three
+// numbers of a full-load alert always agree. Forecast is the sentence with
+// Left (leading space included) when the event projects a time to empty,
+// otherwise empty.
 func alertData(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, st *domain.InverterState, ev *domain.InverterEvent) map[string]any {
 	data := map[string]any{
 		"Name":      displayName(inv),
@@ -110,6 +112,8 @@ func alertData(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, 
 		"Grid":      "?",
 		"Minutes":   "0",
 		"Left":      "?",
+		"Forecast":  "",
+		"Below":     "?",
 		"Threshold": "?",
 		"Error":     "",
 	}
@@ -141,6 +145,7 @@ func alertData(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, 
 		detailLoadW:     "Load",
 		detailPVW:       "PV",
 		detailMinutes:   "Minutes",
+		detailBelow:     "Below",
 		detailThreshold: "Threshold",
 		detailError:     "Error",
 	}
@@ -157,6 +162,7 @@ func alertData(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, 
 	if v, ok := ev.Details[detailLeft]; ok {
 		if mins, err := strconv.Atoi(detailString(v)); err == nil {
 			data["Left"] = humanDuration(tr, lang, time.Duration(mins)*time.Minute)
+			data["Forecast"] = " " + tr.T(lang, "inverter.drain_forecast", map[string]any{"Left": data["Left"]})
 		}
 	}
 	power, perr := strconv.Atoi(fmt.Sprint(data["Power"]))

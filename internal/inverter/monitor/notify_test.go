@@ -45,7 +45,7 @@ func TestAlertText_BatteryDrain(t *testing.T) {
 	ev := &domain.InverterEvent{Type: domain.EventBatteryDrain, Details: map[string]any{
 		detailPowerW: 2500.0, detailSOC: 60.0, detailMinutes: 30.0, detailThreshold: 1000.0, detailLeft: 250.0,
 	}}
-	want := "⏳ Garage: від батареї в середньому 2500 Вт протягом 30 хв (понад 1000 Вт). Залишилось 60%, з таким споживанням батарея розрядиться приблизно за 4 год 10 хв."
+	want := "⏳ Garage: від батареї в середньому 2500 Вт протягом 30 хв (понад 1000 Вт). Залишилось 60%. З таким споживанням батарея розрядиться приблизно за 4 год 10 хв."
 	if got := alertText(tr, domain.LangUK, testInverter(), st, ev); got != want {
 		t.Errorf("alert = %q, want %q", got, want)
 	}
@@ -53,6 +53,15 @@ func TestAlertText_BatteryDrain(t *testing.T) {
 	want = "⏳ Garage: от батареи в среднем 2500 Вт на протяжении 30 мин (больше 1000 Вт). Осталось 60%."
 	if got := alertText(tr, domain.LangRU, testInverter(), st, ev); got != want {
 		t.Errorf("alert without a forecast = %q, want %q", got, want)
+	}
+
+	// The repeat below DrainLowSOC carries "below_soc" instead of the limit.
+	low := &domain.InverterEvent{Type: domain.EventBatteryDrain, Details: map[string]any{
+		detailPowerW: 1800, detailSOC: 49, detailMinutes: 30, detailBelow: 50, detailLeft: 100,
+	}}
+	want = "⏳ Garage: the battery is below 50%, 49% left. It gave 1800 W on average over the last 30 min. At this rate it will be empty in about 1 h 40 min."
+	if got := alertText(tr, domain.LangEN, testInverter(), st, low); got != want {
+		t.Errorf("repeat = %q, want %q", got, want)
 	}
 }
 

@@ -166,7 +166,7 @@ One poller goroutine per enabled inverter. Each sample goes through a pure
 | `grid_lost` / `grid_restored` | edge on `GridPresent` |
 | `on_battery` | edge: grid absent **and** battery discharging (< −50 W) |
 | `battery_low` | SOC < threshold; re-arms above threshold + hysteresis |
-| `battery_drain` | grid absent ≥ `DrainWindow` (30 min) **and** average battery discharge over that window > `DrainMinWatts` (1000 W); projects the time to empty from the SOC fall over the window. Once per discharge: re-arms only with the grid back and SOC ≥ `DrainRearmSOC` (90%) |
+| `battery_drain` | grid absent ≥ `DrainWindow` (30 min) **and** average battery discharge over that window > `DrainMinWatts` (1000 W); projects the time to empty from the SOC fall over the window. Once per discharge, repeated once with fresh figures when SOC < `DrainLowSOC` (50%) whatever the drain is by then (not repeated if the first one already showed it below); both re-arm only with the grid back and SOC ≥ `DrainRearmSOC` (90%) |
 | `charging_started` | edge: battery power > +50 W |
 | `battery_full` | edge: SOC == 100 |
 | `generator_started` | edge: gen power > 100 W |
