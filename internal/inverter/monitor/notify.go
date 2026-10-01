@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
@@ -72,13 +73,15 @@ func (m *Monitor) notifyEvent(ctx context.Context, inv *domain.Inverter, st *dom
 	return true
 }
 
-// alertText builds the full alert message: the translated
-// "inverter.alert.<event>" line followed by a blank line and the status
-// summary, so the user sees the trigger and the current picture at once.
+// alertText builds the alert message: the translated
+// "inverter.alert.<event>" line and nothing else. The current status is one
+// tap away through the Status button, which refreshes the alert in place
+// below this line. The Telegram layer recognises an alert by it being a
+// single line, so a newline that slips in through a template value (an
+// error text, say) is turned into a space.
 func alertText(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, st *domain.InverterState, ev *domain.InverterEvent) string {
 	data := alertData(tr, lang, inv, st, ev)
-	head := tr.T(lang, "inverter.alert."+string(ev.Type), data)
-	return head + "\n\n" + FormatStatus(tr, lang, inv, st)
+	return strings.ReplaceAll(tr.T(lang, "inverter.alert."+string(ev.Type), data), "\n", " ")
 }
 
 // alertData assembles the template variables available to every alert

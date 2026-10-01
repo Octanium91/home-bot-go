@@ -31,14 +31,12 @@ func TestMonitor_RunPollsPersistsAndNotifies(t *testing.T) {
 	if msgs[0].chatID != 4242 {
 		t.Errorf("chat = %d, want 4242", msgs[0].chatID)
 	}
-	if !strings.HasPrefix(msgs[0].text, "⚡ Зникла мережа на Garage. Батарея 80%, навантаження 800 Вт.") {
+	// Alerts carry only the trigger line; the status is behind the button.
+	if msgs[0].text != "⚡ Зникла мережа на Garage. Батарея 80%, навантаження 800 Вт." {
 		t.Errorf("first alert = %q", msgs[0].text)
 	}
-	if !strings.HasPrefix(msgs[1].text, "🔋 Garage перейшов на живлення від батареї. Батарея 80%, розряд 800 Вт.") {
+	if msgs[1].text != "🔋 Garage перейшов на живлення від батареї. Батарея 80%, розряд 800 Вт." {
 		t.Errorf("second alert = %q", msgs[1].text)
-	}
-	if !strings.Contains(msgs[0].text, "\n\n🔌 Garage (192.168.1.50:502)\n🟢 На зв'язку\n⚡ Мережа: відсутня") {
-		t.Errorf("alert lacks status summary:\n%s", msgs[0].text)
 	}
 	if b := msgs[0].buttons; len(b) != 1 || len(b[0]) != 1 || b[0][0].Data != "inv:status:1" || b[0][0].Text != "📊 Стан" {
 		t.Errorf("buttons = %v", b)

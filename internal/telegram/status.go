@@ -59,20 +59,29 @@ func (b *Bot) statusKeyboard(lang domain.Language, inverterID int64) *models.Inl
 }
 
 // alertHead returns the trigger line of an alert notification when the
-// pressed button belongs to one, "" otherwise. The monitor sends every
-// alert as "<alert line>\n\n<status summary>" with the same Status button
-// (monitor/notify.go), so refreshing it in place must keep the line that
-// says what happened; a /status card starts with the status title itself
-// and the inverter submenu has no blank line, so neither matches. The
-// title is compared in the user's current language: an alert sent in a
-// language changed since is refreshed without its head.
+// pressed button belongs to one, "" otherwise. The monitor sends an alert as
+// a single line with the Status button (monitor/notify.go); refreshing it in
+// place turns it into "<alert line>\n\n<status summary>", the shape alerts
+// of earlier versions had from the start. Either way the line that says what
+// happened must survive the refresh. A /status card starts with the status
+// title and the inverter submenu spans several lines without a blank one, so
+// neither matches. For the two-part shape the title is compared in the
+// user's current language: an alert sent in a language changed since is
+// refreshed without its head.
 func (b *Bot) alertHead(c *call, inv *domain.Inverter) string {
-	head, rest, ok := strings.Cut(c.in.cbText, "\n\n")
-	if !ok || strings.TrimSpace(head) == "" {
+	text := strings.TrimSpace(c.in.cbText)
+	title, _, _ := strings.Cut(monitor.FormatStatus(b.tr, c.lang, inv, nil), "\n")
+	if text == "" || title == "" {
 		return ""
 	}
-	title, _, _ := strings.Cut(monitor.FormatStatus(b.tr, c.lang, inv, nil), "\n")
-	if title == "" || !strings.HasPrefix(rest, title) {
+	head, rest, ok := strings.Cut(text, "\n\n")
+	if !ok {
+		if strings.Contains(text, "\n") || strings.HasPrefix(text, title) {
+			return ""
+		}
+		return text
+	}
+	if strings.TrimSpace(head) == "" || !strings.HasPrefix(rest, title) {
 		return ""
 	}
 	return head

@@ -21,15 +21,19 @@ func TestAlertText_OnBattery(t *testing.T) {
 		detailSOC: 55, detailPowerW: 800, detailLoadW: 2300,
 	}}
 	got := alertText(tr, domain.LangEN, testInverter(), st, ev)
-	head, rest, ok := strings.Cut(got, "\n\n")
-	if !ok {
-		t.Fatalf("alert text has no status section:\n%s", got)
+	// Only the trigger line: the status is behind the Status button.
+	if want := "🔋 Garage switched to battery power. Battery 55%, discharging 800 W."; got != want {
+		t.Errorf("alert = %q, want %q", got, want)
 	}
-	if want := "🔋 Garage switched to battery power. Battery 55%, discharging 800 W."; head != want {
-		t.Errorf("head = %q, want %q", head, want)
-	}
-	if !strings.HasPrefix(rest, "🔌 Garage (192.168.1.50:502)\n🟢 Online\n⚡ Grid: off\n🔋 Battery: 55%, discharging 800 W") {
-		t.Errorf("status section =\n%s", rest)
+}
+
+func TestAlertText_StaysOneLine(t *testing.T) {
+	tr := newTestTranslator(t)
+	st := &domain.InverterState{Initialized: true, LastError: "read failed"}
+	ev := &domain.InverterEvent{Type: domain.EventOffline, Details: map[string]any{detailError: "first line\nsecond line"}}
+	got := alertText(tr, domain.LangEN, testInverter(), st, ev)
+	if want := "🔴 Garage is not responding: first line second line"; got != want {
+		t.Errorf("alert = %q, want %q", got, want)
 	}
 }
 
@@ -73,10 +77,8 @@ func TestAlertText_DetailsOverrideTelemetry(t *testing.T) {
 		},
 	}
 	for _, tc := range cases {
-		got := alertText(tr, tc.lang, inv, st, &tc.ev)
-		head, _, _ := strings.Cut(got, "\n\n")
-		if head != tc.want {
-			t.Errorf("%s/%s head = %q, want %q", tc.ev.Type, tc.lang, head, tc.want)
+		if got := alertText(tr, tc.lang, inv, st, &tc.ev); got != tc.want {
+			t.Errorf("%s/%s alert = %q, want %q", tc.ev.Type, tc.lang, got, tc.want)
 		}
 	}
 }
@@ -96,6 +98,10 @@ func TestAlertText_EveryEventEveryLanguage(t *testing.T) {
 			got := alertText(tr, lang, testInverter(), st, &domain.InverterEvent{Type: e, Details: map[string]any{}})
 			if strings.Contains(got, "{{") || strings.Contains(got, "<no value>") || strings.HasPrefix(got, id) {
 				t.Errorf("%s/%s rendered badly:\n%s", lang, e, got)
+			}
+			// The Telegram Status button recognises an alert by its single line.
+			if strings.Contains(got, "\n") {
+				t.Errorf("%s/%s alert spans several lines:\n%s", lang, e, got)
 			}
 		}
 	}

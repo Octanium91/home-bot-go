@@ -152,9 +152,9 @@ func TestStatusButtonKeepsAlertTrigger(t *testing.T) {
 	title, _, _ := strings.Cut(status, "\n")
 	button := [][]domain.InlineButton{{{Text: "Status", Data: domain.CBInverterStatus + id}}}
 
-	// An alert as the monitor sends it: trigger line, blank line, status.
+	// An alert as the monitor sends it: just the trigger line.
 	head := "⚡ Grid lost at " + inv.Name + ". Battery 64%, load 900 W."
-	if err := tb.Send(ctx, tgChat, head+"\n\n"+status, button); err != nil {
+	if err := tb.Send(ctx, tgChat, head, button); err != nil {
 		t.Fatal(err)
 	}
 	alert := tb.api.last()
@@ -170,6 +170,15 @@ func TestStatusButtonKeepsAlertTrigger(t *testing.T) {
 	tb.pressOn(t, edited, domain.CBInverterStatus+id)
 	if again := tb.api.last(); !strings.HasPrefix(again.text, head+"\n\n"+title) || strings.Count(again.text, head) != 1 {
 		t.Errorf("second refresh = %q", again.text)
+	}
+
+	// Alerts of earlier versions carried the status from the start.
+	if err := tb.Send(ctx, tgChat, head+"\n\n"+status, button); err != nil {
+		t.Fatal(err)
+	}
+	tb.pressOn(t, tb.api.last(), domain.CBInverterStatus+id)
+	if got := tb.api.last(); !strings.HasPrefix(got.text, head+"\n\n"+title) || strings.Count(got.text, head) != 1 {
+		t.Errorf("refreshed old-style alert = %q", got.text)
 	}
 
 	// A /status card refreshes into a plain status.

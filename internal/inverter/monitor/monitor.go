@@ -10,8 +10,8 @@
 //     notify, with reconnects and exponential backoff while offline.
 //   - notify.go resolves the per-inverter alert toggles and the owner's
 //     language / chat and formats the alert text.
-//   - status.go renders the human-readable status summary shared by alerts
-//     and the Telegram /status command.
+//   - status.go renders the human-readable status summary shown by the
+//     Telegram /status command and the Status button under alerts.
 //   - monitor.go (this file) owns the set of pollers and reconciles it with
 //     the database on Reload.
 package monitor
