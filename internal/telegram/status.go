@@ -53,32 +53,33 @@ func (b *Bot) cbHome(ctx context.Context, c *call, arg string) {
 }
 
 // homeStatus renders the status of the home: the connection, the rent (a
-// rented home only), the utilities paid for the previous month (unless
-// switched off)
+// rented home only) and the utilities paid for the previous month (unless
+// switched off) for those who see the money,
 // and the meter readings of the period that matters now (no line for a home
 // without meters), then a short block per
 // inverter (grid, sun, battery, load, temperature). With refresh every
 // enabled inverter is read first; a failed read is noted under it.
 func (b *Bot) homeStatus(ctx context.Context, c *call, refresh bool) (string, *models.InlineKeyboardMarkup, error) {
 	lang, now := c.lang, b.now()
-	settings, err := b.deps.Home.Settings(ctx, c.user.ID)
+	settings, err := b.deps.Home.Settings(ctx, c.home.ID)
 	if err != nil {
 		return "", nil, err
 	}
-	invs, err := b.deps.Inverters.List(ctx, c.user.ID)
+	invs, err := b.deps.Inverters.List(ctx, c.home.ID)
 	if err != nil {
 		return "", nil, err
 	}
 
 	lines := []string{b.t(lang, "bot.home.title"), "", b.internetLine(ctx, c, now)}
-	if settings.TracksRent() {
+	money := c.may(permRecord)
+	if settings.TracksRent() && money {
 		rent, err := b.homeRent(ctx, c, settings, now)
 		if err != nil {
 			return "", nil, err
 		}
 		lines = append(lines, b.rentLine(lang, rent))
 	}
-	if settings.UtilitiesEnabled {
+	if settings.UtilitiesEnabled && money {
 		line, err := b.utilitiesLine(ctx, c, settings, now)
 		if err != nil {
 			return "", nil, err
@@ -86,7 +87,7 @@ func (b *Bot) homeStatus(ctx context.Context, c *call, refresh bool) (string, *m
 		lines = append(lines, line)
 	}
 	if len(settings.Meters) > 0 {
-		meters, err := b.deps.Meters.Upcoming(ctx, c.user, settings, now)
+		meters, err := b.deps.Meters.Upcoming(ctx, c.home, settings, now)
 		if err != nil {
 			return "", nil, err
 		}
@@ -117,11 +118,11 @@ func (b *Bot) homeStatus(ctx context.Context, c *call, refresh bool) (string, *m
 		}
 	}
 	lines = append(lines, "", b.t(lang, "bot.status.updated_at", map[string]any{
-		"Time": now.In(c.user.Location()).Format("15:04:05"),
+		"Time": now.In(c.home.Location()).Format("15:04:05"),
 	}))
 
 	rows := [][]models.InlineKeyboardButton{row(btn(b.t(lang, "bot.status.btn_refresh"), cbHomePrefix+"refresh"))}
-	if len(invs) == 0 {
+	if len(invs) == 0 && c.may(permConfigure) {
 		rows = append(rows, row(btn(b.t(lang, "bot.invset.btn_rescan"), cbInv+"rescan")))
 	}
 	return strings.Join(lines, "\n"), keyboard(rows...), nil
@@ -132,7 +133,7 @@ func (b *Bot) homeStatus(ctx context.Context, c *call, refresh bool) (string, *m
 // dropped within lastOutageWindow.
 func (b *Bot) internetLine(ctx context.Context, c *call, now time.Time) string {
 	if j := b.deps.Repos.Journal; j != nil {
-		entries, err := j.List(ctx, c.user.ID, now.Add(-lastOutageWindow), now.Add(time.Second))
+		entries, err := j.List(ctx, c.home.ID, now.Add(-lastOutageWindow), now.Add(time.Second))
 		if err != nil {
 			b.log.Warn("telegram: read the journal for the home status", "err", err)
 		}
@@ -147,7 +148,7 @@ func (b *Bot) internetLine(ctx context.Context, c *call, now time.Time) string {
 				since = e.OccurredAt.Add(-time.Duration(minutes) * time.Minute)
 			}
 			return b.t(c.lang, "bot.home.internet_last", map[string]any{
-				"When":     b.clock(c.lang, c.user.Location(), since),
+				"When":     b.clock(c.lang, c.home.Location(), since),
 				"Duration": monitor.HumanDuration(b.tr, c.lang, time.Duration(minutes)*time.Minute),
 			})
 		}
@@ -160,24 +161,24 @@ func (b *Bot) internetLine(ctx context.Context, c *call, now time.Time) string {
 // Rent.Upcoming, which moves on to the next unpaid month for /pay), or the
 // next one when the current month fell due before the user registered.
 func (b *Bot) homeRent(ctx context.Context, c *call, settings *domain.HomeSettings, now time.Time) (*service.Status, error) {
-	cur := domain.PeriodOf(now.In(c.user.Location()))
-	prev, err := b.deps.Rent.Status(ctx, c.user, settings, cur.Prev(), now)
+	cur := domain.PeriodOf(now.In(c.home.Location()))
+	prev, err := b.deps.Rent.Status(ctx, c.home, settings, cur.Prev(), now)
 	if err != nil || prev.Overdue() {
 		return prev, err
 	}
-	st, err := b.deps.Rent.Status(ctx, c.user, settings, cur, now)
+	st, err := b.deps.Rent.Status(ctx, c.home, settings, cur, now)
 	if err != nil || !st.NotApplicable {
 		return st, err
 	}
-	return b.deps.Rent.Status(ctx, c.user, settings, cur.Next(), now)
+	return b.deps.Rent.Status(ctx, c.home, settings, cur.Next(), now)
 }
 
 // utilitiesLine tells what was paid for the utilities of the previous
 // month, the one they are paid for now (every utility payment for that
 // month, per currency), or that nothing is recorded yet.
 func (b *Bot) utilitiesLine(ctx context.Context, c *call, settings *domain.HomeSettings, now time.Time) (string, error) {
-	p := domain.PeriodOf(now.In(c.user.Location())).Prev()
-	pays, err := b.deps.Bills.List(ctx, c.user.ID, p)
+	p := domain.PeriodOf(now.In(c.home.Location())).Prev()
+	pays, err := b.deps.Bills.List(ctx, c.home.ID, p)
 	if err != nil {
 		return "", err
 	}
@@ -265,17 +266,19 @@ func (b *Bot) statusText(c *call, inv *domain.Inverter, st *domain.InverterState
 	if note != "" {
 		text += "\n" + note
 	}
-	now := b.now().In(c.user.Location())
+	now := b.now().In(c.home.Location())
 	return text + "\n" + b.t(c.lang, "bot.status.updated_at", map[string]any{"Time": now.Format("15:04:05")})
 }
 
-// statusKeyboard is the Refresh / Settings row under a status message.
-func (b *Bot) statusKeyboard(lang domain.Language, inverterID int64) *models.InlineKeyboardMarkup {
+// statusKeyboard is the Refresh / Settings row under a status message (the
+// settings for whoever configures the home).
+func (b *Bot) statusKeyboard(lang domain.Language, inverterID int64, configure bool) *models.InlineKeyboardMarkup {
 	id := strconv.FormatInt(inverterID, 10)
-	return keyboard(row(
-		btn(b.t(lang, "bot.status.btn_refresh"), domain.CBInverterStatus+id),
-		btn(b.t(lang, "bot.status.btn_settings"), cbInv+"menu:"+id),
-	))
+	buttons := row(btn(b.t(lang, "bot.status.btn_refresh"), domain.CBInverterStatus+id))
+	if configure {
+		buttons = append(buttons, btn(b.t(lang, "bot.status.btn_settings"), cbInv+"menu:"+id))
+	}
+	return keyboard(buttons)
 }
 
 // alertHead returns the trigger line of an alert notification when the
@@ -317,7 +320,7 @@ func (b *Bot) cbInverterStatus(ctx context.Context, c *call, arg string) {
 		b.answer(ctx, c, b.t(c.lang, "core.invalid_choice"), false)
 		return
 	}
-	inv, err := b.deps.Inverters.Get(ctx, c.user.ID, id)
+	inv, err := b.deps.Inverters.Get(ctx, c.home.ID, id)
 	if err != nil {
 		b.answer(ctx, c, b.errorMessage(c.lang, err), true)
 		return
@@ -339,5 +342,5 @@ func (b *Bot) cbInverterStatus(ctx context.Context, c *call, arg string) {
 	if head := b.alertHead(c, inv); head != "" {
 		text = head + "\n\n" + text
 	}
-	b.edit(ctx, c, text, b.statusKeyboard(c.lang, id))
+	b.edit(ctx, c, text, b.statusKeyboard(c.lang, id, c.may(permConfigure)))
 }

@@ -257,7 +257,7 @@ func TestFormatMonthReport(t *testing.T) {
 				PaidAt: time.Date(2026, 3, 7, 10, 0, 0, 0, time.UTC), Note: "invoice 42"},
 		},
 	}
-	got := tb.formatMonthReport(domain.LangEN, rep, kyiv)
+	got := tb.formatMonthReport(domain.LangEN, rep, kyiv, nil)
 	for _, want := range []string{
 		"📊 Expenses for March 2026",
 		"🏠 Rent: 12000.50 UAH",
@@ -273,7 +273,7 @@ func TestFormatMonthReport(t *testing.T) {
 	}
 	empty := tb.formatMonthReport(domain.LangEN, &service.MonthReport{
 		Totals: domain.MonthTotals{Period: p, ByCategory: map[string]int64{}, Currency: domain.CurrencyEUR},
-	}, nil)
+	}, nil, nil)
 	if !strings.Contains(empty, "Total: 0.00 EUR") || !strings.Contains(empty, "No payments recorded") {
 		t.Errorf("empty month report:\n%s", empty)
 	}
@@ -281,7 +281,8 @@ func TestFormatMonthReport(t *testing.T) {
 
 func TestRentStatusText(t *testing.T) {
 	tb := newTestBot(t)
-	c := tb.newCall(&domain.User{Language: domain.LangEN}, input{})
+	u := &domain.User{Language: domain.LangEN}
+	c := tb.newCall(u, u, input{})
 	p := domain.Period{Year: 2026, Month: time.March}
 	due := time.Date(2026, 3, 5, 0, 0, 0, 0, time.UTC)
 	amount := domain.Money{Amount: 1200000, Currency: domain.CurrencyUAH}
@@ -511,7 +512,7 @@ func TestReportsRenderOtherCurrencies(t *testing.T) {
 		Other: []service.CurrencyTotals{{Currency: domain.CurrencyUAH, Utilities: 150050, Total: 150050,
 			ByCategory: map[string]int64{"electricity": 120050, "water": 30000}}},
 	}
-	text := tb.formatMonthReport(domain.LangEN, month, nil)
+	text := tb.formatMonthReport(domain.LangEN, month, nil, nil)
 	for _, want := range []string{
 		"💰 Total: 515.00 USD",
 		"💱 Also recorded in UAH (not added to the amounts above):",
@@ -562,7 +563,7 @@ func TestReportsRenderOtherCurrencies(t *testing.T) {
 	}
 
 	month.Other = nil
-	if text := tb.formatMonthReport(domain.LangEN, month, nil); strings.Contains(text, "Also recorded") {
+	if text := tb.formatMonthReport(domain.LangEN, month, nil, nil); strings.Contains(text, "Also recorded") {
 		t.Errorf("single-currency month report must not mention other currencies:\n%s", text)
 	}
 	rng.Other = nil

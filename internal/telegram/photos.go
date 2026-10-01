@@ -210,7 +210,11 @@ func (b *Bot) readWith(ctx context.Context, readers []ocr.Reader, req ocr.Reques
 // meter or a receipt, the reader tells. A meter reading belongs to the
 // current month; the card offers the previous one.
 func (b *Bot) handlePhoto(ctx context.Context, c *call) {
-	settings, err := b.deps.Home.Settings(ctx, c.user.ID)
+	if !c.may(permRecord) {
+		b.deny(ctx, c)
+		return
+	}
+	settings, err := b.deps.Home.Settings(ctx, c.home.ID)
 	if err != nil {
 		b.reportError(ctx, c, err)
 		return
@@ -221,7 +225,7 @@ func (b *Bot) handlePhoto(ctx context.Context, c *call) {
 // saveMeterPhoto stores a photo sent in the meter dialogue: a meter photo of
 // period p, of meter m when the dialogue asked for one.
 func (b *Bot) saveMeterPhoto(ctx context.Context, c *call, p domain.Period, m domain.MeterType) {
-	settings, err := b.deps.Home.Settings(ctx, c.user.ID)
+	settings, err := b.deps.Home.Settings(ctx, c.home.ID)
 	if err != nil {
 		b.reportError(ctx, c, err)
 		return
@@ -241,12 +245,12 @@ func (b *Bot) savePhoto(ctx context.Context, c *call, settings *domain.HomeSetti
 		b.replyT(ctx, c, "bot.err.feature_disabled")
 		return
 	}
-	unlock := b.lockUser(c.user.ID)
+	unlock := b.lockUser(c.home.ID)
 	defer unlock()
 	p := &domain.Photo{
-		UserID: c.user.ID, ChatID: c.chatID, MessageID: c.in.messageID,
+		UserID: c.home.ID, ChatID: c.chatID, MessageID: c.in.messageID,
 		FileID: c.in.fileID, FileUniqueID: c.in.fileUniqueID, Caption: truncateRunes(c.in.text, service.MaxTextLen),
-		GroupID: c.in.groupID, Purpose: purpose, Period: period, Meter: meter, MeterChosen: meter != "",
+		GroupID: c.in.groupID, Purpose: purpose, Period: period, Meter: meter, MeterChosen: meter != "", SentBy: c.actor.ID,
 	}
 	var (
 		holder *domain.Photo
@@ -254,9 +258,9 @@ func (b *Bot) savePhoto(ctx context.Context, c *call, settings *domain.HomeSetti
 	)
 	if p.GroupID != "" {
 		p.RetryAt = b.now().Add(albumSettle)
-		album, err := b.deps.Photos.Album(ctx, c.user.ID, p.GroupID)
+		album, err := b.deps.Photos.Album(ctx, c.home.ID, p.GroupID)
 		if err != nil {
-			b.log.Warn("telegram: load the album of a photo", "user", c.user.ID, "err", err)
+			b.log.Warn("telegram: load the album of a photo", "user", c.home.ID, "err", err)
 		}
 		for _, q := range album {
 			if q.Status != domain.PhotoQueued {
@@ -278,7 +282,7 @@ func (b *Bot) savePhoto(ctx context.Context, c *call, settings *domain.HomeSetti
 		p.ReplyID = msg.ID
 	}
 	if err := b.deps.Photos.Save(ctx, p); err != nil {
-		b.log.Error("telegram: store photo", "user", c.user.ID, "err", err)
+		b.log.Error("telegram: store photo", "user", c.home.ID, "err", err)
 		if p.ReplyID != 0 {
 			_, _ = b.editText(ctx, c.chatID, p.ReplyID, b.errorMessage(c.lang, err), nil)
 			return
@@ -287,12 +291,12 @@ func (b *Bot) savePhoto(ctx context.Context, c *call, settings *domain.HomeSetti
 		return
 	}
 	if p.GroupID != "" {
-		if err := b.deps.Photos.Hold(ctx, c.user.ID, p.GroupID, p.RetryAt); err != nil {
-			b.log.Warn("telegram: hold the album of a photo", "user", c.user.ID, "err", err)
+		if err := b.deps.Photos.Hold(ctx, c.home.ID, p.GroupID, p.RetryAt); err != nil {
+			b.log.Warn("telegram: hold the album of a photo", "user", c.home.ID, "err", err)
 		}
 		time.AfterFunc(albumSettle+500*time.Millisecond, b.wakePhotos)
 	}
-	b.log.Info("telegram: photo stored", "user", c.user.ID, "photo", p.ID, "purpose", purpose, "period", period.String(), "album", p.GroupID != "")
+	b.log.Info("telegram: photo stored", "user", c.home.ID, "photo", p.ID, "purpose", purpose, "period", period.String(), "album", p.GroupID != "")
 	b.wakePhotos()
 }
 
@@ -436,7 +440,7 @@ func (b *Bot) claimAlbum(ctx context.Context, p *domain.Photo) []*domain.Photo {
 // be tried again later (Telegram unreachable, the bot stopping).
 func (b *Bot) readPhoto(ctx context.Context, p *domain.Photo) (retry bool) {
 	defer b.recoverPhotos(ctx, &retry, p)
-	user, settings, err := b.photoOwner(ctx, p)
+	user, settings, lang, err := b.photoOwner(ctx, p)
 	if errors.Is(err, domain.ErrNotFound) {
 		return false // the user reset everything, the photo went with it
 	}
@@ -448,16 +452,16 @@ func (b *Bot) readPhoto(ctx context.Context, p *domain.Photo) (retry bool) {
 	case err != nil:
 		return b.requeueLater(ctx, []*domain.Photo{p}, err)
 	case failure != "":
-		b.finishRead(ctx, user, settings, p, ocr.Result{}, []string{failure}, time.Now())
+		b.finishRead(ctx, user, settings, lang, p, ocr.Result{}, []string{failure}, time.Now())
 		return false
 	}
-	return b.readOne(ctx, user, settings, p, img)
+	return b.readOne(ctx, user, settings, lang, p, img)
 }
 
 // readOne reads one downloaded photo with the readers of its owner and
 // shows the card; it reports true when the bot is stopping (the photo is
 // queued again at the next start).
-func (b *Bot) readOne(ctx context.Context, user *domain.User, settings *domain.HomeSettings, p *domain.Photo, img []byte) bool {
+func (b *Bot) readOne(ctx context.Context, user *domain.User, settings *domain.HomeSettings, lang domain.Language, p *domain.Photo, img []byte) bool {
 	start := time.Now()
 	var res ocr.Result
 	if readers := b.photoReaders(settings, p.Readers); len(readers) > 0 {
@@ -466,7 +470,7 @@ func (b *Bot) readOne(ctx context.Context, user *domain.User, settings *domain.H
 			return true
 		}
 	}
-	b.finishRead(ctx, user, settings, p, res, failureCodes(res.Failures), start)
+	b.finishRead(ctx, user, settings, lang, p, res, failureCodes(res.Failures), start)
 	return false
 }
 
@@ -477,7 +481,7 @@ func (b *Bot) readOne(ctx context.Context, user *domain.User, settings *domain.H
 // queue (Telegram unreachable, the bot stopping).
 func (b *Bot) readAlbum(ctx context.Context, unit []*domain.Photo) (retry bool) {
 	defer b.recoverPhotos(ctx, &retry, unit...)
-	user, settings, err := b.photoOwner(ctx, unit[0])
+	user, settings, lang, err := b.photoOwner(ctx, unit...)
 	if errors.Is(err, domain.ErrNotFound) {
 		return false
 	}
@@ -494,7 +498,7 @@ func (b *Bot) readAlbum(ctx context.Context, unit []*domain.Photo) (retry bool) 
 			return b.requeueLater(ctx, unit, err)
 		}
 		if failure != "" {
-			b.finishRead(ctx, user, settings, p, ocr.Result{}, []string{failure}, time.Now())
+			b.finishRead(ctx, user, settings, lang, p, ocr.Result{}, []string{failure}, time.Now())
 			continue
 		}
 		ps, images = append(ps, p), append(images, img)
@@ -507,7 +511,7 @@ func (b *Bot) readAlbum(ctx context.Context, unit []*domain.Photo) (retry bool) 
 				return true
 			}
 			if rc := b.receiptOf(user, settings, res.Extraction); rc != nil {
-				b.finishAlbum(ctx, user, settings, ps, res, rc, failureCodes(res.Failures), start)
+				b.finishAlbum(ctx, user, settings, lang, ps, res, rc, failureCodes(res.Failures), start)
 				return false
 			}
 			if prior := albumReceipt(ps); prior != nil {
@@ -518,7 +522,7 @@ func (b *Bot) readAlbum(ctx context.Context, unit []*domain.Photo) (retry bool) 
 					failures = append(failures, res.Reader+":not_receipt")
 				}
 				res.Extraction = nil
-				b.finishAlbum(ctx, user, settings, ps, res, prior, failures, start)
+				b.finishAlbum(ctx, user, settings, lang, ps, res, prior, failures, start)
 				return false
 			}
 			b.log.Info("telegram: album read one photo at a time", "photo", ps[0].ID, "photos", len(ps),
@@ -526,7 +530,7 @@ func (b *Bot) readAlbum(ctx context.Context, unit []*domain.Photo) (retry bool) 
 		}
 	}
 	for i, p := range ps {
-		if b.readOne(ctx, user, settings, p, images[i]) {
+		if b.readOne(ctx, user, settings, lang, p, images[i]) {
 			return true
 		}
 	}
@@ -573,17 +577,37 @@ func (b *Bot) recoverPhotos(ctx context.Context, retry *bool, ps ...*domain.Phot
 	*retry = false
 }
 
-// photoOwner loads the user of a photo and their settings.
-func (b *Bot) photoOwner(ctx context.Context, p *domain.Photo) (*domain.User, *domain.HomeSettings, error) {
-	user, err := b.deps.Home.User(ctx, p.UserID)
+// photoOwner loads the home the photos belong to (one, or one album), its
+// settings and the language of the member who sent them (their cards are
+// in that member's chat). Photos of a sender who no longer records for the
+// home (removed, blocked, an observer now) go to the superuser instead:
+// their cards would wait in a chat whose buttons are refused.
+func (b *Bot) photoOwner(ctx context.Context, ps ...*domain.Photo) (*domain.User, *domain.HomeSettings, domain.Language, error) {
+	p := ps[0]
+	home, err := b.deps.Home.User(ctx, p.UserID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	settings, err := b.deps.Home.Settings(ctx, p.UserID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
-	return user, settings, nil
+	if p.SentBy == 0 || p.SentBy == home.ID {
+		return home, settings, home.Lang(), nil
+	}
+	sender, err := b.deps.Home.User(ctx, p.SentBy)
+	switch {
+	case err == nil && sender.HomeID == home.ID && sender.Active() && sender.Role.Records():
+		return home, settings, sender.Lang(), nil
+	case err != nil && !errors.Is(err, domain.ErrNotFound):
+		return nil, nil, "", err
+	}
+	for _, q := range ps {
+		b.log.Info("telegram: photo handed over to the superuser", "photo", q.ID, "sender", q.SentBy)
+		q.ChatID, q.MessageID, q.ReplyID, q.SentBy = home.ChatID, 0, 0, home.ID
+		b.storePhoto(ctx, q)
+	}
+	return home, settings, home.Lang(), nil
 }
 
 // photoImage returns the downloaded copy of p, downloading (and storing) it
@@ -655,7 +679,7 @@ func (b *Bot) requeueLater(ctx context.Context, ps []*domain.Photo, err error) b
 
 // finishRead applies the outcome of reading p, stores and journals it and
 // shows the card.
-func (b *Bot) finishRead(ctx context.Context, user *domain.User, settings *domain.HomeSettings, p *domain.Photo, res ocr.Result, failures []string, start time.Time) {
+func (b *Bot) finishRead(ctx context.Context, user *domain.User, settings *domain.HomeSettings, lang domain.Language, p *domain.Photo, res ocr.Result, failures []string, start time.Time) {
 	b.logFailures(p, res)
 	applyRead(p, settings, res, failures, b.receiptOf(user, settings, res.Extraction))
 	p.CardPending = true
@@ -665,12 +689,12 @@ func (b *Bot) finishRead(ctx context.Context, user *domain.User, settings *domai
 	b.deps.Photos.RecordRead(ctx, p, time.Since(start))
 	b.log.Info("telegram: photo read", "photo", p.ID, "status", p.Status, "kind", p.Kind, "reader", p.ReadBy,
 		"meter", p.Meter, "failures", strings.Join(p.Failures, ","), "elapsed", time.Since(start).Round(time.Millisecond))
-	b.showCard(ctx, user, settings, p)
+	b.showCard(ctx, user, settings, lang, p)
 }
 
 // finishAlbum stores an album read as one receipt rc: the photo with the
 // progress message carries the receipt, the other photos follow it.
-func (b *Bot) finishAlbum(ctx context.Context, user *domain.User, settings *domain.HomeSettings, ps []*domain.Photo, res ocr.Result, rc *domain.Receipt, failures []string, start time.Time) {
+func (b *Bot) finishAlbum(ctx context.Context, user *domain.User, settings *domain.HomeSettings, lang domain.Language, ps []*domain.Photo, res ocr.Result, rc *domain.Receipt, failures []string, start time.Time) {
 	lead := albumLead(ps, rc)
 	rc.Photos = len(ps)
 	b.logFailures(lead, res)
@@ -683,7 +707,7 @@ func (b *Bot) finishAlbum(ctx context.Context, user *domain.User, settings *doma
 		if b.storePhoto(ctx, p) && p.ReplyID != 0 {
 			// A photo of the album that came late had a progress message of
 			// its own.
-			_ = b.editOnly(ctx, p.ChatID, p.ReplyID, b.t(user.Lang(), "finance.album_part"), nil)
+			_ = b.editOnly(ctx, p.ChatID, p.ReplyID, b.t(lang, "finance.album_part"), nil)
 		}
 	}
 	applyRead(lead, settings, res, failures, rc)
@@ -694,7 +718,7 @@ func (b *Bot) finishAlbum(ctx context.Context, user *domain.User, settings *doma
 	b.deps.Photos.RecordRead(ctx, lead, time.Since(start))
 	b.log.Info("telegram: album read as one receipt", "photo", lead.ID, "photos", len(ps), "reader", lead.ReadBy,
 		"failures", strings.Join(lead.Failures, ","), "elapsed", time.Since(start).Round(time.Millisecond))
-	b.showCard(ctx, user, settings, lead)
+	b.showCard(ctx, user, settings, lang, lead)
 }
 
 // albumLead is the photo of an album that carries its receipt rc: the one
@@ -807,8 +831,8 @@ func (b *Bot) storePhoto(ctx context.Context, p *domain.Photo) bool {
 }
 
 // showCard puts the card of p in place of its progress message.
-func (b *Bot) showCard(ctx context.Context, user *domain.User, settings *domain.HomeSettings, p *domain.Photo) {
-	text, kb := b.photoCard(ctx, user, settings, p)
+func (b *Bot) showCard(ctx context.Context, user *domain.User, settings *domain.HomeSettings, lang domain.Language, p *domain.Photo) {
+	text, kb := b.photoCard(ctx, lang, user, settings, p)
 	b.putPhotoCard(ctx, p, text, kb)
 }
 
@@ -889,14 +913,14 @@ func (b *Bot) deliverCard(ctx context.Context, p *domain.Photo) {
 			b.setPhotoCard(ctx, p, p.ReplyID)
 		}
 	}()
-	user, settings, err := b.photoOwner(ctx, p)
+	user, settings, lang, err := b.photoOwner(ctx, p)
 	if err != nil {
 		if !errors.Is(err, domain.ErrNotFound) && ctx.Err() == nil {
 			b.log.Warn("telegram: deliver a photo card", "photo", p.ID, "err", err)
 		}
 		return
 	}
-	b.showCard(ctx, user, settings, p)
+	b.showCard(ctx, user, settings, lang, p)
 }
 
 // --- cards ---------------------------------------------------------------------
@@ -923,18 +947,18 @@ func (b *Bot) albumProgress(lang domain.Language, s *domain.HomeSettings, n int)
 	return b.n(lang, "finance.album_reading", n)
 }
 
-// photoCard renders the card of p for its status.
-func (b *Bot) photoCard(ctx context.Context, user *domain.User, s *domain.HomeSettings, p *domain.Photo) (string, *models.InlineKeyboardMarkup) {
-	lang := user.Lang()
+// photoCard renders the card of p for its status, in lang; user is the
+// home (its data, its time zone).
+func (b *Bot) photoCard(ctx context.Context, lang domain.Language, user *domain.User, s *domain.HomeSettings, p *domain.Photo) (string, *models.InlineKeyboardMarkup) {
 	switch {
 	case p.Status == domain.PhotoQueued || p.Status == domain.PhotoReading:
 		return b.photoProgress(lang, s, p), nil
 	case p.Status == domain.PhotoReview && p.Receipt != nil:
-		return b.receiptCard(user, s, p)
+		return b.receiptCard(lang, user, s, p)
 	case p.Status == domain.PhotoReview && p.Value != nil:
-		return b.reviewCard(ctx, user, s, p)
+		return b.reviewCard(ctx, lang, user, s, p)
 	case p.Status == domain.PhotoReview || p.Status == domain.PhotoManual:
-		return b.manualCard(user, s, p)
+		return b.manualCard(lang, user, s, p)
 	case p.LeadID != 0:
 		return b.t(lang, "finance.album_part"), nil
 	case p.Kind == ocr.KindReceipt:
@@ -951,8 +975,7 @@ func (b *Bot) photoCard(ctx context.Context, user *domain.User, s *domain.HomeSe
 // reviewCard shows the value read from a meter photo for the user's check:
 // the previous reading and the consumption, a warning when the value is
 // lower than before or the period already has one, who read it.
-func (b *Bot) reviewCard(ctx context.Context, user *domain.User, s *domain.HomeSettings, p *domain.Photo) (string, *models.InlineKeyboardMarkup) {
-	lang := user.Lang()
+func (b *Bot) reviewCard(ctx context.Context, lang domain.Language, user *domain.User, s *domain.HomeSettings, p *domain.Photo) (string, *models.InlineKeyboardMarkup) {
 	value := *p.Value
 	period := b.periodName(lang, p.Period)
 	var sb strings.Builder
@@ -1005,8 +1028,7 @@ func (b *Bot) reviewCard(ctx context.Context, user *domain.User, s *domain.HomeS
 
 // manualCard asks for the value of a photo nobody read: the reasons, the
 // meter to pick, and another try when a reader is set up.
-func (b *Bot) manualCard(user *domain.User, s *domain.HomeSettings, p *domain.Photo) (string, *models.InlineKeyboardMarkup) {
-	lang := user.Lang()
+func (b *Bot) manualCard(lang domain.Language, user *domain.User, s *domain.HomeSettings, p *domain.Photo) (string, *models.InlineKeyboardMarkup) {
 	var sb strings.Builder
 	sb.WriteString(b.t(lang, "finance.photo_manual", map[string]any{"Period": b.periodName(lang, p.Period)}))
 	readers := b.photoReaders(s, nil)
@@ -1127,7 +1149,7 @@ func (b *Bot) cbPhoto(ctx context.Context, c *call, arg string) {
 
 // lockedPhotoAction runs photoAction under the per-user lock.
 func (b *Bot) lockedPhotoAction(ctx context.Context, c *call, action string, id int64, arg string) (func(), error) {
-	unlock := b.lockUser(c.user.ID)
+	unlock := b.lockUser(c.home.ID)
 	defer unlock()
 	return b.photoAction(ctx, c, action, id, arg)
 }
@@ -1137,7 +1159,7 @@ func (b *Bot) lockedPhotoAction(ctx context.Context, c *call, action string, id 
 // nobody read, the edit of a receipt).
 func (b *Bot) photoAction(ctx context.Context, c *call, action string, id int64, arg string) (func(), error) {
 	lang := c.lang
-	p, err := b.deps.Photos.Get(ctx, c.user.ID, id)
+	p, err := b.deps.Photos.Get(ctx, c.home.ID, id)
 	if errors.Is(err, domain.ErrNotFound) {
 		b.answer(ctx, c, b.t(lang, "finance.photo_gone"), false)
 		b.dropKeyboard(ctx, c)
@@ -1146,7 +1168,7 @@ func (b *Bot) photoAction(ctx context.Context, c *call, action string, id int64,
 	if err != nil {
 		return nil, err
 	}
-	settings, err := b.deps.Home.Settings(ctx, c.user.ID)
+	settings, err := b.deps.Home.Settings(ctx, c.home.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -1156,7 +1178,7 @@ func (b *Bot) photoAction(ctx context.Context, c *call, action string, id int64,
 		return nil, nil
 	case domain.PhotoDone:
 		b.answer(ctx, c, b.t(lang, "finance.photo_already"), false)
-		text, _ := b.photoCard(ctx, c.user, settings, p)
+		text, _ := b.photoCard(ctx, c.lang, c.home, settings, p)
 		b.edit(ctx, c, text, nil)
 		return nil, nil
 	}
@@ -1165,7 +1187,7 @@ func (b *Bot) photoAction(ctx context.Context, c *call, action string, id int64,
 		b.setPhotoCard(ctx, p, c.in.messageID)
 	}
 	show := func() {
-		text, kb := b.photoCard(ctx, c.user, settings, p)
+		text, kb := b.photoCard(ctx, c.lang, c.home, settings, p)
 		b.edit(ctx, c, text, kb)
 	}
 	invalidChoice := func() (func(), error) {
@@ -1193,7 +1215,7 @@ func (b *Bot) photoAction(ctx context.Context, c *call, action string, id int64,
 			return invalidChoice()
 		}
 		b.answer(ctx, c, "", false)
-		text, _ := b.photoCard(ctx, c.user, settings, p)
+		text, _ := b.photoCard(ctx, c.lang, c.home, settings, p)
 		rows := append(b.photoMeterRows(lang, settings, p), b.backRow(lang, cbPhoto+"back:"+strconv.FormatInt(p.ID, 10)))
 		b.edit(ctx, c, text, keyboard(rows...))
 	case "m":
@@ -1212,7 +1234,7 @@ func (b *Bot) photoAction(ctx context.Context, c *call, action string, id int64,
 		}
 	case "p":
 		q, err := domain.ParsePeriod(arg)
-		if err != nil || !periodNear(domain.PeriodOf(b.now().In(c.user.Location())), q) {
+		if err != nil || !periodNear(domain.PeriodOf(b.now().In(c.home.Location())), q) {
 			return invalidChoice()
 		}
 		if receipt {
@@ -1254,7 +1276,7 @@ func (b *Bot) photoAction(ctx context.Context, c *call, action string, id int64,
 		if err := b.deps.Photos.Delete(ctx, p); err != nil {
 			return nil, err
 		}
-		b.log.Info("telegram: photo deleted", "user", c.user.ID, "photo", p.ID)
+		b.log.Info("telegram: photo deleted", "user", c.home.ID, "photo", p.ID)
 		b.answer(ctx, c, "", false)
 		b.edit(ctx, c, b.t(lang, "finance.photo_deleted"), nil)
 	case "back":
@@ -1303,7 +1325,7 @@ func (b *Bot) requeueRead(ctx context.Context, p *domain.Photo, only []string) e
 // the submission button follows.
 func (b *Bot) confirmPhoto(ctx context.Context, c *call, s *domain.HomeSettings, p *domain.Photo, value float64, typed bool) error {
 	lang := c.lang
-	prev, err := b.deps.Meters.PreviousBefore(ctx, c.user.ID, p.Meter, p.Period)
+	prev, err := b.deps.Meters.PreviousBefore(ctx, c.home.ID, p.Meter, p.Period)
 	if err != nil && !errors.Is(err, domain.ErrNotFound) {
 		return err
 	}
@@ -1311,7 +1333,7 @@ func (b *Bot) confirmPhoto(ctx context.Context, c *call, s *domain.HomeSettings,
 	if service.ValidationReason(err) == service.ReasonPhoto {
 		// Recorded already, or being read again meanwhile.
 		msg := b.t(lang, "finance.photo_already")
-		if fresh, gerr := b.deps.Photos.Get(ctx, c.user.ID, p.ID); gerr == nil &&
+		if fresh, gerr := b.deps.Photos.Get(ctx, c.home.ID, p.ID); gerr == nil &&
 			(fresh.Status == domain.PhotoQueued || fresh.Status == domain.PhotoReading) {
 			msg = b.t(lang, "finance.photo_busy")
 		}
@@ -1325,10 +1347,10 @@ func (b *Bot) confirmPhoto(ctx context.Context, c *call, s *domain.HomeSettings,
 	if err != nil {
 		return err
 	}
-	b.log.Info("telegram: meter reading recorded from a photo", "user", c.user.ID, "photo", p.ID,
+	b.log.Info("telegram: meter reading recorded from a photo", "user", c.home.ID, "photo", p.ID,
 		"meter", r.Meter, "period", r.Period.String(), "value", r.Value, "source", r.Source)
 	text := b.readingText(lang, r, prev)
-	readings, err := b.deps.Meters.Readings(ctx, c.user.ID, p.Period)
+	readings, err := b.deps.Meters.Readings(ctx, c.home.ID, p.Period)
 	if err != nil {
 		return err
 	}
@@ -1354,7 +1376,7 @@ func (b *Bot) confirmPhoto(ctx context.Context, c *call, s *domain.HomeSettings,
 	if len(missing) > 0 {
 		return nil
 	}
-	if submitted, err := b.deps.Meters.IsSubmitted(ctx, c.user.ID, p.Period); err != nil || submitted {
+	if submitted, err := b.deps.Meters.IsSubmitted(ctx, c.home.ID, p.Period); err != nil || submitted {
 		return err
 	}
 	summary, err := b.meterSummary(ctx, c, p.Period, readings)
@@ -1372,7 +1394,7 @@ func (b *Bot) confirmPhoto(ctx context.Context, c *call, s *domain.HomeSettings,
 // another photo gives way; any other dialogue is not replaced, the user is
 // asked to finish it first.
 func (b *Bot) startPhotoValue(ctx context.Context, c *call, p *domain.Photo) {
-	sess, err := b.fsm.Current(ctx, c.user.ID)
+	sess, err := b.fsm.Current(ctx, c.actor.ID)
 	if err != nil {
 		b.reportError(ctx, c, err)
 		return
@@ -1394,7 +1416,7 @@ func (b *Bot) startPhotoValue(ctx context.Context, c *call, p *domain.Photo) {
 			return
 		}
 	}
-	if err := b.fsm.Start(ctx, c.user.ID, stPhotoValue, data); err != nil {
+	if err := b.fsm.Start(ctx, c.actor.ID, stPhotoValue, data); err != nil {
 		b.reportError(ctx, c, err)
 		return
 	}
@@ -1407,7 +1429,7 @@ func (b *Bot) startPhotoValue(ctx context.Context, c *call, p *domain.Photo) {
 	if p.Value != nil {
 		sb.WriteString("\n" + b.t(lang, "finance.meter_prefill", map[string]any{"Value": formatReading(*p.Value)}))
 	}
-	prev, err := b.deps.Meters.PreviousBefore(ctx, c.user.ID, p.Meter, p.Period)
+	prev, err := b.deps.Meters.PreviousBefore(ctx, c.home.ID, p.Meter, p.Period)
 	switch {
 	case err == nil:
 		sb.WriteString("\n" + b.t(lang, "finance.meter_prev", map[string]any{
@@ -1431,9 +1453,9 @@ func (b *Bot) stPhotoValue(ctx context.Context, c *call, s *fsm.Session, ev fsm.
 	if err != nil || !validReading(v) {
 		return s.State, &service.ValidationError{Reason: service.ReasonValue}
 	}
-	unlock := b.lockUser(c.user.ID)
+	unlock := b.lockUser(c.home.ID)
 	defer unlock()
-	p, err := b.deps.Photos.Get(ctx, c.user.ID, s.Int64(keyPhoto))
+	p, err := b.deps.Photos.Get(ctx, c.home.ID, s.Int64(keyPhoto))
 	if errors.Is(err, domain.ErrNotFound) {
 		b.replyT(ctx, c, "finance.photo_gone")
 		return b.leavePhotoValue(ctx, c, s)
@@ -1456,7 +1478,7 @@ func (b *Bot) stPhotoValue(ctx context.Context, c *call, s *fsm.Session, ev fsm.
 		b.replyT(ctx, c, "finance.photo_pick_first")
 		return b.leavePhotoValue(ctx, c, s)
 	}
-	settings, err := b.deps.Home.Settings(ctx, c.user.ID)
+	settings, err := b.deps.Home.Settings(ctx, c.home.ID)
 	if err != nil {
 		return s.State, err
 	}
@@ -1476,7 +1498,7 @@ func (b *Bot) leavePhotoValue(ctx context.Context, c *call, s *fsm.Session) (fsm
 	s.Data = data
 	text, kb, err := b.meterOverview(ctx, c, s, true)
 	if err != nil {
-		b.log.Warn("telegram: show the meter overview again", "user", c.user.ID, "err", err)
+		b.log.Warn("telegram: show the meter overview again", "user", c.home.ID, "err", err)
 		return next, nil
 	}
 	b.reply(ctx, c, text, kb)
@@ -1502,7 +1524,7 @@ func photoValueReturn(s *fsm.Session) (fsm.State, map[string]any) {
 // interrupted goes on. A prompt left over from before only loses its
 // button.
 func (b *Bot) stopPhotoValue(ctx context.Context, c *call, id int64) {
-	sess, err := b.fsm.Current(ctx, c.user.ID)
+	sess, err := b.fsm.Current(ctx, c.actor.ID)
 	if err != nil {
 		b.reportError(ctx, c, err)
 		return
@@ -1514,9 +1536,9 @@ func (b *Bot) stopPhotoValue(ctx context.Context, c *call, id int64) {
 	}
 	next, data := photoValueReturn(sess)
 	if next == fsm.StateIdle {
-		err = b.fsm.Cancel(ctx, c.user.ID)
+		err = b.fsm.Cancel(ctx, c.actor.ID)
 	} else {
-		err = b.fsm.Start(ctx, c.user.ID, next, data)
+		err = b.fsm.Start(ctx, c.actor.ID, next, data)
 	}
 	if err != nil {
 		b.reportError(ctx, c, err)
@@ -1525,7 +1547,7 @@ func (b *Bot) stopPhotoValue(ctx context.Context, c *call, id int64) {
 	b.answer(ctx, c, "", false)
 	b.edit(ctx, c, b.t(c.lang, "core.cancelled"), nil)
 	if next != fsm.StateIdle {
-		s := &fsm.Session{UserID: c.user.ID, State: next, Data: data}
+		s := &fsm.Session{UserID: c.home.ID, State: next, Data: data}
 		if text, kb, err := b.meterOverview(ctx, c, s, false); err == nil {
 			b.reply(ctx, c, text, kb)
 		}

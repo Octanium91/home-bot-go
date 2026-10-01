@@ -27,11 +27,12 @@ docker compose up -d --build
 docker compose logs -f bot
 ```
 
-* `ALLOWED_TELEGRAM_IDS` — comma-separated Telegram user ids allowed to use
-  the bot (ask `@userinfobot` for yours). Strongly recommended: while it is
-  empty anyone who finds the bot can run network scans, inverter probes and
-  OCR jobs through your installation, and the bot logs a `WARN` line at
-  startup. Malformed values anywhere in `.env` (for example a duration
+* `ALLOWED_TELEGRAM_IDS` — comma-separated Telegram user ids that may claim
+  the bot (ask `@userinfobot` for yours): the first of them who writes to it
+  becomes its superuser, the owner of the home. Everybody else needs an
+  invitation link of the superuser (`/users`). Strongly recommended: while it
+  is empty whoever reaches the bot first becomes its superuser, and the bot
+  logs a `WARN` line at startup. Malformed values anywhere in `.env` (for example a duration
   without a unit, `INVERTER_PROLONGED_DURATION=45`) stop the bot with a
   message naming the variable instead of silently using the default.
 * `OLLAMA_URL` / `OLLAMA_MODEL` — the default address and vision model of
@@ -67,11 +68,22 @@ Russian); the descriptions below are the English ones.
 | `/current_month` | expenses for the current month |
 | `/report [3\|6\|12]` | aggregated report for the last N months (default 3) |
 | `/settings` | change language, time zone, location, rent (or none: an own home), the utilities line of the home status, the meters of the home and their day, photo recognition (Ollama / Gemini), notify hour, inverters, alerts, event history retention |
+| `/users` | the people of the home: invite somebody with a one-time link (administrator or observer, valid 1 hour, 1 day or 7 days), change a member's role, block or remove them, withdraw an unused link |
 | `/rescan` | rescan the network for inverters |
 | `/language` | change the interface language |
 | `/reset` | factory reset (with confirmation) |
 | `/cancel` | abort the current dialogue |
 | `/help` | show the command overview |
+
+The bot is private and serves one home. Its first user is the superuser:
+everything, the settings and the people of the home included. The others
+come in with the superuser's invitations, as an **administrator** (sees the
+money, records payments, meter readings, photos and receipts, gets the rent
+and meter reminders, does not change the settings) or an **observer** (reads
+the home status without the money, gets the inverter alerts). Each command,
+button and the menu follow the role; somebody who is not of the home is
+told, in English, that the bot is private. What anybody records names them
+(the reports show who), also once they left the home.
 
 Photos of the meters (one or several at once) are stored as they arrive and
 read in the background: by the local Ollama first, by Gemini when Ollama is

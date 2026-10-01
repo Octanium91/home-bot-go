@@ -54,12 +54,13 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 
 | Table | Purpose |
 |-------|---------|
-| `users` | Telegram user, chat id, language, time zone, `onboarded` flag |
+| `users` | Telegram user, chat id, language, time zone, `onboarded` flag; the people of the home (§13): `role` (`superuser`, `admin`, `observer`), `home_id` (the superuser whose home a member belongs to, NULL for the superuser), Telegram `name` / `username`, `blocked`, `removed_at` (the row of a removed member stays), `invited_by` |
+| `invites` | invitations to a home: the SHA-256 of a one-time token, the role, `expires_at`, `used_at` / `used_by`, `revoked_at` |
 | `locations` | city + address (1:1 with user) |
 | `home_settings` | whether the home is rented (`rent_enabled`; an own home has no rent, `rent_currency` stays the household currency) and since when (`rent_since`: months due before are never overdue), rent amount (minor units) / currency / due day / remind-days, `utilities_enabled` (the utilities line of the home status), meter day / remind-days, the meters of the home (`meters`, all five by default; empty: no readings; `meters_since`: when a home without meters got some), notify hour, history retention (`history_months`, 1..24, default 3), the photo readers (`ocr_ollama_*`, `ocr_gemini_*`: switches, address, models, the Gemini key) |
 | `dialog_states` | persisted FSM session (`state`, `data JSONB`) — the "onboarding params" while the wizard runs |
-| `payments` | rent payments and utility bills; `period` = first day of covered month |
-| `meter_readings` | one row per meter per period; `submitted_at` set on confirmation |
+| `payments` | rent payments and utility bills; `period` = first day of covered month; `created_by` who recorded it |
+| `meter_readings` | one row per meter per period; `submitted_at` set on confirmation (`submitted_by` who confirmed); `created_by` who recorded it |
 | `photos` | every photo sent to the bot with its downloaded copy, the queue of the background reader (`status`, `retry_at`, `attempts`), the value or the receipt (`receipt JSONB`) read and by whom, whether its card still has to reach the user (`card_pending`), its album (`group_id`, `lead_id`: the photo whose card carries the album's receipt), the reading recorded from it (§6) |
 | `reminder_log` | idempotency ledger `(user, kind, period, stage)` for the scheduler |
 | `inverters` | host/port/protocol/logger serial, rated power (+ source), thresholds, enabled |
@@ -71,8 +72,12 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 | `bot_outages` | periods without Telegram (`offline`) or without the bot running (`down`, with the last inverter readings before it); `reported` once told |
 | `bot_heartbeat` | when the bot was last alive (one row); a gap at start-up is a `down` outage |
 
-All child tables cascade on user delete, so `/reset` is a single
-`DELETE FROM users WHERE id = $1`.
+The data of a home is stored under its superuser's id (`user_id` of the
+data tables is the home). All child tables cascade on user delete, the
+members of the home and its invitations too, so `/reset` is a single
+`DELETE FROM users WHERE id = $1`. Who recorded something (`created_by`,
+`submitted_by`, `photos.sent_by`, `event_log.actor_id`) is kept with
+`ON DELETE SET NULL`; members are removed softly, so their name stays.
 
 Money is stored as `BIGINT` minor units (kopecks/cents) — never floats.
 Amounts of different currencies are never added together: `Payments.Totals`
@@ -359,11 +364,12 @@ missing required values, unparsable or non-positive numbers and durations
 entries in `ALLOWED_TELEGRAM_IDS` / `SCAN_PORTS`, an unknown
 `DEFAULT_TIMEZONE`. Only an *empty* optional variable maps to its default.
 
-An empty `ALLOWED_TELEGRAM_IDS` is valid (the owner usually learns their
-numeric Telegram id only after first contact with the bot) but is not
-silent: `Load` logs it at `WARN` through `slog.Default` and
-`Config.Warnings()` returns it, because every Telegram user can then
-trigger LAN scans, inverter probes and OCR jobs.
+`ALLOWED_TELEGRAM_IDS` names who may claim the bot as its superuser (the
+first user, §13); members come in with invitations whatever it says. An
+empty list is valid (the owner usually learns their numeric Telegram id only
+after first contact with the bot) but is not silent: `Load` logs it at
+`WARN` through `slog.Default` and `Config.Warnings()` returns it, because
+whoever reaches the bot first then becomes its superuser.
 
 ## 10. Delivery while Telegram is unreachable (`internal/telegram/link.go`)
 
@@ -417,6 +423,10 @@ repository is a no-op, a failure is logged).
 | `finance` | `photo_read` (every read of a photo or an album, failed ones included), `photo_deleted` | service Photos | `photo_id`, `purpose`, `kind`, `period`, `reader`, `model`, `meter`, `value`, a receipt's `amount`, `currency`, `items` and `photos` (of an album), `failures` (`reader:reason`), `seconds`; `status` of a deleted photo |
 | `settings` | `rent_enabled`, `rent_disabled`, `meters_changed` | service Home (`SaveSettings`) | the rent `amount`, `currency`, `day`; the `meters` of the home |
 | `device` | `inverter_added`, `inverter_removed`, `inverter_enabled`, `inverter_disabled` | service Inverters | name, address, protocol, rated power |
+| `people` | `invite_created`, `invite_revoked`, `member_joined`, `member_role`, `member_blocked`, `member_unblocked`, `member_removed` | service Home (members.go) | `invite_id`, `role` and `expires_at`; the `member_id`, `name`, `role` (`from` / `to`), `again` for a member who came back |
+
+Every entry names who caused it (`actor_id`, from the context of the request:
+`domain.WithActor`); 0 is the bot itself (the monitor, the scheduler).
 
 **Rule: every new kind of event must be recorded in the journal** (add a
 type constant next to the others in `internal/domain/journal.go`, call
@@ -462,3 +472,66 @@ One message with the state of the home, refreshed in place by its button
 
 The detailed card of one inverter (`monitor.FormatStatus`) stays behind the
 Status button of the alerts (`inv:status:<id>`) and in the inverter menu.
+
+## 13. People of the home (`internal/service/members.go`, `internal/telegram/users.go`, `access.go`)
+
+**Who gets in.** The bot is private and serves one home. Every update goes
+through `Home.Admit`: a member of the home is let in as they are (their chat
+and Telegram names refreshed); a superuser too, while `ALLOWED_TELEGRAM_IDS`
+names them (a row left from before the list was set does not get past it);
+the first visitor of a bot without a superuser becomes it, when the list
+lets them; a newcomer with an invitation link (`/start <token>`) joins with
+its role; anybody else, and a blocked or removed member, is refused with an
+English message that the bot is private (a link that does not work says
+so). Admissions of newcomers run one at a time and look the visitor up
+again, so two quick updates of one person (a double tap on the link) see
+each other's outcome. `/reset` deletes the home and makes the same account
+its superuser again in one step, so nobody can claim the bot in between.
+
+A dialogue state needs the role of its dialogue (`statePerm`: the finance
+dialogues record, the settings, the inverter steps and the reset
+configure): a member whose role changed while a dialogue ran loses it at the
+next step. Photos of a sender who no longer records for the home are
+handed over to the superuser (their cards would wait in a chat whose
+buttons are refused), and the notifications kept while Telegram was
+unreachable are delivered only to the active people of a home, the
+reminders only to those who still record.
+
+**Roles** (`domain.Role`):
+
+| Role | Can | Cannot |
+|------|-----|--------|
+| `superuser` | everything: the settings, the inverters, `/users`, `/reset` | — (one, the first user; no role leads to it) |
+| `admin` | see the money (`/pay`, reports, rent and utilities in the status), record payments, meter readings, photos and receipts, get the rent and meter reminders | change the settings, the inverters or the people |
+| `observer` | read the home status without the money, get the inverter alerts | see money, record anything, send photos |
+
+`access.go` checks every command (`commandPerms`), every callback prefix
+(the `perm` of its registration) and every photo; the main menu, `/help` and
+the chat's command list show only what the role may use, and the status
+hides the money and the settings buttons accordingly.
+
+**Invitations.** `/users` → ➕ → the role → how long the link works (1 hour,
+1 day, 7 days) → `https://t.me/<bot>?start=<token>`: 24 random bytes,
+only their SHA-256 is stored (`invites`). `Invites.Redeem` marks a token
+used in one statement, so a link lets one person in; an unused one can be
+withdrawn. The newcomer gets the language of their Telegram client (when the
+bot speaks it), the home's time zone and the main menu of their role; the
+superuser is told.
+
+**Changing members.** The card of a member changes the role (admin ↔
+observer), blocks / lets in again and removes; the member is told in their
+language and loses a dialogue they may no longer have. A removed member's
+row stays (`removed_at`): what they recorded keeps their name ("no longer in
+the home" in the reports), and a new invitation brings them back on the same
+row.
+
+**Whose data, who did it.** A call carries the `actor` (the person: their
+dialogue, chat, language, role) and the `home` (the superuser whose data it
+is: its id keys every query, its time zone dates periods). `domain.WithActor`
+puts the actor in the request context; the services stamp `created_by`
+(payments, readings), `submitted_by`, `photos.sent_by` and the journal's
+`actor_id` from it. A photo's card goes to the sender's chat, in their
+language. The scheduler sends a home's reminders to the superuser and the
+active administrators (each in their language, with a reminder ledger of
+their own); the monitor sends the inverter alerts to everybody active of the
+home.

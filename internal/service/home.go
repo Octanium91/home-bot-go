@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -15,10 +16,15 @@ import (
 	"github.com/Octanium91/home-bot-go/internal/journal"
 )
 
-// Home manages users, their location, home settings and the factory reset.
+// Home manages the people of the home (members.go), its location, its
+// settings and the factory reset.
 type Home struct {
 	repos     *domain.Repositories
 	defaultTZ string
+	// claimMu serialises the claims of the first visitors (members.go).
+	claimMu sync.Mutex
+	// now is overridable in tests.
+	now func() time.Time
 }
 
 // NewHome creates the Home service. defaultTZ is the IANA zone assigned to
@@ -30,7 +36,7 @@ func NewHome(repos *domain.Repositories, defaultTZ string) *Home {
 		slog.Warn("service: invalid default time zone, falling back to UTC", "tz", defaultTZ, "err", err)
 		defaultTZ = "UTC"
 	}
-	return &Home{repos: repos, defaultTZ: defaultTZ}
+	return &Home{repos: repos, defaultTZ: defaultTZ, now: time.Now}
 }
 
 // validTimezone reports whether tz is a time zone name that can be stored:
@@ -51,31 +57,6 @@ func validTimezone(tz string) error {
 
 // DefaultTimezone returns the zone assigned to new users.
 func (h *Home) DefaultTimezone() string { return h.defaultTZ }
-
-// RegisterOrGet returns the user for the Telegram account, creating it on
-// first contact. A brand-new user gets domain.DefaultLanguage, the default
-// time zone and Onboarded=false; an existing user keeps the stored language,
-// time zone and onboarded flag, only ChatID is refreshed.
-func (h *Home) RegisterOrGet(ctx context.Context, telegramID, chatID int64) (*domain.User, error) {
-	u := &domain.User{
-		TelegramID: telegramID,
-		ChatID:     chatID,
-		Language:   domain.DefaultLanguage,
-		Timezone:   h.defaultTZ,
-		Onboarded:  false,
-	}
-	if err := h.repos.Users.Upsert(ctx, u); err != nil {
-		return nil, fmt.Errorf("register user %d: %w", telegramID, err)
-	}
-	// Upsert only guarantees that ID is set; reload the row so that the
-	// stored language / time zone / onboarded flag of an existing user are
-	// returned instead of the defaults used for the insert.
-	stored, err := h.repos.Users.GetByTelegramID(ctx, telegramID)
-	if err != nil {
-		return nil, fmt.Errorf("load user %d: %w", telegramID, err)
-	}
-	return stored, nil
-}
 
 // User loads a user by internal id.
 func (h *Home) User(ctx context.Context, userID int64) (*domain.User, error) {
@@ -296,13 +277,21 @@ func (h *Home) CompleteOnboarding(ctx context.Context, user *domain.User) error 
 	return nil
 }
 
-// Reset performs the factory reset: every row belonging to the user is
-// deleted (settings, payments, readings, inverters, dialogue state) and the
-// next message from the same Telegram account starts the wizard again.
-func (h *Home) Reset(ctx context.Context, userID int64) error {
-	if err := h.repos.Users.DeleteAllData(ctx, userID); err != nil {
-		return fmt.Errorf("reset user %d: %w", userID, err)
+// Reset performs the factory reset of the superuser's home: every row of
+// it is deleted (settings, payments, readings, inverters, dialogue state,
+// the members and the invitations) and the same Telegram account comes
+// back as a fresh superuser, the wizard ahead. Both happen with the claims
+// held off (claimMu), so the bot stays theirs.
+func (h *Home) Reset(ctx context.Context, user *domain.User) (*domain.User, error) {
+	h.claimMu.Lock()
+	defer h.claimMu.Unlock()
+	if err := h.repos.Users.DeleteAllData(ctx, user.ID); err != nil {
+		return nil, fmt.Errorf("reset user %d: %w", user.ID, err)
 	}
-	slog.Info("service: user data reset", "user_id", userID)
-	return nil
+	fresh, err := h.newSuperuser(ctx, Visitor{TelegramID: user.TelegramID, ChatID: user.ChatID, Name: user.Name, Username: user.Username})
+	if err != nil {
+		return nil, err
+	}
+	slog.Info("service: user data reset", "user_id", user.ID, "fresh_id", fresh.ID)
+	return fresh, nil
 }

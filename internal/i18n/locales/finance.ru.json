@@ -137,6 +137,7 @@
   "finance.report_no_payments": "В этом месяце платежей пока нет.",
   "finance.report_payments_title": "🧾 Платежи:",
   "finance.report_payment_line": "{{.Date}} · {{.Category}} · {{.Amount}}",
+  "finance.report_by": "👤 {{.Name}}",
   "finance.report_range_title": {
     "one": "📊 Отчёт за последний {{.Count}} месяц ({{.From}})",
     "few": "📊 Отчёт за последние {{.Count}} месяца ({{.From}} – {{.To}})",

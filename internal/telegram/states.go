@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/go-telegram/bot/models"
 
@@ -93,6 +94,20 @@ var errNoCall = errors.New("telegram: fsm event without call context")
 // meter dialogue stores them as its meter photos (meters.go).
 var photoStates = map[fsm.State]bool{stMeterPick: true, stMeterValue: true}
 
+// statePerm is what a dialogue state needs: the finance dialogues record,
+// the settings, the inverter steps (the wizard, /rescan) and the reset
+// configure.
+func statePerm(st fsm.State) permission {
+	name := string(st)
+	switch {
+	case strings.HasPrefix(name, "bill_"), strings.HasPrefix(name, "meter_input_"), st == stPhotoValue:
+		return permRecord
+	case strings.HasPrefix(name, "settings_"), strings.HasPrefix(name, "onb_"), st == stResetConfirm:
+		return permConfigure
+	}
+	return permAll
+}
+
 // withCall adapts a stateHandler to fsm.Handler by extracting the call that
 // call.event stored in Event.Raw. A photo sent in a dialogue that does not
 // take photos is stored like one sent outside any (its card shows up) and
@@ -109,7 +124,12 @@ func (b *Bot) withCall(h stateHandler) fsm.Handler {
 			// synthetic event is ignored and runScan edits the placeholder.
 			return s.State, nil
 		}
-		if ev.Kind == fsm.EventPhoto && c.user.Onboarded && !photoStates[s.State] {
+		if !c.may(statePerm(s.State)) {
+			// The role changed while the dialogue ran: it ends here.
+			b.deny(ctx, c)
+			return fsm.StateIdle, nil
+		}
+		if ev.Kind == fsm.EventPhoto && c.actor.Onboarded && !photoStates[s.State] {
 			b.handlePhoto(ctx, c)
 			return s.State, nil
 		}
@@ -162,11 +182,11 @@ func (b *Bot) registerTextInput(state fsm.State, in textInput) {
 // startInput begins a textInput dialogue: it stores data as the session and
 // sends the prompt. Any running dialogue of the user is replaced.
 func (b *Bot) startInput(ctx context.Context, c *call, state fsm.State, data map[string]any) {
-	if err := b.fsm.Start(ctx, c.user.ID, state, data); err != nil {
+	if err := b.fsm.Start(ctx, c.actor.ID, state, data); err != nil {
 		b.reportError(ctx, c, err)
 		return
 	}
-	sess, err := b.fsm.Current(ctx, c.user.ID)
+	sess, err := b.fsm.Current(ctx, c.actor.ID)
 	if err != nil || sess == nil {
 		b.reportError(ctx, c, err)
 		return

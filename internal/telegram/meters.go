@@ -53,7 +53,11 @@ func (b *Bot) cbMeters(ctx context.Context, c *call, arg string) {
 		b.cancelDialogue(ctx, c)
 	case "settings":
 		// The home has no meters yet: the dialogue ends, their settings open.
-		if err := b.fsm.Cancel(ctx, c.user.ID); err != nil {
+		if !c.may(permConfigure) {
+			b.deny(ctx, c)
+			return
+		}
+		if err := b.fsm.Cancel(ctx, c.actor.ID); err != nil {
 			b.reportError(ctx, c, err)
 			return
 		}
@@ -75,11 +79,11 @@ func (b *Bot) startMeters(ctx context.Context, c *call, p domain.Period, autoSub
 	if autoSubmit {
 		data[keyAutoSubmit] = true
 	}
-	if err := b.fsm.Start(ctx, c.user.ID, stMeterPick, data); err != nil {
+	if err := b.fsm.Start(ctx, c.actor.ID, stMeterPick, data); err != nil {
 		b.reportError(ctx, c, err)
 		return
 	}
-	s := &fsm.Session{UserID: c.user.ID, State: stMeterPick, Data: data}
+	s := &fsm.Session{UserID: c.home.ID, State: stMeterPick, Data: data}
 	text, kb, err := b.meterOverview(ctx, c, s, false)
 	if err != nil {
 		b.reportError(ctx, c, err)
@@ -146,16 +150,17 @@ func (b *Bot) periodButton(lang domain.Language, q domain.Period, data string) m
 func (b *Bot) meterOverview(ctx context.Context, c *call, s *fsm.Session, more bool) (string, *models.InlineKeyboardMarkup, error) {
 	lang := c.lang
 	p := b.sessionPeriod(c, s)
-	settings, err := b.deps.Home.Settings(ctx, c.user.ID)
+	settings, err := b.deps.Home.Settings(ctx, c.home.ID)
 	if err != nil {
 		return "", nil, err
 	}
-	readings, err := b.deps.Meters.Readings(ctx, c.user.ID, p)
+	readings, err := b.deps.Meters.Readings(ctx, c.home.ID, p)
 	if err != nil {
 		return "", nil, err
 	}
 	latest := latestByMeter(readings)
 	meters := homeMeters(settings, latest)
+	authors := b.authors(ctx, c)
 
 	var periodRow []models.InlineKeyboardButton
 	for _, q := range periodsBesides(b.currentPeriod(c), p) {
@@ -163,10 +168,13 @@ func (b *Bot) meterOverview(ctx context.Context, c *call, s *fsm.Session, more b
 	}
 	title := b.t(lang, "finance.meters_title", map[string]any{"Period": b.periodName(lang, p)})
 	if len(meters) == 0 {
-		return title + "\n\n" + b.t(lang, "finance.meters_none_configured"), keyboard(
-			row(btn(b.t(lang, "finance.btn_meters_settings"), cbMtr+"settings")),
-			b.cancelRow(lang, cbMtr+"cancel"),
-		), nil
+		// The meters of the home are the superuser's to choose.
+		var rows [][]models.InlineKeyboardButton
+		if c.may(permConfigure) {
+			rows = append(rows, row(btn(b.t(lang, "finance.btn_meters_settings"), cbMtr+"settings")))
+		}
+		rows = append(rows, b.cancelRow(lang, cbMtr+"cancel"))
+		return title + "\n\n" + b.t(lang, "finance.meters_none_configured"), keyboard(rows...), nil
 	}
 
 	var sb strings.Builder
@@ -177,6 +185,9 @@ func (b *Bot) meterOverview(ctx context.Context, c *call, s *fsm.Session, more b
 			sb.WriteString(b.t(lang, "finance.meters_line_done", map[string]any{
 				"Meter": b.meterName(lang, m), "Value": formatReading(r.Value),
 			}))
+			if name, ok := authors[r.CreatedBy]; ok {
+				sb.WriteString(" · " + b.t(lang, "finance.report_by", map[string]any{"Name": name}))
+			}
 		} else {
 			sb.WriteString(b.t(lang, "finance.meters_line_missing", map[string]any{"Meter": b.meterName(lang, m)}))
 		}
@@ -222,7 +233,7 @@ func (b *Bot) meterValuePrompt(ctx context.Context, c *call, s *fsm.Session) (st
 	lang := c.lang
 	p := b.sessionPeriod(c, s)
 	m := domain.MeterType(s.String(keyMeter))
-	prev, err := b.deps.Meters.PreviousBefore(ctx, c.user.ID, m, p)
+	prev, err := b.deps.Meters.PreviousBefore(ctx, c.home.ID, m, p)
 	if err != nil && !errors.Is(err, domain.ErrNotFound) {
 		return "", nil, err
 	}
@@ -358,15 +369,15 @@ func (b *Bot) stMeterValue(ctx context.Context, c *call, s *fsm.Session, ev fsm.
 // recordReading stores one value through Meters.Record and renders the
 // confirmation with the consumption since the previous period.
 func (b *Bot) recordReading(ctx context.Context, c *call, p domain.Period, m domain.MeterType, value float64, source domain.PaymentSource, photoID string) (string, error) {
-	prev, err := b.deps.Meters.PreviousBefore(ctx, c.user.ID, m, p)
+	prev, err := b.deps.Meters.PreviousBefore(ctx, c.home.ID, m, p)
 	if err != nil && !errors.Is(err, domain.ErrNotFound) {
 		return "", err
 	}
-	r, err := b.deps.Meters.Record(ctx, c.user.ID, p, m, value, source, photoID)
+	r, err := b.deps.Meters.Record(ctx, c.home.ID, p, m, value, source, photoID)
 	if err != nil {
 		return "", err
 	}
-	b.log.Info("telegram: meter reading recorded", "user", c.user.ID, "meter", m, "period", p.String(), "value", value, "source", r.Source)
+	b.log.Info("telegram: meter reading recorded", "user", c.home.ID, "meter", m, "period", p.String(), "value", value, "source", r.Source)
 	return b.readingText(c.lang, r, prev), nil
 }
 
@@ -396,7 +407,7 @@ func (b *Bot) readingText(lang domain.Language, r, prev *domain.MeterReading) st
 func (b *Bot) finishMeters(ctx context.Context, c *call, s *fsm.Session) (fsm.State, error) {
 	lang := c.lang
 	p := b.sessionPeriod(c, s)
-	readings, err := b.deps.Meters.Readings(ctx, c.user.ID, p)
+	readings, err := b.deps.Meters.Readings(ctx, c.home.ID, p)
 	if err != nil {
 		return s.State, err
 	}
@@ -410,10 +421,10 @@ func (b *Bot) finishMeters(ctx context.Context, c *call, s *fsm.Session) (fsm.St
 		return s.State, err
 	}
 	if s.Bool(keyAutoSubmit) {
-		if err := b.deps.Meters.ConfirmSubmitted(ctx, c.user.ID, p, b.now()); err != nil {
+		if err := b.deps.Meters.ConfirmSubmitted(ctx, c.home.ID, p, b.now()); err != nil {
 			return s.State, err
 		}
-		b.log.Info("telegram: meter readings confirmed", "user", c.user.ID, "period", p.String())
+		b.log.Info("telegram: meter readings confirmed", "user", c.home.ID, "period", p.String())
 		b.answer(ctx, c, b.t(lang, "finance.meters_submitted_toast"), false)
 		b.edit(ctx, c, text+"\n\n"+b.t(lang, "finance.meters_submitted", map[string]any{"Period": b.periodName(lang, p)}), nil)
 		return fsm.StateIdle, nil
@@ -438,7 +449,7 @@ func (b *Bot) meterSummary(ctx context.Context, c *call, p domain.Period, readin
 		line := b.t(lang, "finance.meters_summary_line", map[string]any{
 			"Meter": b.meterName(lang, m), "Value": formatReading(r.Value),
 		})
-		prev, err := b.deps.Meters.PreviousBefore(ctx, c.user.ID, m, p)
+		prev, err := b.deps.Meters.PreviousBefore(ctx, c.home.ID, m, p)
 		if err != nil && !errors.Is(err, domain.ErrNotFound) {
 			return "", err
 		}

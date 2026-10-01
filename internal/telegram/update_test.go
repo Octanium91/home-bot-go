@@ -39,9 +39,9 @@ func TestCallbackRegistryLongestPrefix(t *testing.T) {
 	mk := func(name string) callbackHandler {
 		return func(context.Context, *call, string) { got = append(got, name) }
 	}
-	r.add(cbInv, mk("inv"), false)
-	r.add(domain.CBInverterStatus, mk("status"), false)
-	r.add(cbLang, mk("lang"), true)
+	r.add(cbInv, mk("inv"), permConfigure, false)
+	r.add(domain.CBInverterStatus, mk("status"), permAll, false)
+	r.add(cbLang, mk("lang"), permAll, true)
 
 	tests := []struct {
 		data string
@@ -87,7 +87,7 @@ func TestCallbackRegistryLongestPrefix(t *testing.T) {
 				t.Error("duplicate prefix should panic")
 			}
 		}()
-		r.add(cbInv, mk("dup"), false)
+		r.add(cbInv, mk("dup"), permAll, false)
 	}()
 }
 

@@ -16,7 +16,9 @@ import (
 type Config struct {
 	// TelegramToken is the bot token from @BotFather.
 	TelegramToken string
-	// AllowedTelegramIDs restricts usage to these user ids. Empty = everyone
+	// AllowedTelegramIDs are the Telegram users who may claim the bot as its
+	// superuser (the first user); everybody else comes in with an
+	// invitation of the superuser. Empty = whoever reaches the bot first
 	// may use the bot; Load reports that as a startup warning because any
 	// Telegram user can then trigger LAN scans, inverter probes and OCR jobs.
 	AllowedTelegramIDs []int64
@@ -143,9 +145,9 @@ func Load() (*Config, error) {
 func (c *Config) Warnings() []string {
 	var out []string
 	if len(c.AllowedTelegramIDs) == 0 {
-		out = append(out, "ALLOWED_TELEGRAM_IDS is empty: every Telegram user who finds the bot can use it, "+
-			"including network scans, inverter probes and OCR jobs on your hardware; "+
-			"set it to your own Telegram user id(s)")
+		out = append(out, "ALLOWED_TELEGRAM_IDS is empty: whoever reaches the bot first becomes its superuser, "+
+			"with network scans, inverter probes and OCR jobs on your hardware; "+
+			"set it to your own Telegram user id")
 	}
 	return out
 }
@@ -153,8 +155,9 @@ func (c *Config) Warnings() []string {
 // OCREnabled reports whether the Ollama integration is configured.
 func (c *Config) OCREnabled() bool { return c.OllamaURL != "" }
 
-// Allowed reports whether the Telegram user may use the bot. An empty
-// allow-list admits everyone (Load warns about that at startup).
+// Allowed reports whether the Telegram user may claim the bot as its
+// superuser. An empty allow-list lets anyone (Load warns about that at
+// startup); members come in with invitations whatever the list.
 func (c *Config) Allowed(telegramID int64) bool {
 	if len(c.AllowedTelegramIDs) == 0 {
 		return true

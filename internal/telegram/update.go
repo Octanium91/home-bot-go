@@ -13,6 +13,7 @@ import (
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/fsm"
 	"github.com/Octanium91/home-bot-go/internal/i18n"
+	"github.com/Octanium91/home-bot-go/internal/service"
 )
 
 // inputKind classifies one incoming update.
@@ -147,11 +148,16 @@ func largestPhoto(sizes []models.PhotoSize) models.PhotoSize {
 }
 
 // call is the per-update context handed to command, callback and FSM
-// handlers: the authenticated user, the language and the input. Handlers
-// reach the Telegram API through the Bot helpers (reply, edit, answer, ...)
-// and translate with c.t / c.n or b.t(c.lang, ...).
+// handlers: who acts, whose home it is, the language and the input.
+// Handlers reach the Telegram API through the Bot helpers (reply, edit,
+// answer, ...) and translate with c.t / c.n or b.t(c.lang, ...).
 type call struct {
-	user   *domain.User
+	// actor is the user the update comes from: their dialogue, chat,
+	// language and role. home is the superuser whose home the data belongs
+	// to (the actor themselves for the superuser): its id keys the data,
+	// its time zone dates it.
+	actor  *domain.User
+	home   *domain.User
 	lang   domain.Language
 	chatID int64
 	in     input
@@ -165,9 +171,9 @@ type call struct {
 	scanDelivered bool
 }
 
-// newCall builds the call for an input of the given user.
-func (b *Bot) newCall(user *domain.User, in input) *call {
-	return &call{user: user, lang: user.Lang(), chatID: in.chatID, in: in, tr: b.tr}
+// newCall builds the call for an input of actor in home.
+func (b *Bot) newCall(actor, home *domain.User, in input) *call {
+	return &call{actor: actor, home: home, lang: actor.Lang(), chatID: in.chatID, in: in, tr: b.tr}
 }
 
 // t translates id in the language of the call (nil-safe: returns id when
@@ -223,8 +229,11 @@ func (b *Bot) onUpdate(ctx context.Context, _ *bot.Bot, upd *models.Update) {
 	b.handleUpdate(ctx, upd)
 }
 
-// handleUpdate authenticates, registers and routes one update. Panics in
-// handlers are recovered and logged so one bad update cannot kill the poller.
+// handleUpdate lets the sender in (Home.Admit: one of the home, the first
+// user of the bot, or a newcomer with an invitation link) and routes the
+// update; everybody else is told, in English, that the bot is private.
+// Panics in handlers are recovered and logged so one bad update cannot kill
+// the poller.
 func (b *Bot) handleUpdate(ctx context.Context, upd *models.Update) {
 	in, ok := parseUpdate(upd)
 	if !ok {
@@ -238,36 +247,71 @@ func (b *Bot) handleUpdate(ctx context.Context, upd *models.Update) {
 		}
 	}()
 
-	if !b.cfg.Allowed(in.from.ID) {
-		lang, _ := domain.ParseLanguage(in.from.LanguageCode)
-		b.log.Warn("telegram: rejected user not on allow-list", "telegram_id", in.from.ID)
-		if in.kind == inputCallback {
-			b.answerCallback(ctx, in.callbackID, b.t(lang, "core.not_allowed"), true)
-			return
-		}
-		_ = b.sendText(ctx, in.chatID, b.t(lang, "core.not_allowed"), nil)
-		return
-	}
-
-	user, err := b.deps.Home.RegisterOrGet(ctx, in.from.ID, in.chatID)
+	actor, joined, err := b.deps.Home.Admit(ctx, visitorOf(in), inviteToken(in), b.cfg.Allowed(in.from.ID))
 	if err != nil {
-		b.log.Error("telegram: register user", "telegram_id", in.from.ID, "err", err)
-		lang, _ := domain.ParseLanguage(in.from.LanguageCode)
-		if in.kind == inputCallback {
-			// Answer the query (as the allow-list branch does) or the client
-			// keeps the button's spinner running until its own timeout.
-			b.answerCallback(ctx, in.callbackID, b.t(lang, "core.error_generic"), true)
-			return
-		}
-		_ = b.sendText(ctx, in.chatID, b.t(lang, "core.error_generic"), nil)
+		b.refuse(ctx, in, err)
 		return
 	}
-	c := b.newCall(user, in)
+	home := actor
+	if actor.HomeID != 0 {
+		if home, err = b.deps.Home.User(ctx, actor.HomeID); err != nil {
+			b.refuse(ctx, in, err)
+			return
+		}
+	}
+	// What the handlers record is the actor's.
+	ctx = domain.WithActor(ctx, actor.ID)
+	c := b.newCall(actor, home, in)
 	// Every callback query must be answered or the client keeps spinning;
 	// handlers answer early (with a toast) and this fallback covers the rest.
 	defer b.finishCallback(ctx, c)
 
+	if joined {
+		b.welcomeMember(ctx, c)
+		return
+	}
 	b.route(ctx, c)
+}
+
+// visitorOf describes the sender of an input for Home.Admit.
+func visitorOf(in input) service.Visitor {
+	v := service.Visitor{TelegramID: in.from.ID, ChatID: in.chatID, Name: fullName(in.from), Username: in.from.Username}
+	if lang, ok := domain.ParseLanguage(in.from.LanguageCode); ok {
+		v.Language = lang
+	}
+	return v
+}
+
+// inviteToken is the token of an invitation link ("/start <token>").
+func inviteToken(in input) string {
+	if in.kind == inputCommand && in.command == cmdStart {
+		return strings.TrimSpace(in.args)
+	}
+	return ""
+}
+
+// refuse answers somebody who is not let in. The bot does not know them,
+// so it is always in English: the bot is private, or the invitation link
+// is not valid.
+func (b *Bot) refuse(ctx context.Context, in input, err error) {
+	id := "core.not_allowed"
+	switch {
+	case errors.Is(err, service.ErrInviteInvalid):
+		id = "bot.members.invite_invalid"
+		b.log.Warn("telegram: invalid invitation link", "telegram_id", in.from.ID)
+	case errors.Is(err, service.ErrNoAccess):
+		b.log.Warn("telegram: refused a user who is not of the home", "telegram_id", in.from.ID)
+	default:
+		id = "core.error_generic"
+		b.log.Error("telegram: let a user in", "telegram_id", in.from.ID, "err", err)
+	}
+	text := b.t(domain.LangEN, id)
+	if in.kind == inputCallback {
+		// Answer the query or the client keeps the button's spinner running.
+		b.answerCallback(ctx, in.callbackID, text, true)
+		return
+	}
+	_ = b.sendText(ctx, in.chatID, text, nil)
 }
 
 // route decides who handles the input: commands, global callbacks, the
@@ -294,8 +338,8 @@ func (b *Bot) route(ctx context.Context, c *call) {
 		b.replyT(ctx, c, "finance.photo_format")
 		return
 	}
-	if !c.user.Onboarded {
-		sess, err := b.fsm.Current(ctx, c.user.ID)
+	if !c.actor.Onboarded {
+		sess, err := b.fsm.Current(ctx, c.actor.ID)
 		if err != nil {
 			b.reportError(ctx, c, err)
 			return
@@ -306,13 +350,13 @@ func (b *Bot) route(ctx context.Context, c *call) {
 		}
 	}
 
-	handled, err := b.fsm.Dispatch(ctx, c.user.ID, c.event())
+	handled, err := b.fsm.Dispatch(ctx, c.actor.ID, c.event())
 	if err != nil {
 		if errors.Is(err, fsm.ErrUnknownState) {
 			// Stale state after a deploy: the session was cleared already.
-			b.log.Warn("telegram: cleared unknown dialogue state", "user", c.user.ID, "err", err)
+			b.log.Warn("telegram: cleared unknown dialogue state", "user", c.home.ID, "err", err)
 			b.reply(ctx, c, b.t(c.lang, "core.cancelled"), nil)
-			if c.in.kind == inputPhoto && c.user.Onboarded {
+			if c.in.kind == inputPhoto && c.actor.Onboarded {
 				b.handlePhoto(ctx, c)
 			}
 			return
@@ -323,7 +367,7 @@ func (b *Bot) route(ctx context.Context, c *call) {
 	if handled {
 		return
 	}
-	if !c.user.Onboarded {
+	if !c.actor.Onboarded {
 		b.startOnboarding(ctx, c)
 		return
 	}
@@ -404,9 +448,9 @@ func (b *Bot) reportError(ctx context.Context, c *call, err error) {
 	}
 	msg := b.errorMessage(c.lang, err)
 	if errors.Is(err, domain.ErrValidation) {
-		b.log.Debug("telegram: validation error", "user", c.user.ID, "err", err)
+		b.log.Debug("telegram: validation error", "user", c.home.ID, "err", err)
 	} else {
-		b.log.Error("telegram: handler error", "user", c.user.ID, "err", err)
+		b.log.Error("telegram: handler error", "user", c.home.ID, "err", err)
 	}
 	b.answer(ctx, c, msg, false)
 	b.reply(ctx, c, msg, nil)
@@ -420,8 +464,12 @@ func (b *Bot) handleGlobalCallback(ctx context.Context, c *call) bool {
 	if !ok {
 		return false
 	}
-	if !entry.public && !c.user.Onboarded {
+	if !entry.public && !c.actor.Onboarded {
 		b.answer(ctx, c, b.t(c.lang, "bot.onb.finish_first"), true)
+		return true
+	}
+	if !c.may(entry.perm) {
+		b.deny(ctx, c)
 		return true
 	}
 	entry.fn(ctx, c, arg)
@@ -431,20 +479,22 @@ func (b *Bot) handleGlobalCallback(ctx context.Context, c *call) bool {
 // sendMenu answers free text outside a dialogue with the command overview
 // and (re)attaches the reply-keyboard main menu.
 func (b *Bot) sendMenu(ctx context.Context, c *call) {
-	if _, err := b.sendMarkup(ctx, c.chatID, b.helpText(c.lang), b.mainMenu(c.lang)); err != nil {
+	if _, err := b.sendMarkup(ctx, c.chatID, b.helpText(c.lang, c.actor.Role), b.mainMenu(c.lang, c.actor.Role)); err != nil {
 		b.log.Warn("telegram: send menu failed", "chat", c.chatID, "err", err)
 	}
 }
 
-// helpText renders the command overview.
-func (b *Bot) helpText(lang domain.Language) string {
+// helpText renders the overview of the commands of role.
+func (b *Bot) helpText(lang domain.Language, role domain.Role) string {
 	var sb strings.Builder
 	sb.WriteString(b.t(lang, "bot.help.title"))
 	sb.WriteString("\n\n")
-	for _, cmd := range commandList {
+	for _, cmd := range commandsFor(role) {
 		fmt.Fprintf(&sb, "/%s — %s\n", cmd, b.t(lang, "bot.cmd."+cmd))
 	}
-	sb.WriteString("\n")
-	sb.WriteString(b.t(lang, "bot.help.photo"))
-	return sb.String()
+	if role.Records() {
+		sb.WriteString("\n")
+		sb.WriteString(b.t(lang, "bot.help.photo"))
+	}
+	return strings.TrimRight(sb.String(), "\n")
 }

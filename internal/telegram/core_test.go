@@ -269,7 +269,8 @@ func TestScanFinishingAfterCancelEditsPlaceholder(t *testing.T) {
 
 func TestCallShortcuts(t *testing.T) {
 	tb := newTestBot(t)
-	c := tb.newCall(&domain.User{Language: domain.LangUK, ChatID: 5}, input{chatID: 5})
+	u := &domain.User{Language: domain.LangUK, ChatID: 5}
+	c := tb.newCall(u, u, input{chatID: 5})
 	if c.lang != domain.LangUK || c.chatID != 5 {
 		t.Errorf("newCall = lang %q chat %d", c.lang, c.chatID)
 	}

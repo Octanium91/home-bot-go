@@ -121,11 +121,15 @@ var menuEntries = []menuEntry{
 	{"settings", cmdSettings},
 }
 
-// mainMenu builds the persistent reply keyboard with localized labels.
-func (b *Bot) mainMenu(lang domain.Language) *models.ReplyKeyboardMarkup {
+// mainMenu builds the persistent reply keyboard of role with localized
+// labels: the entries whose commands the role may use.
+func (b *Bot) mainMenu(lang domain.Language, role domain.Role) *models.ReplyKeyboardMarkup {
 	var rows [][]models.KeyboardButton
 	var cur []models.KeyboardButton
 	for _, e := range menuEntries {
+		if !allows(role, commandPerms[e.cmd]) {
+			continue
+		}
 		cur = append(cur, models.KeyboardButton{Text: b.t(lang, "bot.menu."+e.key)})
 		if len(cur) == 2 {
 			rows = append(rows, cur)

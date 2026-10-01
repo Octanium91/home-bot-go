@@ -40,8 +40,46 @@ func (f *fakeUsers) GetByID(_ context.Context, id int64) (*domain.User, error) {
 	}
 	return nil, domain.ErrNotFound
 }
-func (f *fakeUsers) Upsert(context.Context, *domain.User) error { return errNotImplemented }
+func (f *fakeUsers) Create(context.Context, *domain.User) error { return errNotImplemented }
 func (f *fakeUsers) Update(context.Context, *domain.User) error { return errNotImplemented }
+func (f *fakeUsers) HasSuperuser(context.Context) (bool, error) { return len(f.users) > 0, nil }
+func (f *fakeUsers) SetProfile(context.Context, int64, int64, string, string) error {
+	return errNotImplemented
+}
+func (f *fakeUsers) SetRole(context.Context, int64, domain.Role) error { return errNotImplemented }
+func (f *fakeUsers) SetBlocked(context.Context, int64, bool) error     { return errNotImplemented }
+func (f *fakeUsers) Remove(context.Context, int64, time.Time) error    { return errNotImplemented }
+func (f *fakeUsers) Rejoin(context.Context, *domain.User) error        { return errNotImplemented }
+
+// ListHomes returns the onboarded users that are no member of another home.
+func (f *fakeUsers) ListHomes(context.Context) ([]*domain.User, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	var out []*domain.User
+	for _, u := range f.users {
+		if u.Onboarded && u.HomeID == 0 {
+			out = append(out, u)
+		}
+	}
+	return out, nil
+}
+
+// Members returns the home's user (a superuser when the fixture names no
+// role) and its members.
+func (f *fakeUsers) Members(_ context.Context, homeID int64, _ bool) ([]*domain.User, error) {
+	var out []*domain.User
+	for _, u := range f.users {
+		if u.ID == homeID || u.HomeID == homeID {
+			c := *u
+			if c.HomeID == 0 && c.Role == "" {
+				c.Role = domain.RoleSuperuser
+			}
+			out = append(out, &c)
+		}
+	}
+	return out, nil
+}
 func (f *fakeUsers) DeleteAllData(context.Context, int64) error { return errNotImplemented }
 func (f *fakeUsers) ListOnboarded(context.Context) ([]*domain.User, error) {
 	if f.listErr != nil {
@@ -125,7 +163,7 @@ func (f *fakeMeters) ListByPeriod(context.Context, int64, domain.Period) ([]*dom
 func (f *fakeMeters) Latest(context.Context, int64, domain.MeterType) (*domain.MeterReading, error) {
 	return nil, errNotImplemented
 }
-func (f *fakeMeters) MarkSubmitted(context.Context, int64, domain.Period, time.Time) error {
+func (f *fakeMeters) MarkSubmitted(context.Context, int64, domain.Period, time.Time, int64) error {
 	return errNotImplemented
 }
 func (f *fakeMeters) HasSubmittedForPeriod(_ context.Context, userID int64, p domain.Period) (bool, error) {

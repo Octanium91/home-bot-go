@@ -38,6 +38,9 @@ func (s *Photos) Save(ctx context.Context, p *domain.Photo) error {
 	case p.Meter != "" && !p.Meter.Valid():
 		return invalid(ReasonMeter)
 	}
+	if p.SentBy == 0 {
+		p.SentBy = domain.ActorFrom(ctx)
+	}
 	if err := s.repos.Photos.Create(ctx, p); err != nil {
 		return fmt.Errorf("save photo of user %d: %w", p.UserID, err)
 	}

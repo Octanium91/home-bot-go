@@ -30,7 +30,79 @@ func newRepos() *domain.Repositories {
 		InverterEvents: &fakeInverterEvents{},
 		Journal:        &fakeJournal{},
 		Photos:         &fakePhotos{byID: map[int64]*domain.Photo{}},
+		Invites:        &fakeInvites{byID: map[int64]*fakeInvite{}},
 	}
+}
+
+// fakeInvite is a stored invitation with the hash of its token.
+type fakeInvite struct {
+	inv  domain.Invite
+	hash string
+}
+
+// fakeInvites keeps invitations in memory.
+type fakeInvites struct {
+	mu     sync.Mutex
+	byID   map[int64]*fakeInvite
+	nextID int64
+}
+
+func (f *fakeInvites) Create(_ context.Context, inv *domain.Invite, tokenHash []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nextID++
+	inv.ID, inv.CreatedAt = f.nextID, time.Now()
+	f.byID[inv.ID] = &fakeInvite{inv: *inv, hash: string(tokenHash)}
+	return nil
+}
+
+func (f *fakeInvites) Redeem(_ context.Context, tokenHash []byte, now time.Time) (*domain.Invite, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, m := range f.byID {
+		if m.hash == string(tokenHash) && m.inv.UsedAt.IsZero() && m.inv.RevokedAt.IsZero() && m.inv.ExpiresAt.After(now) {
+			m.inv.UsedAt = now
+			inv := m.inv
+			return &inv, nil
+		}
+	}
+	return nil, domain.ErrNotFound
+}
+
+func (f *fakeInvites) SetUsedBy(_ context.Context, id, userID int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	m, ok := f.byID[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	m.inv.UsedBy = userID
+	return nil
+}
+
+func (f *fakeInvites) Active(_ context.Context, homeID int64, now time.Time) ([]*domain.Invite, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []*domain.Invite
+	for _, m := range f.byID {
+		if m.inv.HomeID == homeID && m.inv.UsedAt.IsZero() && m.inv.RevokedAt.IsZero() && m.inv.ExpiresAt.After(now) {
+			inv := m.inv
+			out = append(out, &inv)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
+	return out, nil
+}
+
+func (f *fakeInvites) Revoke(_ context.Context, homeID, id int64, now time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	m, ok := f.byID[id]
+	if !ok || m.inv.HomeID != homeID || !m.inv.UsedAt.IsZero() || !m.inv.RevokedAt.IsZero() {
+		return domain.ErrNotFound
+	}
+	m.inv.RevokedAt = now
+	return nil
 }
 
 // fakePhotos keeps photos in memory; Claim serves the oldest queued one.
@@ -273,30 +345,123 @@ func (f *fakeUsers) GetByID(_ context.Context, id int64) (*domain.User, error) {
 	return &cp, nil
 }
 
-// Upsert mirrors the documented contract: on conflict only ChatID changes
-// and the stored language / time zone / onboarded flag are NOT copied back
-// into u (only u.ID is set). A new row gets created_at = now unless the
+// Create mirrors the documented contract: a known Telegram id is refused,
+// an empty role is a superuser. A new row gets created_at = now unless the
 // caller pre-set u.CreatedAt (tests pin the registration time that way).
-func (f *fakeUsers) Upsert(_ context.Context, u *domain.User) error {
+func (f *fakeUsers) Create(_ context.Context, u *domain.User) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, s := range f.byID {
 		if s.TelegramID == u.TelegramID {
-			s.ChatID = u.ChatID
-			s.UpdatedAt = time.Now()
-			u.ID = s.ID
-			return nil
+			return fmt.Errorf("telegram id taken: %w", domain.ErrValidation)
 		}
 	}
-	f.nextID++
-	cp := *u
-	cp.ID = f.nextID
-	if cp.CreatedAt.IsZero() {
-		cp.CreatedAt = time.Now()
+	if u.Role == "" {
+		u.Role = domain.RoleSuperuser
 	}
-	cp.UpdatedAt = cp.CreatedAt
+	if !u.Language.Valid() {
+		u.Language = domain.DefaultLanguage
+	}
+	f.nextID++
+	u.ID = f.nextID
+	if u.CreatedAt.IsZero() {
+		u.CreatedAt = time.Now()
+	}
+	u.UpdatedAt = u.CreatedAt
+	cp := *u
 	f.byID[cp.ID] = &cp
-	u.ID = cp.ID
+	return nil
+}
+
+func (f *fakeUsers) ListHomes(context.Context) ([]*domain.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []*domain.User
+	for _, u := range f.byID {
+		if u.Role == domain.RoleSuperuser && u.Onboarded {
+			cp := *u
+			out = append(out, &cp)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func (f *fakeUsers) HasSuperuser(context.Context) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, u := range f.byID {
+		if u.Role == domain.RoleSuperuser {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (f *fakeUsers) Members(_ context.Context, homeID int64, withRemoved bool) ([]*domain.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []*domain.User
+	for _, u := range f.byID {
+		if (u.ID == homeID || u.HomeID == homeID) && (withRemoved || u.RemovedAt.IsZero()) {
+			cp := *u
+			out = append(out, &cp)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if (out[i].HomeID == 0) != (out[j].HomeID == 0) {
+			return out[i].HomeID == 0
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
+}
+
+// member applies fn to the member with id (not the superuser).
+func (f *fakeUsers) member(id int64, fn func(*domain.User)) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.byID[id]
+	if !ok || u.HomeID == 0 {
+		return domain.ErrNotFound
+	}
+	fn(u)
+	return nil
+}
+
+func (f *fakeUsers) SetProfile(_ context.Context, id, chatID int64, name, username string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.byID[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	u.ChatID, u.Name, u.Username = chatID, name, username
+	return nil
+}
+
+func (f *fakeUsers) SetRole(_ context.Context, id int64, role domain.Role) error {
+	return f.member(id, func(u *domain.User) { u.Role = role })
+}
+
+func (f *fakeUsers) SetBlocked(_ context.Context, id int64, blocked bool) error {
+	return f.member(id, func(u *domain.User) { u.Blocked = blocked })
+}
+
+func (f *fakeUsers) Remove(_ context.Context, id int64, at time.Time) error {
+	return f.member(id, func(u *domain.User) { u.RemovedAt, u.Blocked = at, false })
+}
+
+func (f *fakeUsers) Rejoin(_ context.Context, u *domain.User) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s, ok := f.byID[u.ID]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	s.Role, s.HomeID, s.InvitedBy, s.Name, s.Username = u.Role, u.HomeID, u.InvitedBy, u.Name, u.Username
+	s.ChatID, s.Language, s.Timezone, s.Onboarded = u.ChatID, u.Language, u.Timezone, true
+	s.Blocked, s.RemovedAt = false, time.Time{}
 	return nil
 }
 
@@ -329,6 +494,11 @@ func (f *fakeUsers) DeleteAllData(_ context.Context, userID int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.byID, userID)
+	for id, u := range f.byID {
+		if u.HomeID == userID {
+			delete(f.byID, id) // ON DELETE CASCADE: the members of the home
+		}
+	}
 	f.deleted = append(f.deleted, userID)
 	return nil
 }
@@ -599,13 +769,13 @@ func (f *fakeReadings) Latest(_ context.Context, userID int64, m domain.MeterTyp
 	return &cp, nil
 }
 
-func (f *fakeReadings) MarkSubmitted(_ context.Context, userID int64, p domain.Period, at time.Time) error {
+func (f *fakeReadings) MarkSubmitted(_ context.Context, userID int64, p domain.Period, at time.Time, by int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, r := range f.rows {
 		if r.UserID == userID && r.Period == p {
 			t := at
-			r.SubmittedAt = &t
+			r.SubmittedAt, r.SubmittedBy = &t, by
 		}
 	}
 	return nil
@@ -1005,12 +1175,10 @@ func seedUser(t testingT, repos *domain.Repositories, tz string) *domain.User {
 // seedUserRegistered inserts an onboarded user whose CreatedAt is registered.
 func seedUserRegistered(t testingT, repos *domain.Repositories, tz string, registered time.Time) *domain.User {
 	t.Helper()
-	u := &domain.User{TelegramID: 100, ChatID: 100, Language: domain.LangUK, Timezone: tz, Onboarded: true, CreatedAt: registered}
-	if err := repos.Users.Upsert(context.Background(), u); err != nil {
+	u := &domain.User{TelegramID: 100, ChatID: 100, Language: domain.LangUK, Timezone: tz, Onboarded: true, CreatedAt: registered,
+		Role: domain.RoleSuperuser, Name: "Owner"}
+	if err := repos.Users.Create(context.Background(), u); err != nil {
 		t.Fatalf("seed user: %v", err)
-	}
-	if err := repos.Users.Update(context.Background(), u); err != nil {
-		t.Fatalf("seed user update: %v", err)
 	}
 	return u
 }

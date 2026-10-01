@@ -202,7 +202,7 @@ func TestStatusButtonKeepsAlertTrigger(t *testing.T) {
 		t.Errorf("refreshed card = %q", got.text)
 	}
 	// So does the inverter submenu, whose text has no blank line.
-	c := tb.newCall(tb.user(t), input{chatID: tgChat})
+	c := tb.newCall(tb.user(t), tb.user(t), input{chatID: tgChat})
 	menuText, _ := tb.inverterMenu(c, inv)
 	if err := tb.Send(ctx, tgChat, menuText, button); err != nil {
 		t.Fatal(err)
@@ -260,7 +260,7 @@ func TestInverterMenuLocalised(t *testing.T) {
 		domain.LangRU: {"Номинальная мощность: 6000 Вт (", "Последняя связь: 01.10.2026 09:15"},
 	}
 	for lang, want := range wants {
-		c := &call{user: user, lang: lang, tr: tb.tr}
+		c := &call{actor: user, home: user, lang: lang, tr: tb.tr}
 		text, _ := tb.inverterMenu(c, inv)
 		for _, w := range want {
 			if !strings.Contains(text, w) {
@@ -780,7 +780,7 @@ func TestNotAllowedAndPanicRecovery(t *testing.T) {
 	tb.cfg.AllowedTelegramIDs = nil
 
 	// A panicking handler is recovered and does not leak.
-	tb.callbacks.add("boom:", func(context.Context, *call, string) { panic("kaboom") }, true)
+	tb.callbacks.add("boom:", func(context.Context, *call, string) { panic("kaboom") }, permAll, true)
 	tb.press(t, 1, "boom:1")
 }
 

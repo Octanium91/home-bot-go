@@ -29,19 +29,19 @@ func (b *Bot) cmdSettings(ctx context.Context, c *call) {
 // settingsMenu renders the summary of the current settings and the menu.
 func (b *Bot) settingsMenu(ctx context.Context, c *call) (string, *models.InlineKeyboardMarkup) {
 	lang := c.lang
-	st, err := b.deps.Home.Settings(ctx, c.user.ID)
+	st, err := b.deps.Home.Settings(ctx, c.home.ID)
 	if err != nil {
-		b.log.Error("telegram: load settings", "user", c.user.ID, "err", err)
+		b.log.Error("telegram: load settings", "user", c.home.ID, "err", err)
 		return b.t(lang, "core.error_generic"), nil
 	}
 	location := b.t(lang, "bot.settings.location_none")
-	if loc, err := b.deps.Home.Location(ctx, c.user.ID); err == nil {
+	if loc, err := b.deps.Home.Location(ctx, c.home.ID); err == nil {
 		location = loc.City + ", " + loc.Address
 	} else if !errors.Is(err, domain.ErrNotFound) {
-		b.log.Warn("telegram: load location", "user", c.user.ID, "err", err)
+		b.log.Warn("telegram: load location", "user", c.home.ID, "err", err)
 	}
 	inverters := 0
-	if invs, err := b.deps.Inverters.List(ctx, c.user.ID); err == nil {
+	if invs, err := b.deps.Inverters.List(ctx, c.home.ID); err == nil {
 		inverters = len(invs)
 	}
 	rentLine := b.t(lang, "bot.settings.rent_none", map[string]any{"Currency": string(st.RentCurrency)})
@@ -52,7 +52,7 @@ func (b *Bot) settingsMenu(ctx context.Context, c *call) (string, *models.Inline
 	}
 	text := b.t(lang, "bot.settings.summary", map[string]any{
 		"Language":    languageName(lang),
-		"Timezone":    c.user.Timezone,
+		"Timezone":    c.home.Timezone,
 		"Location":    location,
 		"RentLine":    rentLine,
 		"Utilities":   onOff(st.UtilitiesEnabled),
@@ -97,7 +97,7 @@ func (b *Bot) meterList(lang domain.Language, meters []domain.MeterType) string 
 // rent parameters (an owned home keeps only the currency of its payments).
 func (b *Bot) rentMenu(ctx context.Context, c *call) (string, *models.InlineKeyboardMarkup) {
 	lang := c.lang
-	st, err := b.deps.Home.Settings(ctx, c.user.ID)
+	st, err := b.deps.Home.Settings(ctx, c.home.ID)
 	if err != nil {
 		return b.t(lang, "core.error_generic"), nil
 	}
@@ -127,7 +127,7 @@ func (b *Bot) rentMenu(ctx context.Context, c *call) (string, *models.InlineKeyb
 // reminder and the meters of the home (one toggle per meter type).
 func (b *Bot) metersMenu(ctx context.Context, c *call) (string, *models.InlineKeyboardMarkup) {
 	lang := c.lang
-	st, err := b.deps.Home.Settings(ctx, c.user.ID)
+	st, err := b.deps.Home.Settings(ctx, c.home.ID)
 	if err != nil {
 		return b.t(lang, "core.error_generic"), nil
 	}
@@ -167,7 +167,7 @@ func (b *Bot) cbSettings(ctx context.Context, c *call, arg string) {
 		b.dropKeyboard(ctx, c)
 	case "cancel":
 		// Cancel button of the text prompts.
-		if err := b.fsm.Cancel(ctx, c.user.ID); err != nil {
+		if err := b.fsm.Cancel(ctx, c.actor.ID); err != nil {
 			b.reportError(ctx, c, err)
 			return
 		}
@@ -189,7 +189,7 @@ func (b *Bot) cbSettings(ctx context.Context, c *call, arg string) {
 		}
 		switch parts[1] {
 		case "toggle":
-			st, err := b.deps.Home.Settings(ctx, c.user.ID)
+			st, err := b.deps.Home.Settings(ctx, c.home.ID)
 			if err != nil {
 				b.reportError(ctx, c, err)
 				return
@@ -278,9 +278,9 @@ func (b *Bot) cbSettings(ctx context.Context, c *call, arg string) {
 // service validates the result). The per-user lock keeps two changes at
 // once (a double tap, a prompt and a button) from losing one of them.
 func (b *Bot) updateSettings(ctx context.Context, c *call, fn func(*domain.HomeSettings)) error {
-	unlock := b.lockUser(c.user.ID)
+	unlock := b.lockUser(c.home.ID)
 	defer unlock()
-	st, err := b.deps.Home.Settings(ctx, c.user.ID)
+	st, err := b.deps.Home.Settings(ctx, c.home.ID)
 	if err != nil {
 		return err
 	}
@@ -431,7 +431,7 @@ func (b *Bot) registerSettingsStates() {
 	b.registerTextInput(stSettingsTimezone, textInput{
 		prompt: b.settingsPrompt("bot.settings.prompt.tz"),
 		apply: func(ctx context.Context, c *call, _ *fsm.Session, text string) error {
-			return b.deps.Home.SetTimezone(ctx, c.user, text)
+			return b.deps.Home.SetTimezone(ctx, c.home, text)
 		},
 		done: b.settingsSaved,
 	})
@@ -451,7 +451,7 @@ func (b *Bot) registerSettingsStates() {
 	b.registerTextInput(stSettingsAddress, textInput{
 		prompt: b.settingsPrompt("bot.settings.prompt.address"),
 		apply: func(ctx context.Context, c *call, s *fsm.Session, text string) error {
-			return b.deps.Home.SaveLocation(ctx, c.user.ID, s.String(keyCity), text)
+			return b.deps.Home.SaveLocation(ctx, c.home.ID, s.String(keyCity), text)
 		},
 		done: b.settingsSaved,
 	})

@@ -250,7 +250,7 @@ func newLinkBot(t *testing.T) *linkBot {
 	repos := tb.deps.Repos
 	repos.Outbox, repos.Outages, repos.InverterStates, repos.Journal = lb.outbox, lb.outages, lb.states, lb.journal
 	u := &domain.User{TelegramID: tgUser, ChatID: tgChat, Language: domain.LangUK, Timezone: "Europe/Kyiv", Onboarded: true}
-	if err := repos.Users.Upsert(context.Background(), u); err != nil {
+	if err := repos.Users.Create(context.Background(), u); err != nil {
 		t.Fatal(err)
 	}
 	lb.userID = u.ID
@@ -460,5 +460,37 @@ func TestIsNetworkError(t *testing.T) {
 		if got := isNetworkError(tc.err); got != tc.want {
 			t.Errorf("isNetworkError(%v) = %v, want %v", tc.err, got, tc.want)
 		}
+	}
+}
+
+// TestKeptNotificationsFollowAccess: what was kept for a chat whose user is
+// gone is dropped, and a kept reminder does not reach somebody who no
+// longer records; their inverter alerts still do.
+func TestKeptNotificationsFollowAccess(t *testing.T) {
+	lb := newLinkBot(t)
+	ctx := context.Background()
+	repos := lb.deps.Repos
+	observer := &domain.User{TelegramID: 77, ChatID: 7700, Language: domain.LangEN, Onboarded: true, Role: domain.RoleObserver, HomeID: lb.userID}
+	if err := repos.Users.Create(ctx, observer); err != nil {
+		t.Fatal(err)
+	}
+	reminder := [][]domain.InlineButton{{{Text: "Paid", Data: domain.CBRentPaid + "2026-03"}}}
+	lb.api.fail(errUnreachable, nil)
+	_ = lb.Send(ctx, 7700, "Rent 12000 UAH is due", reminder)
+	_ = lb.Send(ctx, 7700, "⚡ Grid lost", statusButton(1))
+	_ = lb.Send(ctx, 9900, "Rent for somebody who left", reminder)
+	lb.api.fail(nil, nil)
+	lb.clock = lb.clock.Add(30 * time.Second)
+	lb.checkLink(ctx)
+	if lb.outbox.len() != 0 {
+		t.Fatalf("kept = %d after the flush", lb.outbox.len())
+	}
+	for _, m := range lb.api.all() {
+		if strings.Contains(m.text, "Rent") {
+			t.Errorf("a reminder reached chat %d: %q", m.chatID, m.text)
+		}
+	}
+	if _, ok := lb.api.find("⚡ Grid lost"); !ok {
+		t.Error("the observer's alert went missing")
 	}
 }

@@ -41,7 +41,7 @@ func (b *Bot) cmdPay(ctx context.Context, c *call) {
 func (b *Bot) payMenuKeyboard(ctx context.Context, c *call) *models.InlineKeyboardMarkup {
 	lang := c.lang
 	var rows [][]models.InlineKeyboardButton
-	if settings, err := b.deps.Home.Settings(ctx, c.user.ID); err != nil || settings.TracksRent() {
+	if settings, err := b.deps.Home.Settings(ctx, c.home.ID); err != nil || settings.TracksRent() {
 		rows = append(rows, row(btn(b.t(lang, "finance.btn_pay_rent"), cbPay+"rent")))
 	}
 	rows = append(rows, row(
@@ -65,7 +65,7 @@ func (b *Bot) cbPay(ctx context.Context, c *call, arg string) {
 			if !ok {
 				return
 			}
-			if settings, err := b.deps.Home.Settings(ctx, c.user.ID); err == nil && !settings.TracksRent() {
+			if settings, err := b.deps.Home.Settings(ctx, c.home.ID); err == nil && !settings.TracksRent() {
 				b.answer(ctx, c, b.t(c.lang, "finance.rent_off"), true)
 				b.dropKeyboard(ctx, c)
 				return
@@ -95,7 +95,7 @@ func (b *Bot) cbPay(ctx context.Context, c *call, arg string) {
 // rent period with the Paid / different-amount buttons; an owned home has
 // no rent to show.
 func (b *Bot) showRentStatus(ctx context.Context, c *call) {
-	settings, err := b.deps.Home.Settings(ctx, c.user.ID)
+	settings, err := b.deps.Home.Settings(ctx, c.home.ID)
 	if err != nil {
 		b.reportError(ctx, c, err)
 		return
@@ -105,7 +105,7 @@ func (b *Bot) showRentStatus(ctx context.Context, c *call) {
 		b.edit(ctx, c, b.t(c.lang, "finance.pay_title"), b.payMenuKeyboard(ctx, c))
 		return
 	}
-	st, err := b.deps.Rent.Upcoming(ctx, c.user, settings, b.now())
+	st, err := b.deps.Rent.Upcoming(ctx, c.home, settings, b.now())
 	if err != nil {
 		b.reportError(ctx, c, err)
 		return
@@ -159,7 +159,7 @@ func (b *Bot) registerRentAmountState() {
 	b.registerTextInput(stBillRentAmount, textInput{
 		prompt: func(ctx context.Context, c *call, s *fsm.Session) (string, *models.InlineKeyboardMarkup) {
 			rent := "—"
-			if settings, err := b.deps.Home.Settings(ctx, c.user.ID); err == nil {
+			if settings, err := b.deps.Home.Settings(ctx, c.home.ID); err == nil {
 				rent = settings.Rent().String()
 			}
 			text := b.t(c.lang, "finance.rent_amount_prompt", map[string]any{
@@ -180,15 +180,19 @@ func (b *Bot) registerRentAmountState() {
 			if err != nil {
 				return &service.ValidationError{Reason: service.ReasonPeriod}
 			}
-			settings, err := b.deps.Home.Settings(ctx, c.user.ID)
+			// Everybody who records for the home may pay the rent at once
+			// (the reminder reaches them all): one at a time.
+			unlock := b.lockUser(c.home.ID)
+			defer unlock()
+			settings, err := b.deps.Home.Settings(ctx, c.home.ID)
 			if err != nil {
 				return err
 			}
-			pay, err := b.deps.Rent.MarkPaid(ctx, c.user, settings, p, amount, domain.SourceManual)
+			pay, err := b.deps.Rent.MarkPaid(ctx, c.home, settings, p, amount, domain.SourceManual)
 			if err != nil {
 				return err
 			}
-			b.log.Info("telegram: rent recorded", "user", c.user.ID, "period", p.String(), "amount", pay.Amount)
+			b.log.Info("telegram: rent recorded", "user", c.home.ID, "period", p.String(), "amount", pay.Amount)
 			s.Set(keyPaidAmount, pay.Amount)
 			s.Set(keyBillCurrency, string(pay.Currency))
 			return nil

@@ -65,6 +65,7 @@ func (b *Bills) Add(ctx context.Context, userID int64, cat domain.UtilityCategor
 		PaidAt:    paidAt,
 		Note:      note,
 		Source:    source,
+		CreatedBy: domain.ActorFrom(ctx),
 		CreatedAt: now,
 	}
 	if err := b.repos.Payments.Create(ctx, pay); err != nil {

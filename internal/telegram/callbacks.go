@@ -16,6 +16,8 @@ type callbackHandler func(ctx context.Context, c *call, arg string)
 type callbackEntry struct {
 	prefix string
 	fn     callbackHandler
+	// perm is what the buttons of the prefix need (access.go).
+	perm permission
 	// public marks handlers that work before the wizard finished (the
 	// language picker); every other prefix is refused until onboarding is
 	// complete.
@@ -35,9 +37,10 @@ func newCallbackRegistry() *callbackRegistry {
 	return &callbackRegistry{}
 }
 
-// add registers fn for prefix. Registering a prefix twice panics: it is a
-// programming error that would silently shadow a handler.
-func (r *callbackRegistry) add(prefix string, fn callbackHandler, public bool) {
+// add registers fn for prefix, for the users perm allows. Registering a
+// prefix twice panics: it is a programming error that would silently shadow
+// a handler.
+func (r *callbackRegistry) add(prefix string, fn callbackHandler, perm permission, public bool) {
 	if prefix == "" || fn == nil {
 		panic("telegram: callback prefix and handler are required")
 	}
@@ -46,7 +49,7 @@ func (r *callbackRegistry) add(prefix string, fn callbackHandler, public bool) {
 			panic("telegram: duplicate callback prefix " + prefix)
 		}
 	}
-	r.entries = append(r.entries, callbackEntry{prefix: prefix, fn: fn, public: public})
+	r.entries = append(r.entries, callbackEntry{prefix: prefix, fn: fn, perm: perm, public: public})
 	// Keep the longest prefixes first so lookup can stop at the first match.
 	sort.SliceStable(r.entries, func(i, j int) bool {
 		return len(r.entries[i].prefix) > len(r.entries[j].prefix)
@@ -79,20 +82,21 @@ func (r *callbackRegistry) prefixes() []string {
 // the current state through Dispatch.
 func (b *Bot) registerCallbacks() {
 	// Language picker: works before onboarding as well.
-	b.callbacks.add(cbLang, b.cbLanguage, true)
+	b.callbacks.add(cbLang, b.cbLanguage, permAll, true)
 
 	// Shared prefixes built by the scheduler / monitor (package domain).
-	b.callbacks.add(domain.CBInverterStatus, b.cbInverterStatus, false)
-	b.callbacks.add(domain.CBRentPaid, b.cbRentPaid, false)
-	b.callbacks.add(domain.CBRentLater, b.cbRentLater, false)
-	b.callbacks.add(domain.CBMeterEnter, b.cbMeterEnter, false)
-	b.callbacks.add(domain.CBMeterSubmit, b.cbMeterSubmit, false)
+	b.callbacks.add(domain.CBInverterStatus, b.cbInverterStatus, permAll, false)
+	b.callbacks.add(domain.CBRentPaid, b.cbRentPaid, permRecord, false)
+	b.callbacks.add(domain.CBRentLater, b.cbRentLater, permRecord, false)
+	b.callbacks.add(domain.CBMeterEnter, b.cbMeterEnter, permRecord, false)
+	b.callbacks.add(domain.CBMeterSubmit, b.cbMeterSubmit, permRecord, false)
 
 	// Menus owned by this package.
-	b.callbacks.add(cbSet, b.cbSettings, false)
-	b.callbacks.add(cbInv, b.cbInverter, false)
-	b.callbacks.add(cbReport, b.cbReport, false)
-	b.callbacks.add(cbHomePrefix, b.cbHome, false)
+	b.callbacks.add(cbSet, b.cbSettings, permConfigure, false)
+	b.callbacks.add(cbInv, b.cbInverter, permConfigure, false)
+	b.callbacks.add(cbUsers, b.cbUsers, permConfigure, false)
+	b.callbacks.add(cbReport, b.cbReport, permRecord, false)
+	b.callbacks.add(cbHomePrefix, b.cbHome, permAll, false)
 
 	// Registration point for the finance handlers (pay:, mtr:, ocr:, ...).
 	b.registerFinanceCallbacks()

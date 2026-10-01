@@ -53,12 +53,7 @@ func photoRow(p *domain.Photo) *domain.Photo {
 	return c
 }
 
-func (r *memPhotos) now() time.Time {
-	if r.db.clock != nil {
-		return r.db.clock()
-	}
-	return time.Now()
-}
+func (r *memPhotos) now() time.Time { return r.db.now() }
 
 func (r *memPhotos) Create(_ context.Context, p *domain.Photo) error {
 	r.db.mu.Lock()

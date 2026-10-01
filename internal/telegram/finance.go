@@ -116,19 +116,19 @@ func (b *Bot) registerFinanceStates() {
 // something unexpected. The photo cards ("pho:") carry the photo they act
 // on and need no dialogue.
 func (b *Bot) registerFinanceCallbacks() {
-	b.callbacks.add(cbPay, b.cbPay, false)
-	b.callbacks.add(cbMtr, b.cbMeters, false)
-	b.callbacks.add(cbPhoto, b.cbPhoto, false)
+	b.callbacks.add(cbPay, b.cbPay, permRecord, false)
+	b.callbacks.add(cbMtr, b.cbMeters, permRecord, false)
+	b.callbacks.add(cbPhoto, b.cbPhoto, permRecord, false)
 }
 
 // dispatchDialogue feeds a dialogue-only callback to the FSM handler of the
 // user's current state. Global callbacks run outside the per-user FSM lock,
 // so calling Dispatch here is safe. An idle user pressed a stale button.
 func (b *Bot) dispatchDialogue(ctx context.Context, c *call) {
-	handled, err := b.fsm.Dispatch(ctx, c.user.ID, c.event())
+	handled, err := b.fsm.Dispatch(ctx, c.actor.ID, c.event())
 	switch {
 	case err != nil && errors.Is(err, fsm.ErrUnknownState):
-		b.log.Warn("telegram: cleared unknown dialogue state", "user", c.user.ID, "err", err)
+		b.log.Warn("telegram: cleared unknown dialogue state", "user", c.home.ID, "err", err)
 		b.answer(ctx, c, b.t(c.lang, "core.cancelled"), false)
 	case err != nil:
 		b.reportError(ctx, c, err)
@@ -140,7 +140,7 @@ func (b *Bot) dispatchDialogue(ctx context.Context, c *call) {
 // cancelDialogue implements the Cancel button of the finance prompts: it
 // clears the dialogue and replaces the prompt with "Cancelled".
 func (b *Bot) cancelDialogue(ctx context.Context, c *call) {
-	sess, err := b.fsm.Current(ctx, c.user.ID)
+	sess, err := b.fsm.Current(ctx, c.actor.ID)
 	if err == nil {
 		err = b.abandonDialogue(ctx, c, sess)
 	}
@@ -157,14 +157,14 @@ func (b *Bot) cancelDialogue(ctx context.Context, c *call) {
 // (nil when idle); nothing of it outlives the cancel: the photo cards keep
 // their own buttons.
 func (b *Bot) abandonDialogue(ctx context.Context, c *call, _ *fsm.Session) error {
-	return b.fsm.Cancel(ctx, c.user.ID)
+	return b.fsm.Cancel(ctx, c.actor.ID)
 }
 
 // --- time helpers ------------------------------------------------------------
 
 // localNow returns the bot clock in the user's time zone.
 func (b *Bot) localNow(c *call) time.Time {
-	return b.now().In(c.user.Location())
+	return b.now().In(c.home.Location())
 }
 
 // today returns local midnight of the current day in the user's time zone.
@@ -367,7 +367,7 @@ func fromMenu(c *call) bool {
 // homeCurrency returns the currency configured for the rent, which the bot
 // assumes for utility bills as well (UAH before the wizard completes).
 func (b *Bot) homeCurrency(ctx context.Context, c *call) domain.Currency {
-	st, err := b.deps.Home.Settings(ctx, c.user.ID)
+	st, err := b.deps.Home.Settings(ctx, c.home.ID)
 	if err != nil {
 		st = nil
 	}

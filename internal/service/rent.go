@@ -222,6 +222,7 @@ func (r *Rent) MarkPaid(ctx context.Context, user *domain.User, settings *domain
 		Period:    p,
 		PaidAt:    now,
 		Source:    source,
+		CreatedBy: domain.ActorFrom(ctx),
 		CreatedAt: now,
 	}
 	if err := r.repos.Payments.Create(ctx, pay); err != nil {

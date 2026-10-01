@@ -21,14 +21,17 @@ const defaultHistoryLimit = 12
 // meterRawColumns lists the columns as stored; meterColumns is the same list
 // with the NUMERIC value cast to float8 so it scans straight into float64.
 const (
-	meterRawColumns = `id, user_id, meter_type, value, period, taken_at, submitted_at, source, photo_file_id, created_at`
-	meterColumns    = `id, user_id, meter_type, value::float8, period, taken_at, submitted_at, source, photo_file_id, created_at`
+	meterRawColumns = `id, user_id, meter_type, value, period, taken_at, submitted_at, submitted_by, source, photo_file_id,
+       created_by, created_at`
+	meterColumns = `id, user_id, meter_type, value::float8, period, taken_at, submitted_at, COALESCE(submitted_by, 0),
+       source, photo_file_id, COALESCE(created_by, 0), created_at`
 )
 
 const (
 	sqlMeterInsert = `
-INSERT INTO meter_readings (user_id, meter_type, value, period, taken_at, submitted_at, source, photo_file_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+INSERT INTO meter_readings (user_id, meter_type, value, period, taken_at, submitted_at, submitted_by, source,
+                            photo_file_id, created_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 RETURNING id, created_at`
 
 	sqlMetersByPeriod = `
@@ -45,7 +48,7 @@ SELECT ` + meterColumns + `
  LIMIT 1`
 
 	sqlMetersMarkSubmitted = `
-UPDATE meter_readings SET submitted_at = $3 WHERE user_id = $1 AND period = $2`
+UPDATE meter_readings SET submitted_at = $3, submitted_by = $4 WHERE user_id = $1 AND period = $2`
 
 	sqlMetersHasSubmitted = `
 SELECT EXISTS (
@@ -72,8 +75,8 @@ func scanMeterReading(r rowScanner) (*domain.MeterReading, error) {
 		m      domain.MeterReading
 		period time.Time
 	)
-	err := r.Scan(&m.ID, &m.UserID, &m.Meter, &m.Value, &period, &m.TakenAt, &m.SubmittedAt,
-		&m.Source, &m.PhotoFileID, &m.CreatedAt)
+	err := r.Scan(&m.ID, &m.UserID, &m.Meter, &m.Value, &period, &m.TakenAt, &m.SubmittedAt, &m.SubmittedBy,
+		&m.Source, &m.PhotoFileID, &m.CreatedBy, &m.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -89,7 +92,8 @@ func (r *MeterReadings) Create(ctx context.Context, m *domain.MeterReading) erro
 		m.Source = domain.SourceManual
 	}
 	err := r.pool.QueryRow(ctx, sqlMeterInsert,
-		m.UserID, m.Meter, m.Value, m.Period.Date(), m.TakenAt, m.SubmittedAt, m.Source, m.PhotoFileID,
+		m.UserID, m.Meter, m.Value, m.Period.Date(), m.TakenAt, m.SubmittedAt, nullableID(m.SubmittedBy), m.Source,
+		m.PhotoFileID, nullableID(m.CreatedBy),
 	).Scan(&m.ID, &m.CreatedAt)
 	if err != nil {
 		return wrapErr("create meter reading", err)
@@ -113,8 +117,8 @@ func (r *MeterReadings) Latest(ctx context.Context, userID int64, m domain.Meter
 
 // MarkSubmitted implements domain.MeterReadingRepository. A period without
 // readings is not an error (nothing to stamp).
-func (r *MeterReadings) MarkSubmitted(ctx context.Context, userID int64, p domain.Period, at time.Time) error {
-	if _, err := r.pool.Exec(ctx, sqlMetersMarkSubmitted, userID, p.Date(), nowIfZero(at)); err != nil {
+func (r *MeterReadings) MarkSubmitted(ctx context.Context, userID int64, p domain.Period, at time.Time, by int64) error {
+	if _, err := r.pool.Exec(ctx, sqlMetersMarkSubmitted, userID, p.Date(), nowIfZero(at), nullableID(by)); err != nil {
 		return wrapErr("mark meter readings submitted", err)
 	}
 	return nil

@@ -17,12 +17,12 @@ type Journal struct {
 
 const (
 	sqlJournalInsert = `
-INSERT INTO event_log (user_id, inverter_id, category, type, occurred_at, details)
-VALUES (NULLIF($1::bigint, 0), NULLIF($2::bigint, 0), $3, $4, $5, $6)
+INSERT INTO event_log (user_id, inverter_id, actor_id, category, type, occurred_at, details)
+VALUES (NULLIF($1::bigint, 0), NULLIF($2::bigint, 0), NULLIF($3::bigint, 0), $4, $5, $6, $7)
 RETURNING id`
 
 	sqlJournalList = `
-SELECT id, COALESCE(user_id, 0), COALESCE(inverter_id, 0), category, type, occurred_at, details
+SELECT id, COALESCE(user_id, 0), COALESCE(inverter_id, 0), COALESCE(actor_id, 0), category, type, occurred_at, details
   FROM event_log
  WHERE (user_id = $1 OR user_id IS NULL) AND occurred_at >= $2 AND occurred_at < $3
  ORDER BY occurred_at, id`
@@ -57,7 +57,7 @@ var sqlPrune = []string{
 // scanJournalEntry reads one event_log row in sqlJournalList order.
 func scanJournalEntry(r rowScanner) (*domain.JournalEntry, error) {
 	var e domain.JournalEntry
-	if err := r.Scan(&e.ID, &e.UserID, &e.InverterID, &e.Category, &e.Type, &e.OccurredAt, &e.Details); err != nil {
+	if err := r.Scan(&e.ID, &e.UserID, &e.InverterID, &e.ActorID, &e.Category, &e.Type, &e.OccurredAt, &e.Details); err != nil {
 		return nil, err
 	}
 	e.Details = nonNilMap(e.Details)
@@ -70,7 +70,7 @@ func (r *Journal) Add(ctx context.Context, e *domain.JournalEntry) error {
 	e.OccurredAt = nowIfZero(e.OccurredAt)
 	e.Details = nonNilMap(e.Details)
 	err := r.pool.QueryRow(ctx, sqlJournalInsert,
-		e.UserID, e.InverterID, e.Category, e.Type, e.OccurredAt, e.Details,
+		e.UserID, e.InverterID, e.ActorID, e.Category, e.Type, e.OccurredAt, e.Details,
 	).Scan(&e.ID)
 	if err != nil {
 		return wrapErr("add journal entry", err)

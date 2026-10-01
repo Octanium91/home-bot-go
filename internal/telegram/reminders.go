@@ -57,14 +57,14 @@ func (b *Bot) cbRentPaid(ctx context.Context, c *call, arg string) {
 // user: the second press then sees the first payment and is answered as
 // already recorded instead of inserting a duplicate.
 func (b *Bot) recordRentPaid(ctx context.Context, c *call, p domain.Period, source domain.PaymentSource) {
-	unlock := b.lockUser(c.user.ID)
+	unlock := b.lockUser(c.home.ID)
 	defer unlock()
-	settings, err := b.deps.Home.Settings(ctx, c.user.ID)
+	settings, err := b.deps.Home.Settings(ctx, c.home.ID)
 	if err != nil {
 		b.reportError(ctx, c, err)
 		return
 	}
-	pay, err := b.deps.Rent.MarkPaid(ctx, c.user, settings, p, 0, source)
+	pay, err := b.deps.Rent.MarkPaid(ctx, c.home, settings, p, 0, source)
 	if err != nil {
 		if service.ValidationReason(err) == service.ReasonRentOff {
 			// A button left over from before the rent was switched off.
@@ -82,7 +82,7 @@ func (b *Bot) recordRentPaid(ctx context.Context, c *call, p domain.Period, sour
 		b.reportError(ctx, c, err)
 		return
 	}
-	b.log.Info("telegram: rent marked paid", "user", c.user.ID, "period", p.String(), "amount", pay.Amount, "source", pay.Source)
+	b.log.Info("telegram: rent marked paid", "user", c.home.ID, "period", p.String(), "amount", pay.Amount, "source", pay.Source)
 	b.answer(ctx, c, b.t(c.lang, "finance.rent_paid_toast"), false)
 	b.edit(ctx, c, appendLine(c.in.cbText, b.t(c.lang, "finance.rent_paid_done", map[string]any{
 		"Period": b.periodName(c.lang, p),
@@ -122,7 +122,7 @@ func (b *Bot) cbMeterSubmit(ctx context.Context, c *call, arg string) {
 	if !ok {
 		return
 	}
-	err := b.deps.Meters.ConfirmSubmitted(ctx, c.user.ID, p, b.now())
+	err := b.deps.Meters.ConfirmSubmitted(ctx, c.home.ID, p, b.now())
 	if err != nil {
 		if service.ValidationReason(err) == service.ReasonNoReadings {
 			b.answer(ctx, c, "", false)
@@ -137,7 +137,7 @@ func (b *Bot) cbMeterSubmit(ctx context.Context, c *call, arg string) {
 		b.reportError(ctx, c, err)
 		return
 	}
-	b.log.Info("telegram: meter readings confirmed", "user", c.user.ID, "period", p.String())
+	b.log.Info("telegram: meter readings confirmed", "user", c.home.ID, "period", p.String())
 	b.answer(ctx, c, b.t(c.lang, "finance.meters_submitted_toast"), false)
 	b.edit(ctx, c, appendLine(c.in.cbText, b.t(c.lang, "finance.meters_submitted", map[string]any{
 		"Period": b.periodName(c.lang, p),

@@ -134,14 +134,17 @@ func (s *Scheduler) tick(ctx context.Context) {
 	s.logger.Debug("scheduler: pass finished", "took", time.Since(started))
 }
 
-// RunOnce evaluates every onboarded user against the instant now. It never
-// stops at the first failing user; the errors of all users are joined into
-// the returned error. A reminder is recorded in the reminder log only after
-// the notifier accepted it, so a failed send is retried on the next pass.
+// RunOnce evaluates every home (its superuser) against the instant now. It
+// never stops at the first failing home; the errors of all homes are joined
+// into the returned error. A reminder goes to everybody of the home who
+// records payments and readings (the superuser and the administrators, each
+// in their language) and is recorded in the reminder log per person only
+// after the notifier accepted it, so a failed send is retried on the next
+// pass.
 func (s *Scheduler) RunOnce(ctx context.Context, now time.Time) error {
-	users, err := s.repos.Users.ListOnboarded(ctx)
+	users, err := s.repos.Users.ListHomes(ctx)
 	if err != nil {
-		return fmt.Errorf("scheduler: list onboarded users: %w", err)
+		return fmt.Errorf("scheduler: list homes: %w", err)
 	}
 
 	var errs []error
@@ -158,10 +161,18 @@ func (s *Scheduler) RunOnce(ctx context.Context, now time.Time) error {
 	return errors.Join(errs...)
 }
 
-// processUser decides and sends every reminder due for one user.
+// processUser decides and sends every reminder due for the home of u (its
+// superuser).
 func (s *Scheduler) processUser(ctx context.Context, u *domain.User, now time.Time) error {
 	loc := u.Location()
 	local := now.In(loc)
+	to, err := s.recipients(ctx, u)
+	if err != nil {
+		return err
+	}
+	if len(to) == 0 {
+		return nil
+	}
 
 	settings, err := s.repos.HomeSettings.Get(ctx, u.ID)
 	if errors.Is(err, domain.ErrNotFound) {
@@ -195,7 +206,7 @@ func (s *Scheduler) processUser(ctx context.Context, u *domain.User, now time.Ti
 		if !settings.TracksRent() || !rentTracked(settings, loc, since, p) {
 			continue
 		}
-		if err := s.remindRent(ctx, u, settings, loc, today, p); err != nil {
+		if err := s.remindRent(ctx, u, to, settings, loc, today, p); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -204,15 +215,32 @@ func (s *Scheduler) processUser(ctx context.Context, u *domain.User, now time.Ti
 		if len(settings.Meters) == 0 {
 			break
 		}
-		if err := s.remindMeters(ctx, u, settings, loc, today, p); err != nil {
+		if err := s.remindMeters(ctx, u, to, settings, loc, today, p); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
 }
 
-// remindRent sends the rent reminders due today for one period.
-func (s *Scheduler) remindRent(ctx context.Context, u *domain.User, settings *domain.HomeSettings, loc *time.Location, today time.Time, p domain.Period) error {
+// recipients are the people of the home of u who get its reminders: the
+// active ones who record payments and readings.
+func (s *Scheduler) recipients(ctx context.Context, u *domain.User) ([]*domain.User, error) {
+	members, err := s.repos.Users.Members(ctx, u.ID, false)
+	if err != nil {
+		return nil, fmt.Errorf("people of the home: %w", err)
+	}
+	var out []*domain.User
+	for _, m := range members {
+		if m.Active() && m.Onboarded && m.Role.Records() && m.ChatID != 0 {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+// remindRent sends the rent reminders due today for one period to everybody
+// in to.
+func (s *Scheduler) remindRent(ctx context.Context, u *domain.User, to []*domain.User, settings *domain.HomeSettings, loc *time.Location, today time.Time, p domain.Period) error {
 	stages := rentStages(settings, loc, today, p)
 	if len(stages) == 0 {
 		return nil
@@ -226,22 +254,27 @@ func (s *Scheduler) remindRent(ctx context.Context, u *domain.User, settings *do
 	}
 
 	due := settings.RentDueDate(p, loc)
-	lang := u.Lang()
-	buttons := [][]domain.InlineButton{
-		{{Text: s.tr.T(lang, "notify.btn_paid"), Data: domain.CBRentPaid + p.String()}},
-		{{Text: s.tr.T(lang, "notify.btn_later"), Data: domain.CBRentLater + p.String()}},
-	}
-	for _, stage := range stages {
-		text := s.rentText(lang, settings, today, due, p, stage)
-		if err := s.deliver(ctx, u, domain.ReminderRent, p, stage, text, buttons); err != nil {
-			return fmt.Errorf("rent %s: %w", p, err)
+	var errs []error
+	for _, r := range to {
+		lang := r.Lang()
+		buttons := [][]domain.InlineButton{
+			{{Text: s.tr.T(lang, "notify.btn_paid"), Data: domain.CBRentPaid + p.String()}},
+			{{Text: s.tr.T(lang, "notify.btn_later"), Data: domain.CBRentLater + p.String()}},
+		}
+		for _, stage := range stages {
+			text := s.rentText(lang, settings, today, due, p, stage)
+			if err := s.deliver(ctx, u, r, domain.ReminderRent, p, stage, text, buttons); err != nil {
+				errs = append(errs, fmt.Errorf("rent %s to user %d: %w", p, r.ID, err))
+				break
+			}
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
-// remindMeters sends the meter reminders due today for one period.
-func (s *Scheduler) remindMeters(ctx context.Context, u *domain.User, settings *domain.HomeSettings, loc *time.Location, today time.Time, p domain.Period) error {
+// remindMeters sends the meter reminders due today for one period to
+// everybody in to.
+func (s *Scheduler) remindMeters(ctx context.Context, u *domain.User, to []*domain.User, settings *domain.HomeSettings, loc *time.Location, today time.Time, p domain.Period) error {
 	stages := meterStages(settings, loc, today, p)
 	if len(stages) == 0 {
 		return nil
@@ -255,18 +288,22 @@ func (s *Scheduler) remindMeters(ctx context.Context, u *domain.User, settings *
 	}
 
 	due := settings.MeterDueDate(p, loc)
-	lang := u.Lang()
-	buttons := [][]domain.InlineButton{
-		{{Text: s.tr.T(lang, "notify.btn_meter_enter"), Data: domain.CBMeterEnter + p.String()}},
-		{{Text: s.tr.T(lang, "notify.btn_meter_submitted"), Data: domain.CBMeterSubmit + p.String()}},
-	}
-	for _, stage := range stages {
-		text := s.meterText(lang, today, due, p, stage)
-		if err := s.deliver(ctx, u, domain.ReminderMeter, p, stage, text, buttons); err != nil {
-			return fmt.Errorf("meters %s: %w", p, err)
+	var errs []error
+	for _, r := range to {
+		lang := r.Lang()
+		buttons := [][]domain.InlineButton{
+			{{Text: s.tr.T(lang, "notify.btn_meter_enter"), Data: domain.CBMeterEnter + p.String()}},
+			{{Text: s.tr.T(lang, "notify.btn_meter_submitted"), Data: domain.CBMeterSubmit + p.String()}},
+		}
+		for _, stage := range stages {
+			text := s.meterText(lang, today, due, p, stage)
+			if err := s.deliver(ctx, u, r, domain.ReminderMeter, p, stage, text, buttons); err != nil {
+				errs = append(errs, fmt.Errorf("meters %s to user %d: %w", p, r.ID, err))
+				break
+			}
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // deliverTimeout bounds one delivery (the Telegram send plus the ledger
@@ -276,8 +313,9 @@ func (s *Scheduler) remindMeters(ctx context.Context, u *domain.User, settings *
 // the shutdown up indefinitely.
 const deliverTimeout = 30 * time.Second
 
-// deliver sends one reminder unless the ledger says it already went out, and
-// records it in the ledger only after the notifier accepted it.
+// deliver sends one reminder of the home of u to r unless the ledger (kept
+// per person) says it already went out to them, and records it in the
+// ledger only after the notifier accepted it.
 //
 // Send and MarkSent are one unit: a message Telegram accepted must reach the
 // ledger even if ctx is cancelled meanwhile (SIGTERM during a pass),
@@ -285,8 +323,8 @@ const deliverTimeout = 30 * time.Second
 // second time. Both therefore run on a context that survives cancellation
 // but is bounded by deliverTimeout. A cancellation observed before the send
 // starts still aborts the delivery; the next start catches up.
-func (s *Scheduler) deliver(ctx context.Context, u *domain.User, kind domain.ReminderKind, p domain.Period, stage domain.ReminderStage, text string, buttons [][]domain.InlineButton) error {
-	sent, err := s.repos.ReminderLog.WasSent(ctx, u.ID, kind, p, stage)
+func (s *Scheduler) deliver(ctx context.Context, u, r *domain.User, kind domain.ReminderKind, p domain.Period, stage domain.ReminderStage, text string, buttons [][]domain.InlineButton) error {
+	sent, err := s.repos.ReminderLog.WasSent(ctx, r.ID, kind, p, stage)
 	if err != nil {
 		return fmt.Errorf("stage %s: check reminder log: %w", stage, err)
 	}
@@ -299,19 +337,19 @@ func (s *Scheduler) deliver(ctx context.Context, u *domain.User, kind domain.Rem
 
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deliverTimeout)
 	defer cancel()
-	if err := s.n.Send(dctx, u.ChatID, text, buttons); err != nil {
+	if err := s.n.Send(dctx, r.ChatID, text, buttons); err != nil {
 		return fmt.Errorf("stage %s: send: %w", stage, err)
 	}
-	if err := s.repos.ReminderLog.MarkSent(dctx, u.ID, kind, p, stage); err != nil {
+	if err := s.repos.ReminderLog.MarkSent(dctx, r.ID, kind, p, stage); err != nil {
 		// The message is already with the user; the next pass may send a
 		// duplicate, which is preferable to silently losing reminders.
 		return fmt.Errorf("stage %s: mark sent: %w", stage, err)
 	}
 	s.logger.Info("scheduler: reminder sent",
-		"user_id", u.ID, "kind", kind, "period", p.String(), "stage", stage)
+		"user_id", u.ID, "to", r.ID, "kind", kind, "period", p.String(), "stage", stage)
 	journal.Record(dctx, s.repos.Journal, domain.JournalEntry{
 		UserID: u.ID, Category: domain.JournalReminder, Type: domain.EntryReminderSent,
-		Details: map[string]any{"kind": string(kind), "period": p.String(), "stage": string(stage)},
+		Details: map[string]any{"kind": string(kind), "period": p.String(), "stage": string(stage), "to": r.ID},
 	})
 	return nil
 }

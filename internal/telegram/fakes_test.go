@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -36,8 +37,11 @@ type memDB struct {
 	alerts    map[int64]map[domain.EventType]bool
 	// failDialogGet injects an error into DialogStates.Get.
 	failDialogGet error
-	// failUsers injects an error into Users.Upsert (Home.RegisterOrGet).
+	// failUsers injects an error into Users.GetByTelegramID (Home.Admit).
 	failUsers error
+	// invites are the invitations (memInvites).
+	invites    map[int64]*memInvite
+	nextInvite int64
 	// Finance tables (finance_fakes_test.go).
 	payments    []*domain.Payment
 	nextPayment int64
@@ -64,6 +68,7 @@ func newMemDB() *memDB {
 		alerts:    map[int64]map[domain.EventType]bool{},
 		reminders: map[string]bool{},
 		photos:    map[int64]*domain.Photo{},
+		invites:   map[int64]*memInvite{},
 	}
 }
 
@@ -78,7 +83,16 @@ func (db *memDB) repos() *domain.Repositories {
 		MeterReadings: &memMeterReadings{db},
 		ReminderLog:   &memReminderLog{db},
 		Photos:        &memPhotos{db},
+		Invites:       &memInvites{db},
 	}
+}
+
+// now is the time the rows see: the bot's clock in the tests.
+func (db *memDB) now() time.Time {
+	if db.clock != nil {
+		return db.clock()
+	}
+	return time.Now()
 }
 
 func copyUser(u *domain.User) *domain.User { c := *u; return &c }
@@ -88,6 +102,9 @@ type memUsers struct{ db *memDB }
 func (r *memUsers) GetByTelegramID(_ context.Context, tid int64) (*domain.User, error) {
 	r.db.mu.Lock()
 	defer r.db.mu.Unlock()
+	if r.db.failUsers != nil {
+		return nil, r.db.failUsers
+	}
 	for _, u := range r.db.users {
 		if u.TelegramID == tid {
 			return copyUser(u), nil
@@ -105,19 +122,21 @@ func (r *memUsers) GetByID(_ context.Context, id int64) (*domain.User, error) {
 	return nil, domain.ErrNotFound
 }
 
-func (r *memUsers) Upsert(_ context.Context, u *domain.User) error {
+func (r *memUsers) Create(_ context.Context, u *domain.User) error {
 	r.db.mu.Lock()
 	defer r.db.mu.Unlock()
-	if r.db.failUsers != nil {
-		return r.db.failUsers
-	}
 	for _, e := range r.db.users {
 		if e.TelegramID == u.TelegramID {
-			e.ChatID = u.ChatID
-			u.ID = e.ID
-			return nil
+			return fmt.Errorf("telegram id taken: %w", domain.ErrValidation)
 		}
 	}
+	if u.Role == "" {
+		u.Role = domain.RoleSuperuser
+	}
+	if u.Timezone == "" {
+		u.Timezone = "Europe/Kyiv"
+	}
+	u.Language = u.Lang()
 	r.db.nextUser++
 	u.ID = r.db.nextUser
 	// Registered well before the fixed bot clock (newTestBot: 2026-03-10),
@@ -127,6 +146,162 @@ func (r *memUsers) Upsert(_ context.Context, u *domain.User) error {
 	// clock would take.
 	u.CreatedAt = time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	r.db.users[u.ID] = copyUser(u)
+	return nil
+}
+
+func (r *memUsers) ListHomes(context.Context) ([]*domain.User, error) {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	var out []*domain.User
+	for _, u := range r.db.users {
+		if u.Role == domain.RoleSuperuser && u.Onboarded {
+			out = append(out, copyUser(u))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func (r *memUsers) HasSuperuser(context.Context) (bool, error) {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	for _, u := range r.db.users {
+		if u.Role == domain.RoleSuperuser {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (r *memUsers) Members(_ context.Context, homeID int64, withRemoved bool) ([]*domain.User, error) {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	var out []*domain.User
+	for _, u := range r.db.users {
+		if (u.ID == homeID || u.HomeID == homeID) && (withRemoved || u.RemovedAt.IsZero()) {
+			out = append(out, copyUser(u))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if (out[i].HomeID == 0) != (out[j].HomeID == 0) {
+			return out[i].HomeID == 0
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
+}
+
+// member applies fn to the member with id (not the superuser).
+func (r *memUsers) member(id int64, fn func(*domain.User)) error {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	u, ok := r.db.users[id]
+	if !ok || u.HomeID == 0 {
+		return domain.ErrNotFound
+	}
+	fn(u)
+	return nil
+}
+
+func (r *memUsers) SetProfile(_ context.Context, id, chatID int64, name, username string) error {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	u, ok := r.db.users[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	u.ChatID, u.Name, u.Username = chatID, name, username
+	return nil
+}
+
+func (r *memUsers) SetRole(_ context.Context, id int64, role domain.Role) error {
+	return r.member(id, func(u *domain.User) { u.Role = role })
+}
+
+func (r *memUsers) SetBlocked(_ context.Context, id int64, blocked bool) error {
+	return r.member(id, func(u *domain.User) { u.Blocked = blocked })
+}
+
+func (r *memUsers) Remove(_ context.Context, id int64, at time.Time) error {
+	return r.member(id, func(u *domain.User) { u.RemovedAt, u.Blocked = at, false })
+}
+
+func (r *memUsers) Rejoin(_ context.Context, u *domain.User) error {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	s, ok := r.db.users[u.ID]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	s.Role, s.HomeID, s.InvitedBy, s.Name, s.Username = u.Role, u.HomeID, u.InvitedBy, u.Name, u.Username
+	s.ChatID, s.Language, s.Timezone, s.Onboarded = u.ChatID, u.Language, u.Timezone, true
+	s.Blocked, s.RemovedAt = false, time.Time{}
+	return nil
+}
+
+// memInvite is a stored invitation with the hash of its token.
+type memInvite struct {
+	inv  domain.Invite
+	hash string
+}
+
+type memInvites struct{ db *memDB }
+
+func (r *memInvites) Create(_ context.Context, inv *domain.Invite, tokenHash []byte) error {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	r.db.nextInvite++
+	inv.ID, inv.CreatedAt = r.db.nextInvite, r.db.now()
+	r.db.invites[inv.ID] = &memInvite{inv: *inv, hash: string(tokenHash)}
+	return nil
+}
+
+func (r *memInvites) Redeem(_ context.Context, tokenHash []byte, now time.Time) (*domain.Invite, error) {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	for _, m := range r.db.invites {
+		if m.hash == string(tokenHash) && m.inv.UsedAt.IsZero() && m.inv.RevokedAt.IsZero() && m.inv.ExpiresAt.After(now) {
+			m.inv.UsedAt = now
+			inv := m.inv
+			return &inv, nil
+		}
+	}
+	return nil, domain.ErrNotFound
+}
+
+func (r *memInvites) SetUsedBy(_ context.Context, id, userID int64) error {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	m, ok := r.db.invites[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	m.inv.UsedBy = userID
+	return nil
+}
+
+func (r *memInvites) Active(_ context.Context, homeID int64, now time.Time) ([]*domain.Invite, error) {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	var out []*domain.Invite
+	for _, m := range r.db.invites {
+		if m.inv.HomeID == homeID && m.inv.UsedAt.IsZero() && m.inv.RevokedAt.IsZero() && m.inv.ExpiresAt.After(now) {
+			inv := m.inv
+			out = append(out, &inv)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
+	return out, nil
+}
+
+func (r *memInvites) Revoke(_ context.Context, homeID, id int64, now time.Time) error {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	m, ok := r.db.invites[id]
+	if !ok || m.inv.HomeID != homeID || !m.inv.UsedAt.IsZero() || !m.inv.RevokedAt.IsZero() {
+		return domain.ErrNotFound
+	}
+	m.inv.RevokedAt = now
 	return nil
 }
 
@@ -162,6 +337,18 @@ func (r *memUsers) DeleteAllData(_ context.Context, id int64) error {
 	delete(r.db.locations, id)
 	delete(r.db.settings, id)
 	delete(r.db.dialogs, id)
+	// ON DELETE CASCADE: the members of the home and its invitations.
+	for mid, m := range r.db.users {
+		if m.HomeID == id {
+			delete(r.db.users, mid)
+			delete(r.db.dialogs, mid)
+		}
+	}
+	for iid, inv := range r.db.invites {
+		if inv.inv.HomeID == id {
+			delete(r.db.invites, iid)
+		}
+	}
 	for iid, inv := range r.db.inverters {
 		if inv.UserID == id {
 			delete(r.db.inverters, iid)

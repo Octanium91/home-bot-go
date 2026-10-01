@@ -102,12 +102,13 @@ func newTestPool(t *testing.T) (context.Context, *pgxpool.Pool) {
 	return ctx, pool
 }
 
-// newUser upserts a user with the given Telegram id.
+// newUser creates a superuser (a home of their own) with the given
+// Telegram id.
 func (db *testDB) newUser(t *testing.T, telegramID int64) *domain.User {
 	t.Helper()
 	u := &domain.User{TelegramID: telegramID, ChatID: telegramID, Language: domain.LangUK, Timezone: "Europe/Kyiv"}
-	if err := db.repos.Users.Upsert(db.ctx, u); err != nil {
-		t.Fatalf("upsert user: %v", err)
+	if err := db.repos.Users.Create(db.ctx, u); err != nil {
+		t.Fatalf("create user: %v", err)
 	}
 	return u
 }
@@ -178,18 +179,20 @@ func TestUsers(t *testing.T) {
 	// The field-specific updates are not (yet) part of domain.UserRepository.
 	pgUsers := users.(*Users)
 
-	u := &domain.User{TelegramID: 1001, ChatID: 1001}
-	mustNoErr(t, "upsert new", users.Upsert(ctx, u))
+	u := &domain.User{TelegramID: 1001, ChatID: 1001, Name: "Ann", Username: "ann"}
+	mustNoErr(t, "create", users.Create(ctx, u))
 	if u.ID == 0 || u.CreatedAt.IsZero() || u.UpdatedAt.IsZero() {
 		t.Fatalf("ids / timestamps not set: %+v", u)
 	}
-	if u.Language != domain.LangEN || u.Timezone != defaultTimezone || u.Onboarded {
+	if u.Language != domain.LangEN || u.Timezone != defaultTimezone || u.Onboarded || u.Role != domain.RoleSuperuser {
 		t.Errorf("defaults not applied: %+v", u)
 	}
+	mustErrIs(t, "a known telegram id", users.Create(ctx, &domain.User{TelegramID: 1001, ChatID: 1}), domain.ErrValidation)
 
 	got, err := users.GetByTelegramID(ctx, 1001)
 	mustNoErr(t, "get by telegram id", err)
-	if got.ID != u.ID || got.ChatID != 1001 || got.Language != domain.LangEN {
+	if got.ID != u.ID || got.ChatID != 1001 || got.Language != domain.LangEN || got.Name != "Ann" || got.Username != "ann" ||
+		got.Role != domain.RoleSuperuser || got.HomeID != 0 || got.Blocked || !got.RemovedAt.IsZero() {
 		t.Errorf("GetByTelegramID = %+v", got)
 	}
 	got, err = users.GetByID(ctx, u.ID)
@@ -198,11 +201,12 @@ func TestUsers(t *testing.T) {
 		t.Errorf("GetByID = %+v", got)
 	}
 
-	// A second Upsert only refreshes the chat id.
-	again := &domain.User{TelegramID: 1001, ChatID: 2002, Language: domain.LangRU, Timezone: "UTC", Onboarded: true}
-	mustNoErr(t, "upsert existing", users.Upsert(ctx, again))
-	if again.ID != u.ID || again.ChatID != 2002 || again.Language != domain.LangEN || again.Timezone != defaultTimezone || again.Onboarded {
-		t.Errorf("upsert of an existing user changed protected fields: %+v", again)
+	// The profile refresh changes the chat and the names only.
+	mustNoErr(t, "set profile", users.SetProfile(ctx, u.ID, 2002, "Anna", "anna"))
+	again, err := users.GetByID(ctx, u.ID)
+	mustNoErr(t, "get after profile", err)
+	if again.ChatID != 2002 || again.Name != "Anna" || again.Username != "anna" || again.Language != domain.LangEN || again.Onboarded {
+		t.Errorf("profile refresh = %+v", again)
 	}
 
 	again.Language, again.Timezone, again.Onboarded = domain.LangUK, "Europe/Warsaw", true
@@ -236,6 +240,13 @@ func TestUsers(t *testing.T) {
 		t.Errorf("field-specific updates = %+v", got)
 	}
 	mustErrIs(t, "set invalid language", pgUsers.SetLanguage(ctx, u.ID, domain.Language("xx")), domain.ErrValidation)
+
+	// A superuser's role and block are not the member methods' business.
+	mustErrIs(t, "role of a superuser", users.SetRole(ctx, u.ID, domain.RoleAdmin), domain.ErrNotFound)
+	mustErrIs(t, "block a superuser", users.SetBlocked(ctx, u.ID, true), domain.ErrNotFound)
+	mustErrIs(t, "remove a superuser", users.Remove(ctx, u.ID, time.Now()), domain.ErrNotFound)
+	// A superuser cannot have a home, a member must have one.
+	mustErrIs(t, "a member without a home", users.Create(ctx, &domain.User{TelegramID: 1003, ChatID: 1, Role: domain.RoleAdmin}), domain.ErrValidation)
 
 	second := db.newUser(t, 1002) // not onboarded
 	list, err := users.ListOnboarded(ctx)
@@ -559,7 +570,7 @@ func TestMeterReadings(t *testing.T) {
 		t.Error("submitted before MarkSubmitted")
 	}
 	at := micro(time.Now())
-	mustNoErr(t, "mark submitted", meters.MarkSubmitted(ctx, u.ID, feb, at))
+	mustNoErr(t, "mark submitted", meters.MarkSubmitted(ctx, u.ID, feb, at, u.ID))
 	has, err = meters.HasSubmittedForPeriod(ctx, u.ID, feb)
 	mustNoErr(t, "has submitted after", err)
 	if !has {
@@ -577,7 +588,7 @@ func TestMeterReadings(t *testing.T) {
 			t.Errorf("reading %d submitted_at = %v, want %v", r.ID, r.SubmittedAt, at)
 		}
 	}
-	mustNoErr(t, "mark submitted empty period", meters.MarkSubmitted(ctx, u.ID, period(2020, time.May), at))
+	mustNoErr(t, "mark submitted empty period", meters.MarkSubmitted(ctx, u.ID, period(2020, time.May), at, 0))
 }
 
 func TestReminderLog(t *testing.T) {
@@ -1124,11 +1135,183 @@ func TestCascadeDelete(t *testing.T) {
 
 	// The same Telegram account starts over as a brand-new, not onboarded user.
 	again := &domain.User{TelegramID: 1, ChatID: 1}
-	mustNoErr(t, "upsert after reset", repos.Users.Upsert(ctx, again))
+	mustNoErr(t, "create after reset", repos.Users.Create(ctx, again))
 	if again.ID == u.ID || again.Onboarded {
 		t.Errorf("account did not start over: %+v", again)
 	}
 	if _, err := repos.HomeSettings.Get(ctx, again.ID); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("settings survived the reset: %v", err)
 	}
+}
+
+// TestMembersAndInvites: a member belongs to a home, changes one field at a
+// time, is listed with the superuser, and goes with the home; an
+// invitation is redeemed once, in time, and can be withdrawn.
+func TestMembersAndInvites(t *testing.T) {
+	db := newTestDB(t)
+	ctx, users, invites := db.ctx, db.repos.Users, db.repos.Invites
+	home := db.newUser(t, 1)
+	mustNoErr(t, "onboard", users.(*Users).MarkOnboarded(ctx, home.ID))
+	other := db.newUser(t, 2)
+
+	has, err := users.HasSuperuser(ctx)
+	mustNoErr(t, "has superuser", err)
+	if !has {
+		t.Fatal("the bot has its superuser")
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	inv := &domain.Invite{HomeID: home.ID, Role: domain.RoleAdmin, CreatedBy: home.ID, ExpiresAt: now.Add(time.Hour)}
+	mustNoErr(t, "create invite", invites.Create(ctx, inv, []byte("hash-1")))
+	mustNoErr(t, "create expired", invites.Create(ctx, &domain.Invite{HomeID: home.ID, Role: domain.RoleObserver, ExpiresAt: now.Add(-time.Minute)}, []byte("hash-2")))
+	gone := &domain.Invite{HomeID: home.ID, Role: domain.RoleObserver, ExpiresAt: now.Add(time.Hour)}
+	mustNoErr(t, "create to revoke", invites.Create(ctx, gone, []byte("hash-3")))
+	mustErrIs(t, "a superuser invitation", invites.Create(ctx, &domain.Invite{HomeID: home.ID, Role: domain.RoleSuperuser, ExpiresAt: now}, []byte("hash-4")), domain.ErrValidation)
+
+	active, err := invites.Active(ctx, home.ID, now)
+	mustNoErr(t, "active", err)
+	if len(active) != 2 || active[0].ID != gone.ID || active[1].ID != inv.ID {
+		t.Fatalf("active = %+v", active)
+	}
+	mustErrIs(t, "revoke someone else's", invites.Revoke(ctx, other.ID, gone.ID, now), domain.ErrNotFound)
+	mustNoErr(t, "revoke", invites.Revoke(ctx, home.ID, gone.ID, now))
+	_, err = invites.Redeem(ctx, []byte("hash-3"), now)
+	mustErrIs(t, "a withdrawn invitation", err, domain.ErrNotFound)
+	_, err = invites.Redeem(ctx, []byte("hash-2"), now)
+	mustErrIs(t, "an expired invitation", err, domain.ErrNotFound)
+	got, err := invites.Redeem(ctx, []byte("hash-1"), now)
+	mustNoErr(t, "redeem", err)
+	if got.ID != inv.ID || got.Role != domain.RoleAdmin || got.HomeID != home.ID || got.UsedAt.IsZero() || got.CreatedBy != home.ID {
+		t.Fatalf("redeemed = %+v", got)
+	}
+	_, err = invites.Redeem(ctx, []byte("hash-1"), now)
+	mustErrIs(t, "redeem twice", err, domain.ErrNotFound)
+
+	m := &domain.User{TelegramID: 3, ChatID: 3, Language: domain.LangRU, Onboarded: true, Role: domain.RoleAdmin, HomeID: home.ID,
+		Name: "Ivan", InvitedBy: home.ID}
+	mustNoErr(t, "create member", users.Create(ctx, m))
+	mustNoErr(t, "used by", invites.SetUsedBy(ctx, inv.ID, m.ID))
+	people, err := users.Members(ctx, home.ID, false)
+	mustNoErr(t, "members", err)
+	if len(people) != 2 || people[0].ID != home.ID || people[1].ID != m.ID || people[1].HomeID != home.ID || people[1].InvitedBy != home.ID {
+		t.Fatalf("members = %+v", people)
+	}
+	if mine, _ := users.Members(ctx, other.ID, false); len(mine) != 1 {
+		t.Errorf("the other home = %+v", mine)
+	}
+	if homes, _ := users.ListHomes(ctx); len(homes) != 1 || homes[0].ID != home.ID {
+		t.Errorf("homes = %+v", homes)
+	}
+
+	mustNoErr(t, "role", users.SetRole(ctx, m.ID, domain.RoleObserver))
+	mustNoErr(t, "block", users.SetBlocked(ctx, m.ID, true))
+	if list, _ := users.ListOnboarded(ctx); len(list) != 1 {
+		t.Errorf("a blocked member is not active: %+v", list)
+	}
+	removedAt := now.Add(time.Minute)
+	mustNoErr(t, "remove", users.Remove(ctx, m.ID, removedAt))
+	if people, _ := users.Members(ctx, home.ID, false); len(people) != 1 {
+		t.Errorf("a removed member is listed: %+v", people)
+	}
+	everybody, _ := users.Members(ctx, home.ID, true)
+	if len(everybody) != 2 || !everybody[1].RemovedAt.Equal(removedAt) || everybody[1].Blocked || everybody[1].Role != domain.RoleObserver {
+		t.Fatalf("with the removed = %+v", everybody)
+	}
+	back := &domain.User{ID: m.ID, ChatID: 33, Language: domain.LangUK, Role: domain.RoleAdmin, HomeID: home.ID, Name: "Ivan P.", InvitedBy: home.ID}
+	mustNoErr(t, "rejoin", users.Rejoin(ctx, back))
+	again, _ := users.GetByID(ctx, m.ID)
+	if !again.RemovedAt.IsZero() || again.Role != domain.RoleAdmin || again.ChatID != 33 || again.Name != "Ivan P." || again.Language != domain.LangUK || !again.Onboarded {
+		t.Errorf("rejoined = %+v", again)
+	}
+
+	// Who recorded a payment stays known; the home's reset takes its members
+	// and invitations.
+	pay := &domain.Payment{UserID: home.ID, Kind: domain.PaymentUtility, Category: "gas", Amount: 100, Currency: domain.CurrencyUAH,
+		Period: period(2026, time.May), CreatedBy: m.ID}
+	mustNoErr(t, "payment", db.repos.Payments.Create(ctx, pay))
+	pays, _ := db.repos.Payments.List(ctx, domain.PaymentFilter{UserID: home.ID})
+	if len(pays) != 1 || pays[0].CreatedBy != m.ID {
+		t.Errorf("payments = %+v", pays)
+	}
+	mustNoErr(t, "reset", users.DeleteAllData(ctx, home.ID))
+	if n := db.count(t, "users", "home_id = $1 OR id = $1", home.ID); n != 0 {
+		t.Errorf("%d people left after the reset", n)
+	}
+	if n := db.count(t, "invites", "home_id = $1", home.ID); n != 0 {
+		t.Errorf("%d invitations left after the reset", n)
+	}
+}
+
+// TestRecordsKeepTheirAuthor: readings, their submission, photos and journal
+// entries name who made them; a member's records outlive the member.
+func TestRecordsKeepTheirAuthor(t *testing.T) {
+	db := newTestDB(t)
+	ctx, repos := db.ctx, db.repos
+	home := db.newUser(t, 1)
+	m := &domain.User{TelegramID: 2, ChatID: 2, Role: domain.RoleAdmin, HomeID: home.ID, Name: "Olga"}
+	mustNoErr(t, "member", repos.Users.Create(ctx, m))
+	p := period(2026, time.May)
+
+	r := &domain.MeterReading{UserID: home.ID, Meter: domain.MeterGas, Value: 12, Period: p, CreatedBy: m.ID}
+	mustNoErr(t, "reading", repos.MeterReadings.Create(ctx, r))
+	mustNoErr(t, "submitted", repos.MeterReadings.MarkSubmitted(ctx, home.ID, p, time.Now(), m.ID))
+	rs, err := repos.MeterReadings.ListByPeriod(ctx, home.ID, p)
+	mustNoErr(t, "readings", err)
+	if len(rs) != 1 || rs[0].CreatedBy != m.ID || rs[0].SubmittedBy != m.ID {
+		t.Errorf("readings = %+v", rs)
+	}
+	if hist, _ := repos.MeterReadings.History(ctx, home.ID, domain.MeterGas, 5); len(hist) != 1 || hist[0].CreatedBy != m.ID {
+		t.Errorf("history = %+v", hist)
+	}
+	ph := &domain.Photo{UserID: home.ID, ChatID: 2, FileID: "f", Period: p, SentBy: m.ID}
+	mustNoErr(t, "photo", repos.Photos.Create(ctx, ph))
+	if got, _ := repos.Photos.Get(ctx, home.ID, ph.ID); got.SentBy != m.ID {
+		t.Errorf("photo = %+v", got)
+	}
+	e := &domain.JournalEntry{UserID: home.ID, ActorID: m.ID, Category: domain.JournalFinance, Type: domain.EntryBillAdded, OccurredAt: time.Now()}
+	mustNoErr(t, "journal", repos.Journal.Add(ctx, e))
+	entries, err := repos.Journal.List(ctx, home.ID, time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
+	mustNoErr(t, "journal list", err)
+	if len(entries) != 1 || entries[0].ActorID != m.ID {
+		t.Errorf("journal = %+v", entries)
+	}
+	mustNoErr(t, "remove", repos.Users.Remove(ctx, m.ID, time.Now()))
+	if rs, _ := repos.MeterReadings.ListByPeriod(ctx, home.ID, p); len(rs) != 1 || rs[0].CreatedBy != m.ID {
+		t.Errorf("readings after the member left = %+v", rs)
+	}
+}
+
+// TestMembersMigration: everybody who used the bot before migration 7 keeps
+// a home of their own, as its superuser, with what they recorded named
+// theirs.
+func TestMembersMigration(t *testing.T) {
+	ctx, pool := newTestPool(t)
+	provider, err := goose.NewProvider(goose.DialectPostgres, stdlib.OpenDBFromPool(pool), migrations.FS)
+	mustNoErr(t, "provider", err)
+	t.Cleanup(func() { _ = provider.Close() })
+	_, err = provider.UpTo(ctx, 6)
+	mustNoErr(t, "migrate to 6", err)
+
+	var first, second int64
+	mustNoErr(t, "user 1", pool.QueryRow(ctx, `INSERT INTO users (telegram_id, chat_id, onboarded) VALUES (7, 7, TRUE) RETURNING id`).Scan(&first))
+	mustNoErr(t, "user 2", pool.QueryRow(ctx, `INSERT INTO users (telegram_id, chat_id) VALUES (8, 8) RETURNING id`).Scan(&second))
+	_, err = pool.Exec(ctx, `INSERT INTO payments (user_id, kind, amount, currency, period) VALUES ($1, 'rent', 1, 'UAH', DATE '2026-09-01')`, first)
+	mustNoErr(t, "payment before the migration", err)
+
+	_, err = provider.Up(ctx)
+	mustNoErr(t, "migrate up", err)
+	repos := NewRepositories(pool)
+	for _, id := range []int64{first, second} {
+		u, err := repos.Users.GetByID(context.Background(), id)
+		mustNoErr(t, "get", err)
+		if u.Role != domain.RoleSuperuser || u.HomeID != 0 || u.Blocked || !u.RemovedAt.IsZero() {
+			t.Errorf("migrated user %d = %+v", id, u)
+		}
+	}
+	pays, err := repos.Payments.List(context.Background(), domain.PaymentFilter{UserID: first})
+	mustNoErr(t, "payments", err)
+	if len(pays) != 1 || pays[0].CreatedBy != first {
+		t.Errorf("migrated payments = %+v", pays)
+	}
+	_, err = provider.DownTo(ctx, 6)
+	mustNoErr(t, "migrate down to 6", err)
 }

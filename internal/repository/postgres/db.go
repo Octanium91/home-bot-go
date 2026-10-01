@@ -144,6 +144,7 @@ func NewRepositories(pool *pgxpool.Pool) *domain.Repositories {
 		Outages:        &Outages{pool: pool},
 		Journal:        &Journal{pool: pool},
 		Photos:         &Photos{pool: pool},
+		Invites:        &Invites{pool: pool},
 	}
 }
 

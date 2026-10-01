@@ -162,6 +162,8 @@ type Bot struct {
 	// runs every update in its own goroutine, so a double tap would
 	// otherwise race.
 	userLocks sync.Map
+	// username is the bot's Telegram username (for invitation links).
+	username cachedName
 	// now is overridable in tests.
 	now func() time.Time
 }
@@ -251,6 +253,9 @@ func (b *Bot) Run(ctx context.Context) error {
 		b.log.Warn("telegram: getMe failed (token or network problem?)", "err", err)
 	} else {
 		b.log.Info("telegram: bot identified", "username", me.Username, "id", me.ID)
+		b.username.Lock()
+		b.username.name = me.Username
+		b.username.Unlock()
 	}
 	var watcher sync.WaitGroup
 	if b.delivery() {

@@ -64,10 +64,34 @@ func (f *fakeUsers) GetByID(_ context.Context, id int64) (*domain.User, error) {
 	return &cp, nil
 }
 
-func (f *fakeUsers) Upsert(context.Context, *domain.User) error            { return nil }
+func (f *fakeUsers) Create(context.Context, *domain.User) error            { return nil }
 func (f *fakeUsers) Update(context.Context, *domain.User) error            { return nil }
 func (f *fakeUsers) ListOnboarded(context.Context) ([]*domain.User, error) { return nil, nil }
+func (f *fakeUsers) ListHomes(context.Context) ([]*domain.User, error)     { return nil, nil }
+func (f *fakeUsers) HasSuperuser(context.Context) (bool, error)            { return true, nil }
 func (f *fakeUsers) DeleteAllData(context.Context, int64) error            { return nil }
+func (f *fakeUsers) SetProfile(context.Context, int64, int64, string, string) error {
+	return nil
+}
+func (f *fakeUsers) SetRole(context.Context, int64, domain.Role) error { return nil }
+func (f *fakeUsers) SetBlocked(context.Context, int64, bool) error     { return nil }
+func (f *fakeUsers) Remove(context.Context, int64, time.Time) error    { return nil }
+func (f *fakeUsers) Rejoin(context.Context, *domain.User) error        { return nil }
+
+// Members returns the home's user and its members, oldest first.
+func (f *fakeUsers) Members(_ context.Context, homeID int64, _ bool) ([]*domain.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []*domain.User
+	for _, u := range f.byID {
+		if u.ID == homeID || u.HomeID == homeID {
+			cp := *u
+			out = append(out, &cp)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
 
 type fakeInverters struct {
 	mu      sync.Mutex

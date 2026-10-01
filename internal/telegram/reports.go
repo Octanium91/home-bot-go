@@ -111,20 +111,20 @@ func (b *Bot) currentMonthText(ctx context.Context, c *call) (string, error) {
 
 // monthText loads and renders the report of month p.
 func (b *Bot) monthText(ctx context.Context, c *call, p domain.Period) (string, error) {
-	loc := c.user.Location()
+	loc := c.home.Location()
 	// Any moment of the month will do: its first day.
 	day := time.Date(p.Year, p.Month, 1, 12, 0, 0, 0, loc)
-	rep, err := b.deps.Reports.CurrentMonth(ctx, c.user.ID, day, loc)
+	rep, err := b.deps.Reports.CurrentMonth(ctx, c.home.ID, day, loc)
 	if err != nil {
 		return "", err
 	}
-	return b.formatMonthReport(c.lang, rep, loc), nil
+	return b.formatMonthReport(c.lang, rep, loc, b.authors(ctx, c)), nil
 }
 
 // rangeReportText loads and renders the N-month report (the service
 // validates N).
 func (b *Bot) rangeReportText(ctx context.Context, c *call, months int) (string, error) {
-	rep, err := b.deps.Reports.Range(ctx, c.user.ID, months, b.now(), c.user.Location())
+	rep, err := b.deps.Reports.Range(ctx, c.home.ID, months, b.now(), c.home.Location())
 	if err != nil {
 		return "", err
 	}
@@ -133,8 +133,9 @@ func (b *Bot) rangeReportText(ctx context.Context, c *call, months int) (string,
 
 // formatMonthReport renders a MonthReport: header, the rent line (a rented
 // home, or a rent paid), one line per utility category, the total and the
-// payment list.
-func (b *Bot) formatMonthReport(lang domain.Language, rep *service.MonthReport, loc *time.Location) string {
+// payment list, each payment with who recorded it when authors names them
+// (a home of several people).
+func (b *Bot) formatMonthReport(lang domain.Language, rep *service.MonthReport, loc *time.Location, authors map[int64]string) string {
 	if loc == nil {
 		loc = time.UTC
 	}
@@ -171,9 +172,35 @@ func (b *Bot) formatMonthReport(lang domain.Language, rep *service.MonthReport, 
 		if p.Note != "" {
 			line += " — " + p.Note
 		}
+		if name, ok := authors[p.CreatedBy]; ok {
+			line += " · " + b.t(lang, "finance.report_by", map[string]any{"Name": name})
+		}
 		sb.WriteString(line)
 	}
 	return sb.String()
+}
+
+// authors names the people of the home by id, the removed ones marked, for
+// the lines that say who recorded what; nil when the home has one person
+// (there is nobody to tell apart).
+func (b *Bot) authors(ctx context.Context, c *call) map[int64]string {
+	people, err := b.deps.Home.Members(ctx, c.home.ID, true)
+	if err != nil {
+		b.log.Warn("telegram: load the people of the home", "home", c.home.ID, "err", err)
+		return nil
+	}
+	if len(people) < 2 {
+		return nil
+	}
+	out := make(map[int64]string, len(people))
+	for _, p := range people {
+		name := p.DisplayName()
+		if !p.RemovedAt.IsZero() {
+			name += b.t(c.lang, "bot.members.removed_mark")
+		}
+		out[p.ID] = name
+	}
+	return out
 }
 
 // formatRangeReport renders a RangeReport: the per-month table, the total,

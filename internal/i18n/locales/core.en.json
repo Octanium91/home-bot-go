@@ -13,7 +13,7 @@
   "core.on": "On",
   "core.off": "Off",
   "core.error_generic": "Something went wrong. Please try again.",
-  "core.not_allowed": "Sorry, this bot is private.",
+  "core.not_allowed": "🔒 This bot is private: there is no open access. Ask the owner of the home for an invitation link.",
   "core.cancelled": "Cancelled.",
   "core.invalid_number": "Please enter a valid number.",
   "core.invalid_day": "Please enter a day of month from 1 to 31.",

@@ -23,6 +23,7 @@ const (
 	cmdCurrentMonth = "current_month"
 	cmdReport       = "report"
 	cmdSettings     = "settings"
+	cmdUsers        = "users"
 	cmdRescan       = "rescan"
 	cmdLanguage     = "language"
 	cmdReset        = "reset"
@@ -34,7 +35,7 @@ const (
 // "bot.cmd.<name>" description in the catalogues.
 var commandList = []string{
 	cmdStart, cmdStatus, cmdPay, cmdMeters, cmdCurrentMonth, cmdReport,
-	cmdSettings, cmdRescan, cmdLanguage, cmdReset, cmdCancel, cmdHelp,
+	cmdSettings, cmdUsers, cmdRescan, cmdLanguage, cmdReset, cmdCancel, cmdHelp,
 }
 
 // Callback data prefixes owned by the Telegram layer (the shared ones live in
@@ -48,6 +49,7 @@ const (
 	cbMtr           = "mtr:"      // + <meter> | done | cancel
 	cbPhoto         = "pho:"      // + <action>:<photo id>[:<arg>] (photos.go)
 	cbReset         = "reset:"    // + yes | no
+	cbUsers         = "usr:"      // + the people of the home (users.go)
 	cbHomePrefix    = "home:"     // + refresh (the /status home status)
 	cbOnbLang       = "onb:lang:" // + language code
 	cbOnbCur        = "onb:cur:"  // + currency
@@ -90,14 +92,14 @@ func (b *Bot) setCommands(ctx context.Context) {
 // cancel it first).
 func (b *Bot) handleCommand(ctx context.Context, c *call) {
 	cmd := c.in.command
-	sess, err := b.fsm.Current(ctx, c.user.ID)
+	sess, err := b.fsm.Current(ctx, c.actor.ID)
 	if err != nil {
 		b.reportError(ctx, c, err)
 		return
 	}
 	active := sess != nil && sess.State != fsm.StateIdle
 
-	if !c.user.Onboarded {
+	if !c.actor.Onboarded {
 		switch cmd {
 		case cmdStart:
 			b.startOnboarding(ctx, c)
@@ -112,6 +114,10 @@ func (b *Bot) handleCommand(ctx context.Context, c *call) {
 			b.replyT(ctx, c, "bot.onb.finish_first")
 			b.startOnboarding(ctx, c)
 		}
+		return
+	}
+	if !c.may(commandPerms[cmd]) {
+		b.deny(ctx, c)
 		return
 	}
 	if active && cmd != cmdCancel && cmd != cmdReset {
@@ -148,6 +154,8 @@ func (b *Bot) handleCommand(ctx context.Context, c *call) {
 		b.cmdReport(ctx, c)
 	case cmdSettings:
 		b.cmdSettings(ctx, c)
+	case cmdUsers:
+		b.cmdUsers(ctx, c)
 	case cmdRescan:
 		b.cmdRescan(ctx, c)
 	case cmdReset:
@@ -163,16 +171,16 @@ func (b *Bot) handleCommand(ctx context.Context, c *call) {
 // with any message) from the step they stopped at. That includes a wizard
 // step stashed by /reset: cancelling the confirmation puts the step back.
 func (b *Bot) cmdCancel(ctx context.Context, c *call) {
-	sess, err := b.fsm.Current(ctx, c.user.ID)
+	sess, err := b.fsm.Current(ctx, c.actor.ID)
 	if err != nil {
 		b.reportError(ctx, c, err)
 		return
 	}
-	if !c.user.Onboarded {
+	if !c.actor.Onboarded {
 		if step, data, ok := wizardStep(sess); ok {
 			if sess.State != step {
 				// The /reset confirmation is declined: restore the stashed step.
-				if err := b.fsm.Start(ctx, c.user.ID, step, data); err != nil {
+				if err := b.fsm.Start(ctx, c.actor.ID, step, data); err != nil {
 					b.reportError(ctx, c, err)
 					return
 				}
@@ -222,7 +230,7 @@ func (b *Bot) cbLanguage(ctx context.Context, c *call, code string) {
 		b.answer(ctx, c, b.t(c.lang, "core.invalid_choice"), false)
 		return
 	}
-	if err := b.deps.Home.SetLanguage(ctx, c.user, lang); err != nil {
+	if err := b.deps.Home.SetLanguage(ctx, c.actor, lang); err != nil {
 		b.reportError(ctx, c, err)
 		return
 	}
@@ -230,8 +238,8 @@ func (b *Bot) cbLanguage(ctx context.Context, c *call, code string) {
 	b.answer(ctx, c, "", false)
 	// The command menu of this chat follows the chosen language regardless
 	// of the Telegram client locale.
-	b.setChatCommands(ctx, c.chatID, lang)
-	if !c.user.Onboarded {
+	b.setChatCommands(ctx, c.chatID, lang, c.actor.Role)
+	if !c.actor.Onboarded {
 		b.edit(ctx, c, b.t(lang, "bot.lang.changed"), nil)
 		// Continue the wizard in the new language.
 		b.resumeOnboarding(ctx, c)
@@ -239,15 +247,15 @@ func (b *Bot) cbLanguage(ctx context.Context, c *call, code string) {
 	}
 	// Re-send the reply keyboard so its labels switch language as well.
 	b.dropKeyboard(ctx, c)
-	if _, err := b.sendMarkup(ctx, c.chatID, b.t(lang, "bot.lang.changed"), b.mainMenu(lang)); err != nil {
+	if _, err := b.sendMarkup(ctx, c.chatID, b.t(lang, "bot.lang.changed"), b.mainMenu(lang, c.actor.Role)); err != nil {
 		b.log.Warn("telegram: send language confirmation", "chat", c.chatID, "err", err)
 	}
 }
 
 // refreshChatCommands publishes again the chat-scoped command list of every
-// onboarded user (set when they chose their language, and preferred by
-// Telegram over the per-language lists), so that new command descriptions
-// reach them after an update.
+// onboarded user (set when they chose their language or joined, and
+// preferred by Telegram over the per-language lists), so that new command
+// descriptions reach them after an update: the commands of their role.
 func (b *Bot) refreshChatCommands(ctx context.Context) {
 	users, err := b.deps.Repos.Users.ListOnboarded(ctx)
 	if err != nil {
@@ -256,15 +264,15 @@ func (b *Bot) refreshChatCommands(ctx context.Context) {
 	}
 	for _, u := range users {
 		if u.ChatID != 0 {
-			b.setChatCommands(ctx, u.ChatID, u.Lang())
+			b.setChatCommands(ctx, u.ChatID, u.Lang(), u.Role)
 		}
 	}
 }
 
-// setChatCommands publishes the command list of one chat in lang.
-func (b *Bot) setChatCommands(ctx context.Context, chatID int64, lang domain.Language) {
+// setChatCommands publishes the commands of role to one chat, in lang.
+func (b *Bot) setChatCommands(ctx context.Context, chatID int64, lang domain.Language, role domain.Role) {
 	cmds := make([]models.BotCommand, 0, len(commandList))
-	for _, cmd := range commandList {
+	for _, cmd := range commandsFor(role) {
 		cmds = append(cmds, models.BotCommand{Command: cmd, Description: b.t(lang, "bot.cmd."+cmd)})
 	}
 	if _, err := b.api.SetMyCommands(ctx, &bot.SetMyCommandsParams{
@@ -315,13 +323,13 @@ func wizardStep(sess *fsm.Session) (step fsm.State, data map[string]any, ok bool
 // dialogue is abandoned.
 func (b *Bot) cmdReset(ctx context.Context, c *call) {
 	data := map[string]any{}
-	if sess, err := b.fsm.Current(ctx, c.user.ID); err == nil {
+	if sess, err := b.fsm.Current(ctx, c.actor.ID); err == nil {
 		if step, prev, ok := wizardStep(sess); ok {
 			data[keyResetPrevState] = string(step)
 			data[keyResetPrevData] = prev
 		}
 	}
-	if err := b.fsm.Start(ctx, c.user.ID, stResetConfirm, data); err != nil {
+	if err := b.fsm.Start(ctx, c.actor.ID, stResetConfirm, data); err != nil {
 		b.reportError(ctx, c, err)
 		return
 	}
@@ -351,11 +359,15 @@ func (b *Bot) resetConfirm(ctx context.Context, c *call, s *fsm.Session, ev fsm.
 		}
 		return fsm.StateIdle, nil
 	}
-	oldID := c.user.ID
-	if err := b.deps.Home.Reset(ctx, oldID); err != nil {
+	oldID := c.home.ID
+	fresh, err := b.deps.Home.Reset(ctx, c.actor)
+	if err != nil {
 		return s.State, err
 	}
 	b.scans.clear(oldID)
+	// The rows of the old account are gone: what follows is the fresh one's.
+	ctx = domain.WithActor(ctx, fresh.ID)
+	c.actor, c.home = fresh, fresh
 	if err := b.deps.Monitor.Reload(ctx); err != nil {
 		b.log.Warn("telegram: monitor reload after reset", "err", err)
 	}
@@ -367,13 +379,6 @@ func (b *Bot) resetConfirm(ctx context.Context, c *call, s *fsm.Session, ev fsm.
 		b.log.Warn("telegram: send reset confirmation", "chat", c.chatID, "err", err)
 	}
 
-	// Re-register: the user row was deleted, so the next steps need a fresh one.
-	fresh, err := b.deps.Home.RegisterOrGet(ctx, c.user.TelegramID, c.chatID)
-	if err != nil {
-		b.log.Error("telegram: re-register after reset", "telegram_id", c.user.TelegramID, "err", err)
-		return fsm.StateIdle, nil
-	}
-	c.user = fresh
 	b.startOnboarding(ctx, c)
 	return fsm.StateIdle, nil
 }

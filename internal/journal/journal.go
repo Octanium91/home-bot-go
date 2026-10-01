@@ -29,6 +29,10 @@ func Record(ctx context.Context, repo domain.JournalRepository, e domain.Journal
 	if repo == nil {
 		return
 	}
+	if e.ActorID == 0 {
+		// Who caused the entry: the user whose request is being handled.
+		e.ActorID = domain.ActorFrom(ctx)
+	}
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
 	defer cancel()
 	if err := repo.Add(wctx, &e); err != nil {

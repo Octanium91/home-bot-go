@@ -55,6 +55,7 @@ func (m *Meters) Record(ctx context.Context, userID int64, p domain.Period, mete
 		TakenAt:     now,
 		Source:      source,
 		PhotoFileID: photoFileID,
+		CreatedBy:   domain.ActorFrom(ctx),
 		CreatedAt:   now,
 	}
 	if err := m.repos.MeterReadings.Create(ctx, r); err != nil {
@@ -152,7 +153,7 @@ func (m *Meters) ConfirmSubmitted(ctx context.Context, userID int64, p domain.Pe
 	if now.IsZero() {
 		now = m.now()
 	}
-	if err := m.repos.MeterReadings.MarkSubmitted(ctx, userID, p, now); err != nil {
+	if err := m.repos.MeterReadings.MarkSubmitted(ctx, userID, p, now, domain.ActorFrom(ctx)); err != nil {
 		return fmt.Errorf("mark readings of user %d for %s submitted: %w", userID, p, err)
 	}
 	journal.Record(ctx, m.repos.Journal, domain.JournalEntry{

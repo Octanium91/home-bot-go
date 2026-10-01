@@ -26,6 +26,9 @@ const (
 	// JournalSettings: changes that decide what is tracked (the rent
 	// switched on or off, the meters of the home).
 	JournalSettings JournalCategory = "settings"
+	// JournalPeople: the people of the home (invitations, members joining,
+	// their roles, blocks and removals).
+	JournalPeople JournalCategory = "people"
 )
 
 // Journal entry types outside JournalInverter.
@@ -48,13 +51,23 @@ const (
 	EntryInverterRemoved  = "inverter_removed"
 	EntryInverterEnabled  = "inverter_enabled"
 	EntryInverterDisabled = "inverter_disabled"
+	EntryInviteCreated    = "invite_created"
+	EntryInviteRevoked    = "invite_revoked"
+	EntryMemberJoined     = "member_joined"
+	EntryMemberRole       = "member_role"
+	EntryMemberBlocked    = "member_blocked"
+	EntryMemberUnblocked  = "member_unblocked"
+	EntryMemberRemoved    = "member_removed"
 )
 
 // JournalEntry is one entry of the house event journal.
 type JournalEntry struct {
 	ID int64
-	// UserID is the owner; 0 for entries about the whole bot (connectivity).
-	UserID int64
+	// UserID is the owner (the home); 0 for entries about the whole bot
+	// (connectivity). ActorID is the user who caused the entry, 0 for the
+	// bot itself (journal.Record takes it from the context).
+	UserID  int64
+	ActorID int64
 	// InverterID is the inverter concerned, 0 when none. It becomes 0 when
 	// the inverter is deleted; the entry stays.
 	InverterID int64

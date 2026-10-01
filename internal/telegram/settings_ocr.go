@@ -68,7 +68,7 @@ func maskKey(key string) string {
 // be empty) goes below the description.
 func (b *Bot) ocrMenu(ctx context.Context, c *call, note string) (string, *models.InlineKeyboardMarkup) {
 	lang := c.lang
-	st, err := b.deps.Home.Settings(ctx, c.user.ID)
+	st, err := b.deps.Home.Settings(ctx, c.home.ID)
 	if err != nil {
 		return b.t(lang, "core.error_generic"), nil
 	}
@@ -118,7 +118,7 @@ func (b *Bot) cbOCRSettings(ctx context.Context, c *call, arg string) {
 		b.answer(ctx, c, b.t(lang, "bot.settings.saved"), false)
 		show("")
 	case "gemini":
-		st, err := b.deps.Home.Settings(ctx, c.user.ID)
+		st, err := b.deps.Home.Settings(ctx, c.home.ID)
 		if err != nil {
 			b.reportError(ctx, c, err)
 			return
@@ -155,7 +155,7 @@ func (b *Bot) cbOCRSettings(ctx context.Context, c *call, arg string) {
 // renders one line per reader.
 func (b *Bot) checkReaders(ctx context.Context, c *call) string {
 	lang := c.lang
-	st, err := b.deps.Home.Settings(ctx, c.user.ID)
+	st, err := b.deps.Home.Settings(ctx, c.home.ID)
 	if err != nil {
 		return b.t(lang, "core.error_generic")
 	}
@@ -174,7 +174,7 @@ func (b *Bot) checkReaders(ctx context.Context, c *call) string {
 		err := readers[0].Check(cctx)
 		cancel()
 		if err != nil {
-			b.log.Info("telegram: photo reader check failed", "user", c.user.ID, "reader", rc.name, "err", err)
+			b.log.Info("telegram: photo reader check failed", "user", c.home.ID, "reader", rc.name, "err", err)
 			lines = append(lines, b.t(lang, "bot.settings.ocr.check_failed", map[string]any{
 				"Reader": name, "Reason": b.t(lang, "finance.photo_fail."+ocr.Reason(err)),
 			}))

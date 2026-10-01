@@ -150,6 +150,14 @@ const (
 	ReasonRentOff = "rent_off"
 	// ReasonPhotoBusy: the photo is being read again (its bill waits).
 	ReasonPhotoBusy = "photo_busy"
+	// ReasonRole: not a role a member can have.
+	ReasonRole = "role"
+	// ReasonMember: not a member of the home (or the superuser).
+	ReasonMember = "member"
+	// ReasonTTL: not a lifetime an invitation can have.
+	ReasonTTL = "ttl"
+	// ReasonInvite: no such unused invitation.
+	ReasonInvite = "invite"
 )
 
 // Input limits shared by the services. Text limits count characters

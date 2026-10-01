@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -14,27 +15,23 @@ type Users struct {
 }
 
 // defaultTimezone mirrors the users.timezone column default. It is applied
-// when a brand-new user is upserted without a time zone so the row never
+// when a brand-new user is created without a time zone so the row never
 // carries an empty zone name.
 const defaultTimezone = "Europe/Kyiv"
 
 // userColumns is the column list every user query selects, in scanUser order.
-const userColumns = `id, telegram_id, chat_id, language, timezone, onboarded, created_at, updated_at`
+const userColumns = `id, telegram_id, chat_id, language, timezone, onboarded, role, home_id, name, username,
+       blocked, removed_at, invited_by, created_at, updated_at`
 
 const (
 	sqlUserByTelegramID = `SELECT ` + userColumns + ` FROM users WHERE telegram_id = $1`
 
 	sqlUserByID = `SELECT ` + userColumns + ` FROM users WHERE id = $1`
 
-	// On conflict only the chat id is refreshed: language, timezone and the
-	// onboarded flag are owned by Update and the field-specific setters so a
-	// repeated /start cannot undo the settings of an existing user.
-	sqlUserUpsert = `
-INSERT INTO users (telegram_id, chat_id, language, timezone, onboarded)
-VALUES ($1, $2, $3, $4, $5)
-ON CONFLICT (telegram_id) DO UPDATE
-   SET chat_id = EXCLUDED.chat_id, updated_at = now()
-RETURNING ` + userColumns
+	sqlUserCreate = `
+INSERT INTO users (telegram_id, chat_id, language, timezone, onboarded, role, home_id, name, username, invited_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+RETURNING id, created_at, updated_at`
 
 	// onboarded is monotonic: "users.onboarded OR $4" means that a stale
 	// snapshot written back by a concurrent handler (every Telegram update
@@ -54,19 +51,56 @@ RETURNING onboarded, updated_at`
 	sqlUserSetLanguage   = `UPDATE users SET language = $2, updated_at = now() WHERE id = $1`
 	sqlUserSetTimezone   = `UPDATE users SET timezone = $2, updated_at = now() WHERE id = $1`
 	sqlUserMarkOnboarded = `UPDATE users SET onboarded = TRUE, updated_at = now() WHERE id = $1`
+	sqlUserSetProfile    = `UPDATE users SET chat_id = $2, name = $3, username = $4, updated_at = now() WHERE id = $1`
+	sqlUserSetRole       = `UPDATE users SET role = $2, updated_at = now() WHERE id = $1 AND home_id IS NOT NULL`
+	sqlUserSetBlocked    = `UPDATE users SET blocked = $2, updated_at = now() WHERE id = $1 AND home_id IS NOT NULL`
+	sqlUserRemove        = `
+UPDATE users SET removed_at = $2, blocked = FALSE, updated_at = now() WHERE id = $1 AND home_id IS NOT NULL`
+	sqlUserRejoin = `
+UPDATE users
+   SET role = $2, home_id = $3, invited_by = $4, name = $5, username = $6, chat_id = $7, language = $8,
+       timezone = $9, onboarded = TRUE, blocked = FALSE, removed_at = NULL, updated_at = now()
+ WHERE id = $1`
 
-	sqlUsersOnboarded = `SELECT ` + userColumns + ` FROM users WHERE onboarded ORDER BY id`
+	sqlUsersOnboarded = `
+SELECT ` + userColumns + ` FROM users WHERE onboarded AND removed_at IS NULL AND NOT blocked ORDER BY id`
 
-	// Every dependent table references users(id) ON DELETE CASCADE, so this
-	// single statement is the whole factory reset.
+	sqlUsersHomes = `
+SELECT ` + userColumns + ` FROM users WHERE role = 'superuser' AND onboarded ORDER BY id`
+
+	sqlUserHasSuperuser = `SELECT EXISTS (SELECT 1 FROM users WHERE role = 'superuser')`
+
+	sqlUserMembers = `
+SELECT ` + userColumns + `
+  FROM users
+ WHERE (id = $1 OR home_id = $1) AND ($2 OR removed_at IS NULL)
+ ORDER BY home_id NULLS FIRST, created_at, id`
+
+	// Every dependent table references users(id) ON DELETE CASCADE (the
+	// members of a home included), so this single statement is the whole
+	// factory reset.
 	sqlUserDelete = `DELETE FROM users WHERE id = $1`
 )
 
 // scanUser reads one users row in userColumns order.
 func scanUser(r rowScanner) (*domain.User, error) {
-	var u domain.User
-	if err := r.Scan(&u.ID, &u.TelegramID, &u.ChatID, &u.Language, &u.Timezone, &u.Onboarded, &u.CreatedAt, &u.UpdatedAt); err != nil {
+	var (
+		u                 domain.User
+		homeID, invitedBy *int64
+		removedAt         *time.Time
+	)
+	if err := r.Scan(&u.ID, &u.TelegramID, &u.ChatID, &u.Language, &u.Timezone, &u.Onboarded, &u.Role, &homeID,
+		&u.Name, &u.Username, &u.Blocked, &removedAt, &invitedBy, &u.CreatedAt, &u.UpdatedAt); err != nil {
 		return nil, err
+	}
+	if homeID != nil {
+		u.HomeID = *homeID
+	}
+	if invitedBy != nil {
+		u.InvitedBy = *invitedBy
+	}
+	if removedAt != nil {
+		u.RemovedAt = *removedAt
 	}
 	return &u, nil
 }
@@ -89,20 +123,21 @@ func (r *Users) GetByID(ctx context.Context, id int64) (*domain.User, error) {
 	return u, nil
 }
 
-// Upsert implements domain.UserRepository. After the call u mirrors the
-// stored row: for a new user that is the inserted values (with the language
-// and time zone defaulted when empty), for an existing user the stored
-// language / timezone / onboarded flag with the refreshed chat id.
-func (r *Users) Upsert(ctx context.Context, u *domain.User) error {
-	tz := u.Timezone
-	if tz == "" {
-		tz = defaultTimezone
+// Create implements domain.UserRepository. A Telegram id that is known
+// already violates a unique constraint and yields domain.ErrValidation.
+func (r *Users) Create(ctx context.Context, u *domain.User) error {
+	if u.Timezone == "" {
+		u.Timezone = defaultTimezone
 	}
-	stored, err := scanUser(r.pool.QueryRow(ctx, sqlUserUpsert, u.TelegramID, u.ChatID, u.Lang(), tz, u.Onboarded))
+	if u.Role == "" {
+		u.Role = domain.RoleSuperuser
+	}
+	u.Language = u.Lang()
+	err := r.pool.QueryRow(ctx, sqlUserCreate, u.TelegramID, u.ChatID, u.Language, u.Timezone, u.Onboarded, u.Role,
+		nullableID(u.HomeID), u.Name, u.Username, nullableID(u.InvitedBy)).Scan(&u.ID, &u.CreatedAt, &u.UpdatedAt)
 	if err != nil {
-		return wrapErr("upsert user", err)
+		return wrapErr("create user", err)
 	}
-	*u = *stored
 	return nil
 }
 
@@ -144,14 +179,63 @@ func (r *Users) MarkOnboarded(ctx context.Context, id int64) error {
 	return execAffecting(ctx, r.pool, "mark user onboarded", sqlUserMarkOnboarded, id)
 }
 
+// SetProfile implements domain.UserRepository.
+func (r *Users) SetProfile(ctx context.Context, id, chatID int64, name, username string) error {
+	return execAffecting(ctx, r.pool, "set user profile", sqlUserSetProfile, id, chatID, name, username)
+}
+
+// SetRole implements domain.UserRepository; the superuser (no home_id) is
+// left alone (domain.ErrNotFound).
+func (r *Users) SetRole(ctx context.Context, id int64, role domain.Role) error {
+	return execAffecting(ctx, r.pool, "set member role", sqlUserSetRole, id, role)
+}
+
+// SetBlocked implements domain.UserRepository; the superuser is left alone.
+func (r *Users) SetBlocked(ctx context.Context, id int64, blocked bool) error {
+	return execAffecting(ctx, r.pool, "block member", sqlUserSetBlocked, id, blocked)
+}
+
+// Remove implements domain.UserRepository; the superuser is left alone.
+func (r *Users) Remove(ctx context.Context, id int64, at time.Time) error {
+	return execAffecting(ctx, r.pool, "remove member", sqlUserRemove, id, at)
+}
+
+// Rejoin implements domain.UserRepository.
+func (r *Users) Rejoin(ctx context.Context, u *domain.User) error {
+	if u.Timezone == "" {
+		u.Timezone = defaultTimezone
+	}
+	return execAffecting(ctx, r.pool, "rejoin user", sqlUserRejoin, u.ID, u.Role, nullableID(u.HomeID),
+		nullableID(u.InvitedBy), u.Name, u.Username, u.ChatID, u.Lang(), u.Timezone)
+}
+
 // ListOnboarded implements domain.UserRepository.
 func (r *Users) ListOnboarded(ctx context.Context) ([]*domain.User, error) {
 	return queryAll(ctx, r.pool, "list onboarded users", scanUser, sqlUsersOnboarded)
 }
 
+// ListHomes implements domain.UserRepository.
+func (r *Users) ListHomes(ctx context.Context) ([]*domain.User, error) {
+	return queryAll(ctx, r.pool, "list homes", scanUser, sqlUsersHomes)
+}
+
+// HasSuperuser implements domain.UserRepository.
+func (r *Users) HasSuperuser(ctx context.Context) (bool, error) {
+	var ok bool
+	if err := r.pool.QueryRow(ctx, sqlUserHasSuperuser).Scan(&ok); err != nil {
+		return false, wrapErr("has superuser", err)
+	}
+	return ok, nil
+}
+
+// Members implements domain.UserRepository.
+func (r *Users) Members(ctx context.Context, homeID int64, withRemoved bool) ([]*domain.User, error) {
+	return queryAll(ctx, r.pool, "list home members", scanUser, sqlUserMembers, homeID, withRemoved)
+}
+
 // DeleteAllData implements domain.UserRepository. Deleting the user row
-// cascades to every dependent table; it returns domain.ErrNotFound when the
-// user does not exist.
+// cascades to every dependent table (the members of the superuser's home
+// with it); it returns domain.ErrNotFound when the user does not exist.
 func (r *Users) DeleteAllData(ctx context.Context, userID int64) error {
 	return execAffecting(ctx, r.pool, "delete user data", sqlUserDelete, userID)
 }

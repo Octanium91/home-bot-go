@@ -1,8 +1,13 @@
 package domain
 
-import "time"
+import (
+	"strconv"
+	"time"
+)
 
-// User is a Telegram user known to the bot.
+// User is a Telegram user known to the bot: the superuser, whose id is the
+// home's (the data of the home is stored under it), or a member of the home
+// (see member.go).
 type User struct {
 	// ID is the internal primary key.
 	ID int64
@@ -12,12 +17,55 @@ type User struct {
 	ChatID int64
 	// Language is the UI language chosen in the wizard / settings.
 	Language Language
-	// Timezone is an IANA zone name used for reminders ("Europe/Kyiv").
+	// Timezone is an IANA zone name used for reminders ("Europe/Kyiv"); the
+	// home's is the superuser's.
 	Timezone string
-	// Onboarded is true once the cold-start wizard completed.
+	// Onboarded is true once the cold-start wizard completed (members join
+	// a home that is set up already).
 	Onboarded bool
+	// Role is what the user may do; HomeID is the superuser whose home a
+	// member belongs to (0 for the superuser: the home is theirs).
+	Role   Role
+	HomeID int64
+	// Name and Username are the user's Telegram names, shown to the others
+	// of the home (and kept once the user left it).
+	Name     string
+	Username string
+	// Blocked keeps a member out until the superuser lets them in again;
+	// RemovedAt is when the superuser removed them (zero: a member). The
+	// row of a removed member stays so that their records still name them.
+	Blocked   bool
+	RemovedAt time.Time
+	// InvitedBy is the user whose invitation the member came with.
+	InvitedBy int64
 	CreatedAt time.Time
 	UpdatedAt time.Time
+}
+
+// Home is the id of the home the user belongs to: the superuser's own id.
+func (u *User) Home() int64 {
+	if u.HomeID != 0 {
+		return u.HomeID
+	}
+	return u.ID
+}
+
+// Active reports whether the user may use the bot: neither removed nor
+// blocked.
+func (u *User) Active() bool { return u.RemovedAt.IsZero() && !u.Blocked }
+
+// DisplayName is how the others of the home see the user: the Telegram
+// name, else the username, else the internal id.
+func (u *User) DisplayName() string {
+	switch {
+	case u == nil:
+		return ""
+	case u.Name != "":
+		return u.Name
+	case u.Username != "":
+		return "@" + u.Username
+	}
+	return "#" + strconv.FormatInt(u.ID, 10)
 }
 
 // Location returns the user's time zone, falling back to UTC when the stored

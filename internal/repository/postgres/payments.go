@@ -16,12 +16,13 @@ type Payments struct {
 
 // paymentColumns is the column list every payment query selects, in
 // scanPayment order.
-const paymentColumns = `id, user_id, kind, category, amount, currency, period, paid_at, note, source, created_at`
+const paymentColumns = `id, user_id, kind, category, amount, currency, period, paid_at, note, source,
+       COALESCE(created_by, 0), created_at`
 
 const (
 	sqlPaymentInsert = `
-INSERT INTO payments (user_id, kind, category, amount, currency, period, paid_at, note, source)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+INSERT INTO payments (user_id, kind, category, amount, currency, period, paid_at, note, source, created_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 RETURNING id, created_at`
 
 	// NULL bounds mean "unbounded"; an empty kind means "any kind".
@@ -58,7 +59,7 @@ func scanPayment(r rowScanner) (*domain.Payment, error) {
 		period time.Time
 	)
 	err := r.Scan(&p.ID, &p.UserID, &p.Kind, &p.Category, &p.Amount, &p.Currency, &period,
-		&p.PaidAt, &p.Note, &p.Source, &p.CreatedAt)
+		&p.PaidAt, &p.Note, &p.Source, &p.CreatedBy, &p.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +79,7 @@ func (r *Payments) Create(ctx context.Context, p *domain.Payment) error {
 		p.Category = string(domain.PaymentRent)
 	}
 	err := r.pool.QueryRow(ctx, sqlPaymentInsert,
-		p.UserID, p.Kind, p.Category, p.Amount, p.Currency, p.Period.Date(), p.PaidAt, p.Note, p.Source,
+		p.UserID, p.Kind, p.Category, p.Amount, p.Currency, p.Period.Date(), p.PaidAt, p.Note, p.Source, nullableID(p.CreatedBy),
 	).Scan(&p.ID, &p.CreatedAt)
 	if err != nil {
 		return wrapErr("create payment", err)

@@ -1,0 +1,396 @@
+package telegram
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-telegram/bot/models"
+
+	"github.com/Octanium91/home-bot-go/internal/domain"
+)
+
+// members_test.go covers the people of the home: the private bot, the
+// invitations, what each role may do, the superuser's changes and who
+// recorded what.
+
+// person is another Telegram user writing to the bot.
+type person struct {
+	id   int64
+	name string
+	lang string
+}
+
+var (
+	ivan = person{id: 5151, name: "Ivan", lang: "uk"}
+	olga = person{id: 5252, name: "Olga", lang: "en"}
+)
+
+// send delivers a message (a command, or text) from p.
+func (tb *testBot) send(t *testing.T, p person, text string) {
+	t.Helper()
+	tb.nextMsg++
+	tb.handleUpdate(context.Background(), &models.Update{Message: &models.Message{
+		ID:   tb.nextMsg,
+		From: &models.User{ID: p.id, FirstName: p.name, LanguageCode: p.lang},
+		Chat: models.Chat{ID: p.id},
+		Text: text,
+	}})
+}
+
+// tap delivers a button press of p on message msgID.
+func (tb *testBot) tap(t *testing.T, p person, msgID int, data string) {
+	t.Helper()
+	tb.nextMsg++
+	tb.handleUpdate(context.Background(), &models.Update{CallbackQuery: &models.CallbackQuery{
+		ID:   fmt.Sprintf("cb%d", tb.nextMsg),
+		From: models.User{ID: p.id, FirstName: p.name, LanguageCode: p.lang},
+		Data: data,
+		Message: models.MaybeInaccessibleMessage{
+			Type:    models.MaybeInaccessibleMessageTypeMessage,
+			Message: &models.Message{ID: msgID, Chat: models.Chat{ID: p.id}},
+		},
+	}})
+}
+
+// lastTo returns the newest message sent to (or edited in) chat.
+func (tb *testBot) lastTo(t *testing.T, chat int64) sentMessage {
+	t.Helper()
+	msgs := tb.api.all()
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].chatID == chat {
+			return msgs[i]
+		}
+	}
+	t.Fatalf("nothing was sent to chat %d", chat)
+	return sentMessage{}
+}
+
+var inviteLink = regexp.MustCompile(`https://t\.me/home_test_bot\?start=([A-Za-z0-9_-]+)`)
+
+// invite makes an invitation for role through /users and returns the token
+// of its link.
+func (tb *testBot) invite(t *testing.T, role domain.Role) string {
+	t.Helper()
+	tb.text(t, "/users")
+	menu := tb.expectLast(t, "People of the home")
+	tb.press(t, menu.messageID, cbUsers+"inv")
+	tb.press(t, menu.messageID, cbUsers+"inv:"+string(role))
+	tb.press(t, menu.messageID, cbUsers+"inv:"+string(role)+":24")
+	link := tb.expectLast(t, "Invitation for an "+tb.roleName(domain.LangEN, role))
+	m := inviteLink.FindStringSubmatch(link.text)
+	if m == nil {
+		t.Fatalf("no link in %q", link.text)
+	}
+	return m[1]
+}
+
+// join brings p into the home with token and returns their user.
+func (tb *testBot) join(t *testing.T, p person, token string) *domain.User {
+	t.Helper()
+	tb.send(t, p, "/start "+token)
+	u, err := tb.deps.Repos.Users.GetByTelegramID(context.Background(), p.id)
+	if err != nil {
+		t.Fatalf("%s did not join: %v", p.name, err)
+	}
+	return u
+}
+
+// TestPrivateBot: nobody gets in without an invitation, and is told so in
+// English whatever their language; a link that does not work says so.
+func TestPrivateBot(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	tb.send(t, ivan, "/start")
+	if m := tb.lastTo(t, ivan.id); !strings.HasPrefix(m.text, "🔒 This bot is private") {
+		t.Errorf("stranger = %q", m.text)
+	}
+	tb.send(t, ivan, "/start not-a-token")
+	if m := tb.lastTo(t, ivan.id); !strings.Contains(m.text, "This invitation link does not work") {
+		t.Errorf("wrong link = %q", m.text)
+	}
+	tb.tap(t, ivan, 1, cbSet+"menu")
+	if got := tb.lastAnswer(); !strings.Contains(got, "This bot is private") {
+		t.Errorf("button of a stranger = %q", got)
+	}
+	if _, err := tb.deps.Repos.Users.GetByTelegramID(context.Background(), ivan.id); err == nil {
+		t.Error("a stranger must not be stored")
+	}
+}
+
+// TestInvitationJoinsTheHome: the superuser invites, the newcomer joins with
+// the link in their language and role, the superuser is told; the link
+// works once.
+func TestInvitationJoinsTheHome(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	token := tb.invite(t, domain.RoleAdmin)
+	link := tb.api.last()
+	if !strings.Contains(link.text, "for one person") || !link.hasButton(cbUsers+"revoke:1") {
+		t.Errorf("invitation = %q %v", link.text, link.inlineData())
+	}
+
+	member := tb.join(t, ivan, token)
+	if member.Role != domain.RoleAdmin || member.HomeID != tb.user(t).ID || member.Language != domain.LangUK || member.Name != "Ivan" {
+		t.Fatalf("member = %+v", member)
+	}
+	welcome := tb.lastTo(t, ivan.id)
+	if !strings.Contains(welcome.text, "Ласкаво просимо в дім! Ваша роль: адміністратор") ||
+		strings.Contains(welcome.text, "/settings") || !strings.Contains(welcome.text, "/pay") {
+		t.Errorf("welcome =\n%s", welcome.text)
+	}
+	if kb, ok := welcome.markup.(*models.ReplyKeyboardMarkup); !ok || strings.Contains(fmt.Sprint(kb.Keyboard), "Налаштування") {
+		t.Errorf("menu of an administrator = %+v", welcome.markup)
+	}
+	if m := tb.lastTo(t, tgChat); m.text != "👋 New in the home: Ivan (administrator)." {
+		t.Errorf("superuser told = %q", m.text)
+	}
+
+	tb.send(t, olga, "/start "+token)
+	if m := tb.lastTo(t, olga.id); !strings.Contains(m.text, "This invitation link does not work") {
+		t.Errorf("a used link = %q", m.text)
+	}
+	tb.text(t, "/users")
+	list := tb.expectLast(t, "👑")
+	if !strings.Contains(list.text, "🛠 Ivan — administrator") || !list.hasButton(cbUsers+fmt.Sprintf("m:%d", member.ID)) {
+		t.Errorf("people = %q %v", list.text, list.inlineData())
+	}
+}
+
+// TestObserverReadsOnly: an observer sees the home status without the
+// money and gets refused everything else.
+func TestObserverReadsOnly(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	tb.join(t, olga, tb.invite(t, domain.RoleObserver))
+
+	tb.send(t, olga, "/status")
+	status := tb.lastTo(t, olga.id)
+	if strings.Contains(status.text, "Rent") || strings.Contains(status.text, "Utilities") || !strings.Contains(status.text, "Meter readings") {
+		t.Errorf("observer status =\n%s", status.text)
+	}
+	if status.hasButton(cbInv + "rescan") {
+		t.Error("an observer cannot scan for inverters")
+	}
+	for _, cmd := range []string{"/pay", "/meters", "/current_month", "/report", "/settings", "/users", "/reset", "/rescan"} {
+		tb.send(t, olga, cmd)
+		if m := tb.lastTo(t, olga.id); !strings.Contains(m.text, "Not available for your role (observer)") {
+			t.Errorf("%s = %q", cmd, m.text)
+		}
+	}
+	tb.tap(t, olga, 1, cbPay+"utility")
+	if got := tb.lastAnswer(); !strings.Contains(got, "Not available for your role") {
+		t.Errorf("pay button = %q", got)
+	}
+	tb.tap(t, olga, 1, cbSet+"menu")
+	if got := tb.lastAnswer(); !strings.Contains(got, "Not available for your role") {
+		t.Errorf("settings button = %q", got)
+	}
+	tb.nextMsg++
+	tb.handleUpdate(context.Background(), &models.Update{Message: &models.Message{
+		ID: tb.nextMsg, From: &models.User{ID: olga.id, FirstName: olga.name, LanguageCode: olga.lang}, Chat: models.Chat{ID: olga.id},
+		Photo: []models.PhotoSize{{FileID: "olga-photo", Width: 800, Height: 600}},
+	}})
+	if m := tb.lastTo(t, olga.id); !strings.Contains(m.text, "Not available for your role") {
+		t.Errorf("photo of an observer = %q", m.text)
+	}
+	tb.db.mu.Lock()
+	photos := len(tb.db.photos)
+	tb.db.mu.Unlock()
+	if photos != 0 {
+		t.Error("an observer's photo must not be stored")
+	}
+	tb.send(t, olga, "/help")
+	if m := tb.lastTo(t, olga.id); strings.Contains(m.text, "/pay") || !strings.Contains(m.text, "/status") || strings.Contains(m.text, "photos of the meters") {
+		t.Errorf("observer help =\n%s", m.text)
+	}
+}
+
+// TestAdministratorRecords: an administrator records for the home (the
+// payments name them), sees the money, and cannot change the settings.
+func TestAdministratorRecords(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	admin := tb.join(t, olga, tb.invite(t, domain.RoleAdmin))
+	owner := tb.user(t)
+
+	tb.send(t, olga, "/settings")
+	if m := tb.lastTo(t, olga.id); !strings.Contains(m.text, "Not available for your role (administrator)") {
+		t.Errorf("settings of an administrator = %q", m.text)
+	}
+	tb.send(t, olga, "/pay")
+	menu := tb.lastTo(t, olga.id)
+	tb.tap(t, olga, menu.messageID, cbPay+"total")
+	tb.send(t, olga, "320")
+	tb.tap(t, olga, tb.lastTo(t, olga.id).messageID, cbPay+"date:today")
+	tb.tap(t, olga, tb.lastTo(t, olga.id).messageID, cbPay+"note:skip")
+	if m := tb.lastTo(t, olga.id); !strings.Contains(m.text, "Bill saved: Utilities (total), 320.00 UAH") {
+		t.Fatalf("bill of an administrator = %q", m.text)
+	}
+	pays := tb.payments(t)
+	if len(pays) != 1 || pays[0].UserID != owner.ID || pays[0].CreatedBy != admin.ID {
+		t.Fatalf("payments = %+v", pays)
+	}
+
+	// The utilities are for the month before: the superuser's report of it
+	// names who recorded them.
+	tb.text(t, "📊 Reports")
+	reports := tb.expectLast(t, "Which report")
+	tb.press(t, reports.messageID, cbReport+"prev")
+	if got := tb.api.last().text; !strings.Contains(got, "320.00 UAH · 👤 Olga") {
+		t.Errorf("report of the superuser:\n%s", got)
+	}
+	tb.send(t, olga, "/status")
+	if m := tb.lastTo(t, olga.id); !strings.Contains(m.text, "Rent") {
+		t.Errorf("an administrator sees the money:\n%s", m.text)
+	}
+}
+
+// TestSuperuserManagesMembers: the role, a block and the removal reach the
+// member; a removed member's records keep their name.
+func TestSuperuserManagesMembers(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	member := tb.join(t, ivan, tb.invite(t, domain.RoleAdmin))
+	id := fmt.Sprintf("%d", member.ID)
+	ctx := domain.WithActor(context.Background(), member.ID)
+	if _, err := tb.deps.Bills.Add(ctx, tb.user(t).ID, domain.CategoryGas, 1000, domain.CurrencyUAH, period(time.March), time.Time{}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	tb.text(t, "/users")
+	menu := tb.expectLast(t, "People of the home")
+	tb.press(t, menu.messageID, cbUsers+"m:"+id)
+	card := tb.expectLast(t, "Ivan")
+	if !strings.Contains(card.text, "Role: administrator") || !card.hasButton(cbUsers+"role:"+id+":observer") {
+		t.Fatalf("card = %q %v", card.text, card.inlineData())
+	}
+	tb.press(t, menu.messageID, cbUsers+"role:"+id+":observer")
+	if m := tb.lastTo(t, ivan.id); !strings.Contains(m.text, "Ваша роль у домі тепер: спостерігач") {
+		t.Errorf("member told of the role = %q", m.text)
+	}
+	tb.send(t, ivan, "/pay")
+	if m := tb.lastTo(t, ivan.id); !strings.Contains(m.text, "Недоступно для вашої ролі") {
+		t.Errorf("/pay of an observer = %q", m.text)
+	}
+
+	tb.press(t, menu.messageID, cbUsers+"block:"+id)
+	if m := tb.lastTo(t, ivan.id); !strings.Contains(m.text, "Ваш доступ до бота закрито") {
+		t.Errorf("member told of the block = %q", m.text)
+	}
+	tb.send(t, ivan, "/status")
+	if m := tb.lastTo(t, ivan.id); !strings.HasPrefix(m.text, "🔒 This bot is private") {
+		t.Errorf("a blocked member = %q", m.text)
+	}
+	tb.press(t, menu.messageID, cbUsers+"unblock:"+id)
+	tb.send(t, ivan, "/status")
+	if m := tb.lastTo(t, ivan.id); !strings.Contains(m.text, "Стан дому") {
+		t.Errorf("an unblocked member = %q", m.text)
+	}
+
+	tb.press(t, menu.messageID, cbUsers+"del:"+id)
+	tb.expectLast(t, "Remove Ivan from the home?")
+	tb.press(t, menu.messageID, cbUsers+"delok:"+id)
+	if m := tb.lastTo(t, ivan.id); !strings.Contains(m.text, "Вас більше немає в домі") {
+		t.Errorf("member told of the removal = %q", m.text)
+	}
+	tb.send(t, ivan, "/status")
+	if m := tb.lastTo(t, ivan.id); !strings.HasPrefix(m.text, "🔒 This bot is private") {
+		t.Errorf("a removed member = %q", m.text)
+	}
+	tb.text(t, "/current_month")
+	if got := tb.api.last().text; !strings.Contains(got, "👤 Ivan (no longer in the home)") {
+		t.Errorf("the record of a removed member:\n%s", got)
+	}
+	tb.text(t, "/users")
+	if got := tb.api.last().text; strings.Contains(got, "Ivan") {
+		t.Errorf("a removed member is not listed:\n%s", got)
+	}
+
+	// Back with a new invitation, as an observer this time.
+	again := tb.join(t, ivan, tb.invite(t, domain.RoleObserver))
+	if again.ID != member.ID || again.Role != domain.RoleObserver {
+		t.Errorf("back = %+v", again)
+	}
+}
+
+// TestWithdrawnInvitation: a withdrawn link lets nobody in.
+func TestWithdrawnInvitation(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	token := tb.invite(t, domain.RoleObserver)
+	tb.text(t, "/users")
+	menu := tb.expectLast(t, "People of the home")
+	if !menu.hasButton(cbUsers + "links") {
+		t.Fatalf("menu = %v", menu.inlineData())
+	}
+	tb.press(t, menu.messageID, cbUsers+"links")
+	links := tb.expectLast(t, "Unused invitation links")
+	if !strings.Contains(links.text, "1. observer, valid until") {
+		t.Errorf("links = %q", links.text)
+	}
+	tb.press(t, menu.messageID, cbUsers+"revoke:1")
+	tb.expectLast(t, "There are none.")
+	tb.send(t, olga, "/start "+token)
+	if m := tb.lastTo(t, olga.id); !strings.Contains(m.text, "This invitation link does not work") {
+		t.Errorf("a withdrawn link = %q", m.text)
+	}
+}
+
+// TestDemotedMemberLosesTheDialogue: a dialogue started under a role that
+// changed ends at the next step.
+func TestDemotedMemberLosesTheDialogue(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	member := tb.join(t, olga, tb.invite(t, domain.RoleAdmin))
+	tb.send(t, olga, "/pay")
+	tb.tap(t, olga, tb.lastTo(t, olga.id).messageID, cbPay+"total")
+	// Demoted behind the dialogue's back (the card of the superuser does it
+	// through the machine, this skips it).
+	if err := tb.deps.Repos.Users.SetRole(context.Background(), member.ID, domain.RoleObserver); err != nil {
+		t.Fatal(err)
+	}
+	tb.send(t, olga, "320")
+	if m := tb.lastTo(t, olga.id); !strings.Contains(m.text, "Not available for your role (observer)") {
+		t.Errorf("step after the demotion = %q", m.text)
+	}
+	if len(tb.payments(t)) != 0 {
+		t.Error("nothing may be recorded")
+	}
+	sess, _ := tb.fsm.Current(context.Background(), member.ID)
+	if sess != nil {
+		t.Errorf("dialogue left = %+v", sess)
+	}
+}
+
+// TestPhotoOfARemovedSenderGoesToTheSuperuser: a photo waiting for the
+// readers while its sender left the home shows its card to the superuser.
+func TestPhotoOfARemovedSenderGoesToTheSuperuser(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	setupOCR(t, tb, meterExt(10, domain.MeterGas), nil)
+	member := tb.join(t, olga, tb.invite(t, domain.RoleAdmin))
+	tb.nextMsg++
+	tb.handleUpdate(context.Background(), &models.Update{Message: &models.Message{
+		ID: tb.nextMsg, From: &models.User{ID: olga.id, FirstName: olga.name, LanguageCode: olga.lang}, Chat: models.Chat{ID: olga.id},
+		Photo: []models.PhotoSize{{FileID: "olga-meter", Width: 800, Height: 600}},
+	}})
+	p := tb.lastPhoto(t)
+	if p.UserID != tb.user(t).ID || p.SentBy != member.ID || p.ChatID != olga.id {
+		t.Fatalf("photo = %+v", p)
+	}
+	if _, err := tb.deps.Home.RemoveMember(context.Background(), tb.user(t).ID, member.ID); err != nil {
+		t.Fatal(err)
+	}
+	tb.readPhotos()
+	card := tb.lastTo(t, tgChat)
+	if !strings.HasPrefix(card.text, "📷 🔥 Gas for March 2026: 10") || !card.hasButton(photoData("ok", p.ID)) {
+		t.Fatalf("the superuser's card = %q %v", card.text, card.inlineData())
+	}
+	if p := tb.storedPhoto(t, p.ID); p.ChatID != tgChat || p.SentBy != tb.user(t).ID {
+		t.Errorf("handed over = %+v", p)
+	}
+}

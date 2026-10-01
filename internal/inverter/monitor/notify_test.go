@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
 )
@@ -241,5 +242,34 @@ func TestNotifyEvent_Outcomes(t *testing.T) {
 				t.Errorf("button = %+v", b)
 			}
 		})
+	}
+}
+
+// TestNotifyEvent_EveryoneOfTheHome: an alert goes to the owner and to every
+// active member of the home, observers included, each in their language;
+// blocked and removed members get nothing.
+func TestNotifyEvent_EveryoneOfTheHome(t *testing.T) {
+	inv := testInverter()
+	ev := &domain.InverterEvent{InverterID: inv.ID, Type: domain.EventGridLost, Details: map[string]any{detailSOC: 80}}
+	st := &domain.InverterState{Initialized: true, Online: true, Last: sample(gridOff)}
+	h := newHarness(t, fastConfig())
+	h.addInverter(inv, &fakeDriver{})
+	h.addUser(7, 4242, domain.LangUK)
+	h.users.mu.Lock()
+	h.users.byID[8] = &domain.User{ID: 8, ChatID: 800, Language: domain.LangEN, Onboarded: true, Role: domain.RoleObserver, HomeID: 7}
+	h.users.byID[9] = &domain.User{ID: 9, ChatID: 900, Language: domain.LangEN, Onboarded: true, Role: domain.RoleAdmin, HomeID: 7, Blocked: true}
+	h.users.byID[10] = &domain.User{ID: 10, ChatID: 1000, Language: domain.LangEN, Onboarded: true, Role: domain.RoleAdmin, HomeID: 7,
+		RemovedAt: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}
+	h.users.mu.Unlock()
+
+	if !h.mon.notifyEvent(context.Background(), inv, st, ev) {
+		t.Fatal("the alert was not delivered")
+	}
+	msgs := h.notifier.messages()
+	if len(msgs) != 2 || msgs[0].chatID != 4242 || msgs[1].chatID != 800 {
+		t.Fatalf("sent = %+v", msgs)
+	}
+	if !strings.HasPrefix(msgs[0].text, "⚡ Зникла мережа") || !strings.HasPrefix(msgs[1].text, "⚡ Grid lost") {
+		t.Errorf("texts = %q / %q", msgs[0].text, msgs[1].text)
 	}
 }

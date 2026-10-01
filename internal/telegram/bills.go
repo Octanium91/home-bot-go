@@ -110,7 +110,7 @@ func (b *Bot) billPeriod(c *call, s *fsm.Session) domain.Period {
 	if p, err := domain.ParsePeriod(s.String(keyBillPeriod)); err == nil && s.Bool(keyBillPeriodSet) {
 		return p
 	}
-	if d, ok := parseISODate(s.String(keyBillDate), c.user.Location()); ok {
+	if d, ok := parseISODate(s.String(keyBillDate), c.home.Location()); ok {
 		return domain.PeriodOf(d).Prev()
 	}
 	return b.currentPeriod(c).Prev()
@@ -125,7 +125,7 @@ func (b *Bot) billDatePrompt(c *call, s *fsm.Session) (string, *models.InlineKey
 	rows := [][]models.InlineKeyboardButton{
 		row(btn(b.t(lang, "finance.btn_today"), cbPay+"date:today")),
 	}
-	if d, ok := parseISODate(s.String(keyBillDate), c.user.Location()); s.Bool(keyBillPrefilled) && ok {
+	if d, ok := parseISODate(s.String(keyBillDate), c.home.Location()); s.Bool(keyBillPrefilled) && ok {
 		rows = append(rows, row(btn(b.t(lang, "finance.btn_keep", map[string]any{
 			"Value": b.formatDate(lang, d),
 		}), cbPay+"keep")))
@@ -158,11 +158,11 @@ func (b *Bot) startBill(ctx context.Context, c *call, data map[string]any) {
 	if cat, _ := data[keyBillCategory].(string); domain.UtilityCategory(cat).Valid() && !truthy(data[keyBillPrefilled]) {
 		state = stBillAmount
 	}
-	if err := b.fsm.Start(ctx, c.user.ID, state, data); err != nil {
+	if err := b.fsm.Start(ctx, c.actor.ID, state, data); err != nil {
 		b.reportError(ctx, c, err)
 		return
 	}
-	s := &fsm.Session{UserID: c.user.ID, State: state, Data: data}
+	s := &fsm.Session{UserID: c.home.ID, State: state, Data: data}
 	text, kb := b.billPrompt(ctx, c, s, state)
 	b.answer(ctx, c, "", false)
 	b.edit(ctx, c, text, kb)
@@ -278,7 +278,7 @@ func (b *Bot) billAmountAgain(ctx context.Context, c *call, s *fsm.Session, toas
 // stBillDate parses the payment date: the Today button, the kept
 // recognised date or a typed one (DD.MM.YYYY, YYYY-MM-DD, ...).
 func (b *Bot) stBillDate(ctx context.Context, c *call, s *fsm.Session, ev fsm.Event) (fsm.State, error) {
-	loc := c.user.Location()
+	loc := c.home.Location()
 	var date time.Time
 	switch {
 	case ev.Kind == fsm.EventCallback && ev.Data == cbPay+"date:today":
@@ -328,7 +328,7 @@ func (b *Bot) stBillNote(ctx context.Context, c *call, s *fsm.Session, ev fsm.Ev
 // saveBill records the bill collected in the session through Bills.Add and
 // returns the confirmation text. A missing date means today.
 func (b *Bot) saveBill(ctx context.Context, c *call, s *fsm.Session) (string, error) {
-	loc := c.user.Location()
+	loc := c.home.Location()
 	cat := domain.UtilityCategory(s.String(keyBillCategory))
 	cur := domain.Currency(s.String(keyBillCurrency))
 	if !cur.Valid() {
@@ -344,11 +344,11 @@ func (b *Bot) saveBill(ctx context.Context, c *call, s *fsm.Session) (string, er
 			Category: cat, Amount: s.Int64(keyBillAmount), Currency: cur, Period: b.billPeriod(c, s), PaidAt: date, Note: s.String(keyBillNote),
 		})
 	}
-	pay, err := b.deps.Bills.Add(ctx, c.user.ID, cat, s.Int64(keyBillAmount), cur, b.billPeriod(c, s), date, s.String(keyBillNote), source)
+	pay, err := b.deps.Bills.Add(ctx, c.home.ID, cat, s.Int64(keyBillAmount), cur, b.billPeriod(c, s), date, s.String(keyBillNote), source)
 	if err != nil {
 		return "", err
 	}
-	b.log.Info("telegram: utility bill recorded", "user", c.user.ID, "category", cat, "amount", pay.Amount, "period", pay.Period.String(), "source", pay.Source)
+	b.log.Info("telegram: utility bill recorded", "user", c.home.ID, "category", cat, "amount", pay.Amount, "period", pay.Period.String(), "source", pay.Source)
 	return b.billSavedText(c, pay), nil
 }
 
@@ -358,9 +358,9 @@ func (b *Bot) saveBill(ctx context.Context, c *call, s *fsm.Session) (string, er
 // the dialogue at its last step; one deleted meanwhile, or read as
 // something else than a receipt, leaves the bill to be recorded on its own.
 func (b *Bot) saveBillOfPhoto(ctx context.Context, c *call, id int64, bill service.ReceiptBill) (string, error) {
-	unlock := b.lockUser(c.user.ID)
+	unlock := b.lockUser(c.home.ID)
 	defer unlock()
-	p, err := b.deps.Photos.Get(ctx, c.user.ID, id)
+	p, err := b.deps.Photos.Get(ctx, c.home.ID, id)
 	switch {
 	case err != nil && !errors.Is(err, domain.ErrNotFound):
 		return "", err
@@ -369,7 +369,7 @@ func (b *Bot) saveBillOfPhoto(ctx context.Context, c *call, id int64, bill servi
 	case err == nil && p.Status == domain.PhotoDone:
 		return b.t(c.lang, "finance.photo_already"), nil
 	case err != nil || p.Receipt == nil:
-		pay, err := b.deps.Bills.Add(ctx, c.user.ID, bill.Category, bill.Amount, bill.Currency, bill.Period, bill.PaidAt, bill.Note, domain.SourceOCR)
+		pay, err := b.deps.Bills.Add(ctx, c.home.ID, bill.Category, bill.Amount, bill.Currency, bill.Period, bill.PaidAt, bill.Note, domain.SourceOCR)
 		if err != nil {
 			return "", err
 		}
@@ -382,7 +382,7 @@ func (b *Bot) saveBillOfPhoto(ctx context.Context, c *call, id int64, bill servi
 	if err != nil {
 		return "", err
 	}
-	b.log.Info("telegram: receipt saved from the bill dialogue", "user", c.user.ID, "photo", p.ID, "amount", pays[0].Amount, "period", pays[0].Period.String())
+	b.log.Info("telegram: receipt saved from the bill dialogue", "user", c.home.ID, "photo", p.ID, "amount", pays[0].Amount, "period", pays[0].Period.String())
 	text := b.billSavedText(c, pays[0])
 	if p.ReplyID != 0 {
 		if err := b.editOnly(ctx, p.ChatID, p.ReplyID, text, nil); err != nil {
@@ -397,7 +397,7 @@ func (b *Bot) billSavedText(c *call, pay *domain.Payment) string {
 	text := b.t(c.lang, "finance.bill_saved", map[string]any{
 		"Category": b.categoryName(c.lang, pay.Category),
 		"Amount":   pay.Money().String(),
-		"Date":     b.formatDate(c.lang, pay.PaidAt.In(c.user.Location())),
+		"Date":     b.formatDate(c.lang, pay.PaidAt.In(c.home.Location())),
 		"Period":   b.periodName(c.lang, pay.Period),
 	})
 	if pay.Note != "" {

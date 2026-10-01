@@ -410,20 +410,29 @@ func digestRecipients(users []*domain.User, kept []*domain.OutboxMessage) []reci
 // A notification Telegram refuses for good (bot blocked, chat gone) is
 // dropped, it would fail forever.
 func (b *Bot) flushChat(ctx context.Context, r recipient, outages []*domain.Outage, kept []*domain.OutboxMessage) bool {
-	lang, loc, userID := domain.DefaultLanguage, time.UTC, int64(0)
-	if r.user != nil {
-		lang, loc, userID = r.user.Lang(), r.user.Location(), r.user.ID
-	}
-	var info, action []*domain.OutboxMessage
+	var info, action, stale []*domain.OutboxMessage
 	for _, m := range kept {
 		switch {
 		case m.ChatID != r.chatID:
+		case r.user == nil:
+			// Nobody of a home reads this chat any more (removed, blocked,
+			// reset): what was kept for it goes, the money with it.
+			stale = append(stale, m)
+		case actionable(m) && !r.user.Role.Records():
+			// A reminder for somebody who no longer records.
+			stale = append(stale, m)
 		case actionable(m):
 			action = append(action, m)
 		default:
 			info = append(info, m)
 		}
 	}
+	b.dropKept(ctx, stale)
+	if r.user == nil {
+		return true
+	}
+	// The inverters in the digest are those of the recipient's home.
+	lang, loc, userID := r.user.Lang(), r.user.Location(), r.user.Home()
 	send := func(text string, buttons [][]domain.InlineButton, done []*domain.OutboxMessage) bool {
 		if err := b.sendText(ctx, r.chatID, text, keyboardFrom(buttons)); err != nil {
 			if isNetworkError(err) {

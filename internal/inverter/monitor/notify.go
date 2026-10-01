@@ -15,9 +15,11 @@ import (
 // block a poller for longer than a couple of poll intervals.
 const notifyTimeout = 15 * time.Second
 
-// notifyEvent delivers ev to the owner of inv when the per-inverter toggle
-// for that event type is on. It reports whether the message was handed to
-// the notifier successfully, which the poller stores as InverterEvent.Notified.
+// notifyEvent delivers ev to everybody of the home of inv (the owner and
+// the members, each in their language) when the per-inverter toggle for
+// that event type is on. It reports whether the message was handed to the
+// notifier for at least one of them, which the poller stores as
+// InverterEvent.Notified.
 //
 // Every failure (no notifier yet, repository error, unknown owner, send
 // error, even a panicking notifier) is logged and turns into "not notified":
@@ -47,30 +49,34 @@ func (m *Monitor) notifyEvent(ctx context.Context, inv *domain.Inverter, st *dom
 		return false
 	}
 
-	user, err := m.repos.Users.GetByID(ctx, inv.UserID)
+	people, err := m.repos.Users.Members(ctx, inv.UserID, false)
 	if err != nil {
-		m.logger.Warn("monitor: load inverter owner", "inverter", inv.ID, "user", inv.UserID, "err", err)
+		m.logger.Warn("monitor: load the people of the home", "inverter", inv.ID, "user", inv.UserID, "err", err)
 		return false
 	}
-	if user.ChatID == 0 {
-		m.logger.Warn("monitor: owner has no chat id", "inverter", inv.ID, "user", inv.UserID)
-		return false
+	for _, user := range people {
+		if !user.Active() || !user.Onboarded || user.ChatID == 0 {
+			continue
+		}
+		lang := user.Lang()
+		text := alertText(m.tr, lang, inv, st, ev)
+		buttons := [][]domain.InlineButton{{{
+			Text: m.tr.T(lang, "inverter.btn_status"),
+			Data: domain.CBInverterStatus + strconv.FormatInt(inv.ID, 10),
+		}}}
+		sctx, cancel := context.WithTimeout(ctx, notifyTimeout)
+		err := n.Send(sctx, user.ChatID, text, buttons)
+		cancel()
+		if err != nil {
+			m.logger.Warn("monitor: send alert", "inverter", inv.ID, "event", ev.Type, "chat", user.ChatID, "err", err)
+			continue
+		}
+		delivered = true
 	}
-
-	lang := user.Lang()
-	text := alertText(m.tr, lang, inv, st, ev)
-	buttons := [][]domain.InlineButton{{{
-		Text: m.tr.T(lang, "inverter.btn_status"),
-		Data: domain.CBInverterStatus + strconv.FormatInt(inv.ID, 10),
-	}}}
-
-	sctx, cancel := context.WithTimeout(ctx, notifyTimeout)
-	defer cancel()
-	if err := n.Send(sctx, user.ChatID, text, buttons); err != nil {
-		m.logger.Warn("monitor: send alert", "inverter", inv.ID, "event", ev.Type, "chat", user.ChatID, "err", err)
-		return false
+	if !delivered {
+		m.logger.Warn("monitor: nobody of the home got the alert", "inverter", inv.ID, "event", ev.Type, "user", inv.UserID)
 	}
-	return true
+	return delivered
 }
 
 // alertText builds the alert message: the translated

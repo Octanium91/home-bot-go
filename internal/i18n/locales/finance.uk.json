@@ -137,6 +137,7 @@
   "finance.report_no_payments": "Цього місяця платежів ще немає.",
   "finance.report_payments_title": "🧾 Платежі:",
   "finance.report_payment_line": "{{.Date}} · {{.Category}} · {{.Amount}}",
+  "finance.report_by": "👤 {{.Name}}",
   "finance.report_range_title": {
     "one": "📊 Звіт за останній {{.Count}} місяць ({{.From}})",
     "few": "📊 Звіт за останні {{.Count}} місяці ({{.From}} – {{.To}})",

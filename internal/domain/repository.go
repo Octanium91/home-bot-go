@@ -11,18 +11,55 @@ type UserRepository interface {
 	GetByTelegramID(ctx context.Context, telegramID int64) (*User, error)
 	// GetByID returns ErrNotFound for unknown ids.
 	GetByID(ctx context.Context, id int64) (*User, error)
-	// Upsert inserts the user by TelegramID or updates ChatID; it sets u.ID
-	// and keeps the stored language / timezone / onboarded flag when the row
-	// already exists (those are changed through Update).
-	Upsert(ctx context.Context, u *User) error
 	// Update saves Language, Timezone, Onboarded and ChatID.
 	Update(ctx context.Context, u *User) error
-	// ListOnboarded returns every user that finished the wizard.
+	// ListOnboarded returns every active user (neither removed nor blocked)
+	// that finished the wizard or joined a home.
 	ListOnboarded(ctx context.Context) ([]*User, error)
+	// ListHomes returns the superusers whose homes are set up.
+	ListHomes(ctx context.Context) ([]*User, error)
+	// HasSuperuser reports whether the bot has its superuser.
+	HasSuperuser(ctx context.Context) (bool, error)
+	// Create inserts a new user with every field (role, home, names, ...;
+	// a superuser when Role is empty) and sets ID, CreatedAt and UpdatedAt;
+	// ErrValidation when the Telegram id is known.
+	Create(ctx context.Context, u *User) error
+	// Members returns the people of a home: the superuser first, then the
+	// members by the time they joined; removed ones only when withRemoved.
+	Members(ctx context.Context, homeID int64, withRemoved bool) ([]*User, error)
+	// SetProfile refreshes the chat and the Telegram names of a user.
+	SetProfile(ctx context.Context, id, chatID int64, name, username string) error
+	// SetRole, SetBlocked and Remove change one member (ErrNotFound for an
+	// unknown id).
+	SetRole(ctx context.Context, id int64, role Role) error
+	SetBlocked(ctx context.Context, id int64, blocked bool) error
+	Remove(ctx context.Context, id int64, at time.Time) error
+	// Rejoin makes a removed user a member again with u's role, home,
+	// inviter, names, chat and language (not blocked, onboarded).
+	Rejoin(ctx context.Context, u *User) error
 	// DeleteAllData performs the factory reset: it deletes the user row and,
 	// through ON DELETE CASCADE, every dependent row. The next message from
 	// the same Telegram account starts the cold-start wizard again.
 	DeleteAllData(ctx context.Context, userID int64) error
+}
+
+// InviteRepository keeps the invitations to a home.
+type InviteRepository interface {
+	// Create stores inv with the hash of its token and sets ID and
+	// CreatedAt.
+	Create(ctx context.Context, inv *Invite, tokenHash []byte) error
+	// Redeem marks the invitation with that token hash used at now and
+	// returns it, when it is neither used, revoked nor expired; ErrNotFound
+	// otherwise. Two redeems of one token: one wins.
+	Redeem(ctx context.Context, tokenHash []byte, now time.Time) (*Invite, error)
+	// SetUsedBy records who joined with the invitation.
+	SetUsedBy(ctx context.Context, id, userID int64) error
+	// Active lists the invitations of the home still usable at now, newest
+	// first.
+	Active(ctx context.Context, homeID int64, now time.Time) ([]*Invite, error)
+	// Revoke withdraws an unused invitation of the home (ErrNotFound when
+	// there is none such).
+	Revoke(ctx context.Context, homeID, id int64, now time.Time) error
 }
 
 // LocationRepository persists the home address.
@@ -68,8 +105,9 @@ type MeterReadingRepository interface {
 	ListByPeriod(ctx context.Context, userID int64, p Period) ([]*MeterReading, error)
 	// Latest returns the most recent reading of the meter (ErrNotFound if none).
 	Latest(ctx context.Context, userID int64, m MeterType) (*MeterReading, error)
-	// MarkSubmitted stamps submitted_at on every reading of the period.
-	MarkSubmitted(ctx context.Context, userID int64, p Period, at time.Time) error
+	// MarkSubmitted stamps submitted_at (and who confirmed it) on every
+	// reading of the period.
+	MarkSubmitted(ctx context.Context, userID int64, p Period, at time.Time, by int64) error
 	// HasSubmittedForPeriod reports whether the period was confirmed as submitted.
 	HasSubmittedForPeriod(ctx context.Context, userID int64, p Period) (bool, error)
 	// History returns readings of a meter for the last n periods, newest first.
@@ -85,7 +123,8 @@ type PhotoRepository interface {
 	// Get returns a photo of the user without its image (ErrNotFound for
 	// anyone else's).
 	Get(ctx context.Context, userID, id int64) (*Photo, error)
-	// Update saves every mutable field of p but the image and refreshes
+	// Update saves every mutable field of p but the image (its chat and
+	// sender too: a photo can be handed over to the superuser) and refreshes
 	// UpdatedAt (ErrNotFound when the photo was deleted).
 	Update(ctx context.Context, p *Photo) error
 	// Image returns the downloaded copy of a photo (nil when there is none).
@@ -230,6 +269,8 @@ type Repositories struct {
 	Journal JournalRepository
 	// Photos is the queue of photos to read and confirm.
 	Photos PhotoRepository
+	// Invites are the invitations to the home.
+	Invites InviteRepository
 }
 
 // InlineButton is a Telegram-agnostic description of an inline keyboard button.

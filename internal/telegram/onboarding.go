@@ -52,29 +52,29 @@ const (
 // already exists (resume after /cancel, a restart or an unrelated message).
 // A step stashed by a pending /reset confirmation is restored first.
 func (b *Bot) startOnboarding(ctx context.Context, c *call) {
-	sess, err := b.fsm.Current(ctx, c.user.ID)
+	sess, err := b.fsm.Current(ctx, c.actor.ID)
 	if err != nil {
 		b.reportError(ctx, c, err)
 		return
 	}
 	if step, data, ok := wizardStep(sess); ok {
 		if sess.State != step {
-			if err := b.fsm.Start(ctx, c.user.ID, step, data); err != nil {
+			if err := b.fsm.Start(ctx, c.actor.ID, step, data); err != nil {
 				b.reportError(ctx, c, err)
 				return
 			}
-			sess = &fsm.Session{UserID: c.user.ID, State: step, Data: data}
+			sess = &fsm.Session{UserID: c.home.ID, State: step, Data: data}
 		}
 		b.wizard.prompt(ctx, c, sess, step)
 		return
 	}
 	data := map[string]any{keyFlow: flowOnboarding}
-	if err := b.fsm.Start(ctx, c.user.ID, stOnbLanguage, data); err != nil {
+	if err := b.fsm.Start(ctx, c.actor.ID, stOnbLanguage, data); err != nil {
 		b.reportError(ctx, c, err)
 		return
 	}
-	b.log.Info("telegram: onboarding started", "user", c.user.ID)
-	b.wizard.prompt(ctx, c, &fsm.Session{UserID: c.user.ID, State: stOnbLanguage, Data: data}, stOnbLanguage)
+	b.log.Info("telegram: onboarding started", "user", c.home.ID)
+	b.wizard.prompt(ctx, c, &fsm.Session{UserID: c.home.ID, State: stOnbLanguage, Data: data}, stOnbLanguage)
 }
 
 // resumeOnboarding continues the wizard after the language was changed
@@ -83,7 +83,7 @@ func (b *Bot) startOnboarding(ctx context.Context, c *call) {
 // language is chosen already); any later step, including one stashed by a
 // pending /reset confirmation, gets its prompt re-sent in the new language.
 func (b *Bot) resumeOnboarding(ctx context.Context, c *call) {
-	sess, err := b.fsm.Current(ctx, c.user.ID)
+	sess, err := b.fsm.Current(ctx, c.actor.ID)
 	if err != nil {
 		b.reportError(ctx, c, err)
 		return
@@ -96,12 +96,12 @@ func (b *Bot) resumeOnboarding(ctx context.Context, c *call) {
 	if !ok {
 		data = map[string]any{keyFlow: flowOnboarding}
 	}
-	if err := b.fsm.Start(ctx, c.user.ID, stOnbCity, data); err != nil {
+	if err := b.fsm.Start(ctx, c.actor.ID, stOnbCity, data); err != nil {
 		b.reportError(ctx, c, err)
 		return
 	}
-	b.log.Info("telegram: onboarding started", "user", c.user.ID)
-	b.wizard.prompt(ctx, c, &fsm.Session{UserID: c.user.ID, State: stOnbCity, Data: data}, stOnbCity)
+	b.log.Info("telegram: onboarding started", "user", c.home.ID)
+	b.wizard.prompt(ctx, c, &fsm.Session{UserID: c.home.ID, State: stOnbCity, Data: data}, stOnbCity)
 }
 
 // prompt sends the question of the given wizard step. s supplies the values
@@ -167,11 +167,11 @@ func (w *wizard) stLanguage(ctx context.Context, c *call, s *fsm.Session, ev fsm
 		w.answer(ctx, c, w.t(c.lang, "core.invalid_choice"), false)
 		return s.State, nil
 	}
-	if err := w.deps.Home.SetLanguage(ctx, c.user, lang); err != nil {
+	if err := w.deps.Home.SetLanguage(ctx, c.actor, lang); err != nil {
 		return s.State, err
 	}
 	c.lang = lang
-	w.setChatCommands(ctx, c.chatID, lang)
+	w.setChatCommands(ctx, c.chatID, lang, c.actor.Role)
 	w.answer(ctx, c, "", false)
 	w.edit(ctx, c, w.t(lang, "bot.onb.lang_set"), nil)
 	return w.next(ctx, c, s, stOnbCity)
@@ -195,7 +195,7 @@ func (w *wizard) stAddress(ctx context.Context, c *call, s *fsm.Session, ev fsm.
 	if ev.Kind != fsm.EventText {
 		return w.repeat(ctx, c, s)
 	}
-	if err := w.deps.Home.SaveLocation(ctx, c.user.ID, s.String(keyCity), ev.Text); err != nil {
+	if err := w.deps.Home.SaveLocation(ctx, c.home.ID, s.String(keyCity), ev.Text); err != nil {
 		return s.State, err
 	}
 	return w.next(ctx, c, s, stOnbRentAsk)
@@ -376,7 +376,7 @@ func (w *wizard) stMeters(ctx context.Context, c *call, s *fsm.Session, ev fsm.E
 	w.answer(ctx, c, "", false)
 	w.edit(ctx, c, w.t(c.lang, "bot.onb.meters_set", map[string]any{"Meters": w.meterList(c.lang, picked)}), nil)
 	if len(picked) == 0 {
-		return w.saveHome(ctx, c, s, domain.DefaultHomeSettings(c.user.ID).MeterDay)
+		return w.saveHome(ctx, c, s, domain.DefaultHomeSettings(c.home.ID).MeterDay)
 	}
 	return w.next(ctx, c, s, stOnbMeterDay)
 }
@@ -407,7 +407,7 @@ func (w *wizard) stMeterDay(ctx context.Context, c *call, s *fsm.Session, ev fsm
 // prompt of the next step.
 func (w *wizard) saveHome(ctx context.Context, c *call, s *fsm.Session, meterDay int) (fsm.State, error) {
 	lang := c.lang
-	settings := domain.DefaultHomeSettings(c.user.ID)
+	settings := domain.DefaultHomeSettings(c.home.ID)
 	settings.RentEnabled = wizardRented(s) && s.Int64(keyRentAmount) > 0
 	settings.RentCurrency = domain.Currency(s.String(keyRentCurrency))
 	if settings.RentEnabled {
@@ -451,14 +451,14 @@ func (w *wizard) saveHome(ctx context.Context, c *call, s *fsm.Session, meterDay
 // shows the main menu. It is called by the shared inverter steps when the
 // wizard flow ends (after the alert toggles or when no inverter was chosen).
 func (b *Bot) finishOnboarding(ctx context.Context, c *call) error {
-	if err := b.deps.Home.CompleteOnboarding(ctx, c.user); err != nil {
+	if err := b.deps.Home.CompleteOnboarding(ctx, c.home); err != nil {
 		return err
 	}
 	if err := b.deps.Monitor.Reload(ctx); err != nil {
-		b.log.Warn("telegram: monitor reload after onboarding", "user", c.user.ID, "err", err)
+		b.log.Warn("telegram: monitor reload after onboarding", "user", c.home.ID, "err", err)
 	}
-	b.log.Info("telegram: onboarding completed", "user", c.user.ID)
-	if _, err := b.sendMarkup(ctx, c.chatID, b.t(c.lang, "bot.onb.done"), b.mainMenu(c.lang)); err != nil {
+	b.log.Info("telegram: onboarding completed", "user", c.home.ID)
+	if _, err := b.sendMarkup(ctx, c.chatID, b.t(c.lang, "bot.onb.done"), b.mainMenu(c.lang, c.actor.Role)); err != nil {
 		b.log.Warn("telegram: send onboarding done", "chat", c.chatID, "err", err)
 	}
 	return nil

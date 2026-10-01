@@ -95,7 +95,7 @@ func TestBillsListAndDelete(t *testing.T) {
 	svc := NewBills(repos)
 	user := seedUser(t, repos, "Europe/Kyiv")
 	other := &domain.User{TelegramID: 7, ChatID: 7}
-	_ = repos.Users.Upsert(ctx, other)
+	_ = repos.Users.Create(ctx, other)
 	sep := period(2026, time.September)
 	base := time.Date(2026, time.September, 1, 0, 0, 0, 0, time.UTC)
 

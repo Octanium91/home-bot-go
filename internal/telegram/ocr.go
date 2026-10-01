@@ -236,8 +236,7 @@ func (b *Bot) itemLines(lang domain.Language, items []domain.ReceiptItem, cur do
 // services or the total, the month, the date, the notes on the currency and
 // on how sure the model is, who read it; saved as one bill or per service,
 // edited, moved to another month or read again by Gemini.
-func (b *Bot) receiptCard(user *domain.User, s *domain.HomeSettings, p *domain.Photo) (string, *models.InlineKeyboardMarkup) {
-	lang := user.Lang()
+func (b *Bot) receiptCard(lang domain.Language, user *domain.User, s *domain.HomeSettings, p *domain.Photo) (string, *models.InlineKeyboardMarkup) {
 	r := p.Receipt
 	loc := user.Location()
 	now := b.now()
@@ -311,13 +310,13 @@ func (b *Bot) saveReceipt(ctx context.Context, c *call, s *domain.HomeSettings, 
 	}
 	if err != nil {
 		// The receipt waits again, without the services saved already.
-		if fresh, gerr := b.deps.Photos.Get(ctx, c.user.ID, p.ID); gerr == nil && fresh.Status == domain.PhotoReview {
-			text, kb := b.photoCard(ctx, c.user, s, fresh)
+		if fresh, gerr := b.deps.Photos.Get(ctx, c.home.ID, p.ID); gerr == nil && fresh.Status == domain.PhotoReview {
+			text, kb := b.photoCard(ctx, c.lang, c.home, s, fresh)
 			b.edit(ctx, c, text, kb)
 		}
 		return err
 	}
-	b.log.Info("telegram: receipt saved", "user", c.user.ID, "photo", p.ID, "bills", len(pays), "period", pays[0].Period.String())
+	b.log.Info("telegram: receipt saved", "user", c.home.ID, "photo", p.ID, "bills", len(pays), "period", pays[0].Period.String())
 	b.answer(ctx, c, b.t(c.lang, "finance.saved_toast"), false)
 	b.edit(ctx, c, b.receiptSavedText(c, pays), nil)
 	return nil
@@ -329,7 +328,7 @@ func (b *Bot) saveReceipt(ctx context.Context, c *call, s *domain.HomeSettings, 
 func (b *Bot) receiptBills(c *call, p *domain.Photo, perService bool) []service.ReceiptBill {
 	r := p.Receipt
 	period := receiptPeriodOf(r, b.currentPeriod(c))
-	paidAt := receiptDateOf(r, c.user.Location(), b.now())
+	paidAt := receiptDateOf(r, c.home.Location(), b.now())
 	if !perService {
 		return []service.ReceiptBill{{Category: r.Category, Amount: r.Amount, Currency: r.Currency, Period: period, PaidAt: paidAt, Note: p.Caption}}
 	}
@@ -359,7 +358,7 @@ func (b *Bot) receiptSavedText(c *call, pays []*domain.Payment) string {
 	return b.t(c.lang, "finance.bills_saved_items", map[string]any{
 		"Period": b.periodName(c.lang, first.Period),
 		"Total":  money(total, first.Currency),
-		"Date":   b.formatDate(c.lang, first.PaidAt.In(c.user.Location())),
+		"Date":   b.formatDate(c.lang, first.PaidAt.In(c.home.Location())),
 		"Items":  b.itemLines(c.lang, items, first.Currency),
 	})
 }
@@ -387,12 +386,12 @@ func (b *Bot) editReceipt(ctx context.Context, c *call, p *domain.Photo) {
 		keyBillPrefilled: true,
 		keyBillPhoto:     p.ID,
 	}
-	if err := b.fsm.Start(ctx, c.user.ID, stBillCategory, data); err != nil {
+	if err := b.fsm.Start(ctx, c.actor.ID, stBillCategory, data); err != nil {
 		b.reportError(ctx, c, err)
 		return
 	}
 	b.answer(ctx, c, "", false)
-	s := &fsm.Session{UserID: c.user.ID, State: stBillCategory, Data: data}
+	s := &fsm.Session{UserID: c.home.ID, State: stBillCategory, Data: data}
 	text, kb := b.billCategoryPrompt(ctx, c, s)
 	b.reply(ctx, c, b.t(c.lang, "finance.ocr_edit_receipt")+"\n\n"+text, kb)
 }
@@ -401,7 +400,7 @@ func (b *Bot) editReceipt(ctx context.Context, c *call, p *domain.Photo) {
 // user is idle, or answering the value prompt of a photo (which gives way).
 // Any other dialogue is not replaced: the user is asked to finish it first.
 func (b *Bot) dialogueGivesWay(ctx context.Context, c *call) bool {
-	sess, err := b.fsm.Current(ctx, c.user.ID)
+	sess, err := b.fsm.Current(ctx, c.actor.ID)
 	if err != nil {
 		b.reportError(ctx, c, err)
 		return false

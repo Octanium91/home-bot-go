@@ -174,13 +174,13 @@ func (r *memMeterReadings) Latest(_ context.Context, userID int64, m domain.Mete
 	return copyReading(best), nil
 }
 
-func (r *memMeterReadings) MarkSubmitted(_ context.Context, userID int64, p domain.Period, at time.Time) error {
+func (r *memMeterReadings) MarkSubmitted(_ context.Context, userID int64, p domain.Period, at time.Time, by int64) error {
 	r.db.mu.Lock()
 	defer r.db.mu.Unlock()
 	for _, x := range r.db.readings {
 		if x.UserID == userID && x.Period == p {
 			t := at
-			x.SubmittedAt = &t
+			x.SubmittedAt, x.SubmittedBy = &t, by
 		}
 	}
 	return nil

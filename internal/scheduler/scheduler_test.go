@@ -90,7 +90,7 @@ func TestDeliveredReminderIsJournaled(t *testing.T) {
 		t.Fatalf("journal = %+v, want one entry", got)
 	}
 	e := got[0]
-	want := map[string]any{"kind": "rent", "period": "2026-09", "stage": "before"}
+	want := map[string]any{"kind": "rent", "period": "2026-09", "stage": "before", "to": int64(1)}
 	if e.UserID != 1 || e.Category != domain.JournalReminder || e.Type != domain.EntryReminderSent || !reflectEqual(e.Details, want) {
 		t.Errorf("entry = %+v, want details %v", e, want)
 	}
@@ -815,7 +815,7 @@ func TestDeliveryDoesNotStartOnCancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	sept := domain.Period{Year: 2026, Month: time.September}
-	err := f.sched.deliver(ctx, f.users.users[0], domain.ReminderRent, sept, domain.StageDue, "text", nil)
+	err := f.sched.deliver(ctx, f.users.users[0], f.users.users[0], domain.ReminderRent, sept, domain.StageDue, "text", nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("deliver error = %v, want context.Canceled", err)
 	}
@@ -839,4 +839,31 @@ func (c cancelAfterSend) Send(ctx context.Context, chatID int64, text string, bu
 	}
 	c.cancel()
 	return nil
+}
+
+// TestRemindersGoToWhoRecords: the superuser and the administrators of the
+// home get its reminders, each in their language and with a ledger of
+// their own; observers, blocked and removed members do not.
+func TestRemindersGoToWhoRecords(t *testing.T) {
+	f := newFixture(t, domain.LangEN, rentOnly(1, 3, 9))
+	f.onboardedOn(2026, time.August, 15)
+	f.users.users = append(f.users.users,
+		&domain.User{ID: 2, TelegramID: 43, ChatID: 200, Language: domain.LangUK, Onboarded: true, Role: domain.RoleAdmin, HomeID: 1},
+		&domain.User{ID: 3, TelegramID: 44, ChatID: 300, Language: domain.LangEN, Onboarded: true, Role: domain.RoleObserver, HomeID: 1},
+		&domain.User{ID: 4, TelegramID: 45, ChatID: 400, Language: domain.LangEN, Onboarded: true, Role: domain.RoleAdmin, HomeID: 1, Blocked: true},
+		&domain.User{ID: 5, TelegramID: 46, ChatID: 500, Language: domain.LangEN, Onboarded: true, Role: domain.RoleAdmin, HomeID: 1,
+			RemovedAt: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)},
+	)
+	run(t, f, at(t, "Europe/Kyiv", 2026, time.August, 29, 10, 0))
+	msgs := f.notifier.messages()
+	if len(msgs) != 2 || msgs[0].ChatID != 100 || msgs[1].ChatID != 200 {
+		t.Fatalf("sent = %+v, want the superuser and the administrator", msgs)
+	}
+	if strings.Contains(msgs[1].Text, "Rent") || !strings.Contains(msgs[0].Text, "Rent") {
+		t.Errorf("each in their language: %q / %q", msgs[0].Text, msgs[1].Text)
+	}
+	// The next pass sends nothing again: both ledgers have it.
+	f.notifier.reset()
+	run(t, f, at(t, "Europe/Kyiv", 2026, time.August, 29, 11, 0))
+	requireNone(t, f)
 }

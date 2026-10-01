@@ -378,7 +378,7 @@ func TestInvertersOwnership(t *testing.T) {
 	svc := NewInverters(repos, &fakeScanner{}, nil)
 	owner := seedUser(t, repos, "Europe/Kyiv")
 	other := &domain.User{TelegramID: 2, ChatID: 2}
-	_ = repos.Users.Upsert(ctx, other)
+	_ = repos.Users.Create(ctx, other)
 
 	inv, err := svc.AddDiscovered(ctx, owner.ID, discovered("10.0.0.1", 502, domain.ProtocolModbusTCP, nil), "")
 	if err != nil {

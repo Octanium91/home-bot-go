@@ -131,6 +131,7 @@
   "finance.report_no_payments": "No payments recorded this month yet.",
   "finance.report_payments_title": "🧾 Payments:",
   "finance.report_payment_line": "{{.Date}} · {{.Category}} · {{.Amount}}",
+  "finance.report_by": "👤 {{.Name}}",
   "finance.report_range_title": {
     "one": "📊 Report for the last {{.Count}} month ({{.From}})",
     "other": "📊 Report for the last {{.Count}} months ({{.From}} – {{.To}})"

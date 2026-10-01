@@ -21,15 +21,15 @@ type Photos struct {
 const photoColumns = `id, user_id, chat_id, message_id, reply_id, file_id, file_unique_id, caption, group_id,
        purpose, period, status, meter_type, meter_chosen, value, kind, read_by, model, confidence,
        readers, tried, failures, receipt, attempts, retry_at, card_pending, reading_id, lead_id,
-       created_at, updated_at`
+       COALESCE(sent_by, 0), created_at, updated_at`
 
 const (
 	sqlPhotoInsert = `
 INSERT INTO photos (user_id, chat_id, message_id, reply_id, file_id, file_unique_id, image, caption, group_id,
                     purpose, period, status, meter_type, meter_chosen, value, kind, read_by, model, confidence,
-                    readers, tried, failures, receipt, attempts, retry_at, card_pending, reading_id, lead_id)
+                    readers, tried, failures, receipt, attempts, retry_at, card_pending, reading_id, lead_id, sent_by)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23,
-        $24, $25, $26, $27, $28)
+        $24, $25, $26, $27, $28, $29)
 RETURNING id, created_at, updated_at`
 
 	sqlPhotoGet = `
@@ -42,7 +42,7 @@ UPDATE photos
    SET reply_id = $2, period = $3, status = $4, meter_type = $5, meter_chosen = $6, value = $7,
        kind = $8, read_by = $9, model = $10, confidence = $11, readers = $12, tried = $13,
        failures = $14, receipt = $15, attempts = $16, retry_at = $17, card_pending = $18,
-       reading_id = $19, lead_id = $20, updated_at = now()
+       reading_id = $19, lead_id = $20, chat_id = $21, message_id = $22, sent_by = $23, updated_at = now()
  WHERE id = $1
 RETURNING updated_at`
 
@@ -101,7 +101,7 @@ func scanPhoto(r rowScanner) (*domain.Photo, error) {
 	err := r.Scan(&p.ID, &p.UserID, &p.ChatID, &p.MessageID, &p.ReplyID, &p.FileID, &p.FileUniqueID, &p.Caption, &p.GroupID,
 		&p.Purpose, &period, &p.Status, &meter, &p.MeterChosen, &p.Value, &p.Kind, &p.ReadBy, &p.Model, &p.Confidence,
 		&readers, &tried, &failure, &receipt, &p.Attempts, &retryAt, &p.CardPending, &readingID, &leadID,
-		&p.CreatedAt, &p.UpdatedAt)
+		&p.SentBy, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +163,7 @@ func (r *Photos) Create(ctx context.Context, p *domain.Photo) error {
 		p.UserID, p.ChatID, p.MessageID, p.ReplyID, p.FileID, p.FileUniqueID, p.Image, p.Caption, p.GroupID,
 		p.Purpose, p.Period.Date(), p.Status, string(p.Meter), p.MeterChosen, p.Value, p.Kind, p.ReadBy, p.Model, p.Confidence,
 		nonNilStrings(p.Readers), nonNilStrings(p.Tried), nonNilStrings(p.Failures), receipt, p.Attempts,
-		nullableTime(p.RetryAt), p.CardPending, nullableID(p.ReadingID), nullableID(p.LeadID),
+		nullableTime(p.RetryAt), p.CardPending, nullableID(p.ReadingID), nullableID(p.LeadID), nullableID(p.SentBy),
 	).Scan(&p.ID, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return wrapErr("create photo", err)
@@ -190,7 +190,7 @@ func (r *Photos) Update(ctx context.Context, p *domain.Photo) error {
 		p.ID, p.ReplyID, p.Period.Date(), p.Status, string(p.Meter), p.MeterChosen, p.Value,
 		p.Kind, p.ReadBy, p.Model, p.Confidence, nonNilStrings(p.Readers), nonNilStrings(p.Tried),
 		nonNilStrings(p.Failures), receipt, p.Attempts, nullableTime(p.RetryAt), p.CardPending, nullableID(p.ReadingID),
-		nullableID(p.LeadID),
+		nullableID(p.LeadID), p.ChatID, p.MessageID, nullableID(p.SentBy),
 	).Scan(&p.UpdatedAt)
 	if err != nil {
 		return wrapErr("update photo", err)

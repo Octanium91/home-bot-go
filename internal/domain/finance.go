@@ -60,10 +60,12 @@ type Payment struct {
 	Amount   int64
 	Currency Currency
 	// Period is the month the payment covers.
-	Period    Period
-	PaidAt    time.Time
-	Note      string
-	Source    PaymentSource
+	Period Period
+	PaidAt time.Time
+	Note   string
+	Source PaymentSource
+	// CreatedBy is the user who recorded the payment (0: unknown).
+	CreatedBy int64
 	CreatedAt time.Time
 }
 
@@ -111,11 +113,15 @@ type MeterReading struct {
 	Value   float64
 	Period  Period
 	TakenAt time.Time
-	// SubmittedAt is set once the user confirmed submission to the provider.
+	// SubmittedAt is set once the user confirmed submission to the provider;
+	// SubmittedBy is who confirmed it.
 	SubmittedAt *time.Time
+	SubmittedBy int64
 	Source      PaymentSource
 	PhotoFileID string
-	CreatedAt   time.Time
+	// CreatedBy is the user who recorded the reading (0: unknown).
+	CreatedBy int64
+	CreatedAt time.Time
 }
 
 // ReminderKind is the scheduler job family.

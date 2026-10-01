@@ -31,9 +31,9 @@ import (
 // inverterList renders the inverter overview.
 func (b *Bot) inverterList(ctx context.Context, c *call) (string, *models.InlineKeyboardMarkup) {
 	lang := c.lang
-	invs, err := b.deps.Inverters.List(ctx, c.user.ID)
+	invs, err := b.deps.Inverters.List(ctx, c.home.ID)
 	if err != nil {
-		b.log.Error("telegram: list inverters", "user", c.user.ID, "err", err)
+		b.log.Error("telegram: list inverters", "user", c.home.ID, "err", err)
 		return b.t(lang, "core.error_generic"), nil
 	}
 	var rows [][]models.InlineKeyboardButton
@@ -80,7 +80,7 @@ func (b *Bot) inverterMenu(c *call, inv *domain.Inverter) (string, *models.Inlin
 	if inv.LastSeenAt != nil {
 		// The date follows the catalogue layout (notify.date_format), like
 		// every other date the bot shows; the clock time is plain.
-		t := inv.LastSeenAt.In(c.user.Location())
+		t := inv.LastSeenAt.In(c.home.Location())
 		lastSeen = b.formatDate(lang, t) + " " + t.Format("15:04")
 	}
 	model := inv.Model
@@ -160,7 +160,7 @@ func (b *Bot) cbInverter(ctx context.Context, c *call, arg string) {
 		invalid()
 		return
 	}
-	inv, err := b.deps.Inverters.Get(ctx, c.user.ID, id)
+	inv, err := b.deps.Inverters.Get(ctx, c.home.ID, id)
 	if err != nil {
 		b.answer(ctx, c, b.errorMessage(lang, err), true)
 		return
@@ -177,7 +177,7 @@ func (b *Bot) cbInverter(ctx context.Context, c *call, arg string) {
 			invalid()
 			return
 		}
-		if _, err := b.deps.Inverters.ToggleAlert(ctx, c.user.ID, id, domain.EventType(parts[2])); err != nil {
+		if _, err := b.deps.Inverters.ToggleAlert(ctx, c.home.ID, id, domain.EventType(parts[2])); err != nil {
 			b.answer(ctx, c, b.errorMessage(lang, err), true)
 			return
 		}
@@ -195,7 +195,7 @@ func (b *Bot) cbInverter(ctx context.Context, c *call, arg string) {
 		b.startInput(ctx, c, state, map[string]any{keyInvID: id})
 	case "refresh":
 		b.typing(ctx, c.chatID)
-		watts, err := b.deps.Inverters.RefreshRatedPower(ctx, c.user.ID, id)
+		watts, err := b.deps.Inverters.RefreshRatedPower(ctx, c.home.ID, id)
 		if err != nil {
 			b.answer(ctx, c, b.errorMessage(lang, err), true)
 			return
@@ -208,7 +208,7 @@ func (b *Bot) cbInverter(ctx context.Context, c *call, arg string) {
 		b.answer(ctx, c, b.t(lang, "bot.invset.power_refreshed", map[string]any{"Watts": watts}), false)
 		b.showMenu(ctx, c, id)
 	case "toggle":
-		if err := b.deps.Inverters.SetEnabled(ctx, c.user.ID, id, !inv.Enabled); err != nil {
+		if err := b.deps.Inverters.SetEnabled(ctx, c.home.ID, id, !inv.Enabled); err != nil {
 			b.answer(ctx, c, b.errorMessage(lang, err), true)
 			return
 		}
@@ -221,7 +221,7 @@ func (b *Bot) cbInverter(ctx context.Context, c *call, arg string) {
 		b.showMenu(ctx, c, id)
 	case "del":
 		if len(parts) == 3 && parts[1] == "yes" {
-			if err := b.deps.Inverters.Delete(ctx, c.user.ID, id); err != nil {
+			if err := b.deps.Inverters.Delete(ctx, c.home.ID, id); err != nil {
 				b.answer(ctx, c, b.errorMessage(lang, err), true)
 				return
 			}
@@ -241,7 +241,7 @@ func (b *Bot) cbInverter(ctx context.Context, c *call, arg string) {
 
 // showMenu re-renders the inverter submenu after a change.
 func (b *Bot) showMenu(ctx context.Context, c *call, id int64) {
-	inv, err := b.deps.Inverters.Get(ctx, c.user.ID, id)
+	inv, err := b.deps.Inverters.Get(ctx, c.home.ID, id)
 	if err != nil {
 		b.reportError(ctx, c, err)
 		return
@@ -252,7 +252,7 @@ func (b *Bot) showMenu(ctx context.Context, c *call, id int64) {
 
 // showAlerts renders the alert toggles of an inverter.
 func (b *Bot) showAlerts(ctx context.Context, c *call, inv *domain.Inverter) {
-	alerts, err := b.deps.Inverters.Alerts(ctx, c.user.ID, inv.ID)
+	alerts, err := b.deps.Inverters.Alerts(ctx, c.home.ID, inv.ID)
 	if err != nil {
 		b.answer(ctx, c, b.errorMessage(c.lang, err), true)
 		return
@@ -266,7 +266,7 @@ func (b *Bot) showAlerts(ctx context.Context, c *call, inv *domain.Inverter) {
 // reloadMonitor asks the monitor to pick up changed inverter rows.
 func (b *Bot) reloadMonitor(ctx context.Context, c *call) {
 	if err := b.deps.Monitor.Reload(ctx); err != nil {
-		b.log.Warn("telegram: monitor reload", "user", c.user.ID, "err", err)
+		b.log.Warn("telegram: monitor reload", "user", c.home.ID, "err", err)
 	}
 }
 
@@ -281,7 +281,7 @@ var inverterEditStates = map[string]fsm.State{
 // inverterSaved reloads the monitor and shows the inverter submenu again.
 func (b *Bot) inverterSaved(ctx context.Context, c *call, s *fsm.Session) {
 	b.reloadMonitor(ctx, c)
-	inv, err := b.deps.Inverters.Get(ctx, c.user.ID, s.Int64(keyInvID))
+	inv, err := b.deps.Inverters.Get(ctx, c.home.ID, s.Int64(keyInvID))
 	if err != nil {
 		b.reportError(ctx, c, err)
 		return
@@ -305,7 +305,7 @@ func (b *Bot) registerInverterStates() {
 	b.registerTextInput(stSettingsInvName, textInput{
 		prompt: b.inverterPrompt("bot.invset.prompt.name"),
 		apply: func(ctx context.Context, c *call, s *fsm.Session, text string) error {
-			return b.deps.Inverters.Rename(ctx, c.user.ID, s.Int64(keyInvID), text)
+			return b.deps.Inverters.Rename(ctx, c.home.ID, s.Int64(keyInvID), text)
 		},
 		done: b.inverterSaved,
 	})
@@ -316,7 +316,7 @@ func (b *Bot) registerInverterStates() {
 			if !ok || watts < minRatedPowerW || watts > maxRatedPowerW {
 				return &service.ValidationError{Reason: service.ReasonRatedPower}
 			}
-			return b.deps.Inverters.SetRatedPower(ctx, c.user.ID, s.Int64(keyInvID), watts)
+			return b.deps.Inverters.SetRatedPower(ctx, c.home.ID, s.Int64(keyInvID), watts)
 		},
 		done: b.inverterSaved,
 	})
@@ -327,7 +327,7 @@ func (b *Bot) registerInverterStates() {
 			if !ok {
 				return &service.ValidationError{Reason: service.ReasonBatteryThreshold}
 			}
-			return b.deps.Inverters.SetBatteryThreshold(ctx, c.user.ID, s.Int64(keyInvID), pct)
+			return b.deps.Inverters.SetBatteryThreshold(ctx, c.home.ID, s.Int64(keyInvID), pct)
 		},
 		done: b.inverterSaved,
 	})
@@ -338,7 +338,7 @@ func (b *Bot) registerInverterStates() {
 			if err != nil {
 				return &service.ValidationError{Reason: service.ReasonOverheatTemp}
 			}
-			return b.deps.Inverters.SetOverheatTemp(ctx, c.user.ID, s.Int64(keyInvID), v)
+			return b.deps.Inverters.SetOverheatTemp(ctx, c.home.ID, s.Int64(keyInvID), v)
 		},
 		done: b.inverterSaved,
 	})

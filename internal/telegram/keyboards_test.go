@@ -106,7 +106,7 @@ func TestPickers(t *testing.T) {
 func TestMainMenuRoundTrip(t *testing.T) {
 	tb := newTestBot(t)
 	for _, lang := range domain.Languages {
-		menu := tb.mainMenu(lang)
+		menu := tb.mainMenu(lang, domain.RoleSuperuser)
 		if !menu.ResizeKeyboard || !menu.IsPersistent {
 			t.Errorf("%s: menu should be resized and persistent", lang)
 		}

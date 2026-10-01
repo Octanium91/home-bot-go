@@ -99,7 +99,10 @@ type Photo struct {
 	// LeadID is, for the other photos of an album read as one receipt, the
 	// photo whose card carries the receipt (they are deleted with it); 0
 	// otherwise.
-	LeadID    int64
+	LeadID int64
+	// SentBy is the user who sent the photo (its card is in their chat);
+	// UserID is the home it belongs to.
+	SentBy    int64
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }

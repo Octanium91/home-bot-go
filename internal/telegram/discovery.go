@@ -114,7 +114,7 @@ func scanErrorOfKind(kind string) error {
 // startScan sends the "scanning…" placeholder and runs the discovery in the
 // background. A second scan for the same user is refused while one runs.
 func (b *Bot) startScan(ctx context.Context, c *call) {
-	if !b.scans.begin(c.user.ID) {
+	if !b.scans.begin(c.actor.ID) {
 		b.replyT(ctx, c, "bot.scan.running")
 		return
 	}
@@ -126,7 +126,7 @@ func (b *Bot) startScan(ctx context.Context, c *call) {
 	if msg != nil {
 		msgID = msg.ID
 	}
-	go b.runScan(c.user, c.lang, c.chatID, msgID)
+	go b.runScan(c.actor, c.lang, c.chatID, msgID)
 }
 
 // runScan performs the scan (own context, scanTimeout) and delivers the
@@ -146,7 +146,8 @@ func (b *Bot) runScan(user *domain.User, lang domain.Language, chatID int64, msg
 
 	ctx, hcancel := context.WithTimeout(context.Background(), handlerTimeout)
 	defer hcancel()
-	c := b.newCall(user, input{kind: inputCallback, chatID: chatID, messageID: msgID, data: cbScanDone})
+	// Only the superuser scans: they act in their own home.
+	c := b.newCall(user, user, input{kind: inputCallback, chatID: chatID, messageID: msgID, data: cbScanDone})
 	c.lang = lang
 	// Dispatch takes the user's FSM lock, so it waits for the transition into
 	// onb_discovery made by the handler that started this scan (a scan that
@@ -326,7 +327,7 @@ func (b *Bot) sessionInverter(ctx context.Context, c *call, s *fsm.Session) (*do
 	if id == 0 {
 		return nil, fmt.Errorf("telegram: no inverter in session: %w", domain.ErrNotFound)
 	}
-	return b.deps.Inverters.Get(ctx, c.user.ID, id)
+	return b.deps.Inverters.Get(ctx, c.home.ID, id)
 }
 
 // promptInverterStep sends the prompt of one discovery / setup step.
@@ -344,7 +345,7 @@ func (b *Bot) promptInverterStep(ctx context.Context, c *call, s *fsm.Session, s
 			text, kb := b.scanResult(lang, sessionDevices(s), nil, true)
 			b.reply(ctx, c, text, kb)
 		default:
-			if _, running := b.scans.get(c.user.ID); running {
+			if _, running := b.scans.get(c.actor.ID); running {
 				b.replyT(ctx, c, "bot.scan.running")
 				return
 			}
@@ -373,7 +374,7 @@ func (b *Bot) promptInverterStep(ctx context.Context, c *call, s *fsm.Session, s
 			b.reportError(ctx, c, err)
 			return
 		}
-		alerts, err := b.deps.Inverters.Alerts(ctx, c.user.ID, inv.ID)
+		alerts, err := b.deps.Inverters.Alerts(ctx, c.home.ID, inv.ID)
 		if err != nil {
 			b.reportError(ctx, c, err)
 			return
@@ -407,7 +408,7 @@ func (b *Bot) stDiscovery(ctx context.Context, c *call, s *fsm.Session, ev fsm.E
 		switch {
 		case ev.Data == cbScanDone:
 			c.scanDelivered = true
-			devs, err, _ := b.scans.result(c.user.ID)
+			devs, err, _ := b.scans.result(c.actor.ID)
 			s.Del(keyDevices)
 			s.Del(keyScanError)
 			if err != nil {
@@ -422,7 +423,7 @@ func (b *Bot) stDiscovery(ctx context.Context, c *call, s *fsm.Session, ev fsm.E
 			return b.pickDevice(ctx, c, s, strings.TrimPrefix(ev.Data, cbOnbDev))
 		}
 	}
-	if _, running := b.scans.get(c.user.ID); running {
+	if _, running := b.scans.get(c.actor.ID); running {
 		b.answer(ctx, c, b.t(c.lang, "bot.scan.running"), false)
 		b.replyT(ctx, c, "bot.scan.running")
 		return s.State, nil
@@ -474,7 +475,7 @@ func (b *Bot) pickDevice(ctx context.Context, c *call, s *fsm.Session, arg strin
 		// probe and add the device from the serial step.
 		return b.gotoInvStep(ctx, c, s, stOnbInvSerial)
 	}
-	inv, err := b.deps.Inverters.AddDiscovered(ctx, c.user.ID, dev, "")
+	inv, err := b.deps.Inverters.AddDiscovered(ctx, c.home.ID, dev, "")
 	return b.afterAdd(ctx, c, s, inv, err)
 }
 
@@ -528,7 +529,7 @@ func (b *Bot) stInvSerial(ctx context.Context, c *call, s *fsm.Session, ev fsm.E
 		proto = domain.ProtocolSolarmanV5
 	}
 	b.typing(ctx, c.chatID)
-	inv, err := b.deps.Inverters.AddManual(ctx, c.user.ID, host, port, proto, serial, "")
+	inv, err := b.deps.Inverters.AddManual(ctx, c.home.ID, host, port, proto, serial, "")
 	if err != nil && service.IsUnreachable(err) {
 		b.reply(ctx, c, b.t(c.lang, "bot.inv.unreachable", map[string]any{"Address": net.JoinHostPort(host, strconv.Itoa(port))}),
 			keyboard(b.backRow(c.lang, cbOnbDevBack)))
@@ -588,7 +589,7 @@ func (b *Bot) stInvManualProtocol(ctx context.Context, c *call, s *fsm.Session, 
 		return b.gotoInvStep(ctx, c, s, stOnbInvSerial)
 	}
 	b.typing(ctx, c.chatID)
-	inv, err := b.deps.Inverters.AddManual(ctx, c.user.ID, host, port, proto, 0, "")
+	inv, err := b.deps.Inverters.AddManual(ctx, c.home.ID, host, port, proto, 0, "")
 	if err != nil && service.IsUnreachable(err) {
 		b.replyT(ctx, c, "bot.inv.unreachable", map[string]any{"Address": address})
 		return b.gotoInvStep(ctx, c, s, stOnbInvManualHost)
@@ -610,7 +611,7 @@ func (b *Bot) stInvPower(ctx context.Context, c *call, s *fsm.Session, ev fsm.Ev
 	if !ok || watts < minRatedPowerW || watts > maxRatedPowerW {
 		return s.State, &service.ValidationError{Reason: service.ReasonRatedPower}
 	}
-	if err := b.deps.Inverters.SetRatedPower(ctx, c.user.ID, s.Int64(keyInvID), watts); err != nil {
+	if err := b.deps.Inverters.SetRatedPower(ctx, c.home.ID, s.Int64(keyInvID), watts); err != nil {
 		return s.State, err
 	}
 	b.replyT(ctx, c, "bot.inv.power_saved", map[string]any{"Watts": watts})
@@ -634,7 +635,7 @@ func (b *Bot) stInvThreshold(ctx context.Context, c *call, s *fsm.Session, ev fs
 	default:
 		return b.repeatInvStep(ctx, c, s)
 	}
-	if err := b.deps.Inverters.SetBatteryThreshold(ctx, c.user.ID, s.Int64(keyInvID), pct); err != nil {
+	if err := b.deps.Inverters.SetBatteryThreshold(ctx, c.home.ID, s.Int64(keyInvID), pct); err != nil {
 		return s.State, err
 	}
 	b.replyT(ctx, c, "bot.inv.threshold_saved", map[string]any{"Pct": pct})
@@ -654,10 +655,10 @@ func (b *Bot) stInvAlerts(ctx context.Context, c *call, s *fsm.Session, ev fsm.E
 		b.edit(ctx, c, b.t(c.lang, "bot.inv.alerts_saved"), nil)
 		return b.finishInverterFlow(ctx, c, s)
 	}
-	if _, err := b.deps.Inverters.ToggleAlert(ctx, c.user.ID, invID, domain.EventType(arg)); err != nil {
+	if _, err := b.deps.Inverters.ToggleAlert(ctx, c.home.ID, invID, domain.EventType(arg)); err != nil {
 		return s.State, err
 	}
-	alerts, err := b.deps.Inverters.Alerts(ctx, c.user.ID, invID)
+	alerts, err := b.deps.Inverters.Alerts(ctx, c.home.ID, invID)
 	if err != nil {
 		return s.State, err
 	}
@@ -673,14 +674,14 @@ func (b *Bot) finishInverterFlow(ctx context.Context, c *call, s *fsm.Session) (
 	invID := s.Int64(keyInvID)
 	if s.String(keyFlow) == flowRescan {
 		if err := b.deps.Monitor.Reload(ctx); err != nil {
-			b.log.Warn("telegram: monitor reload after rescan", "user", c.user.ID, "err", err)
+			b.log.Warn("telegram: monitor reload after rescan", "user", c.home.ID, "err", err)
 		}
 		if invID == 0 {
 			b.replyT(ctx, c, "bot.rescan.nothing")
 			return fsm.StateIdle, nil
 		}
 		name := ""
-		if inv, err := b.deps.Inverters.Get(ctx, c.user.ID, invID); err == nil {
+		if inv, err := b.deps.Inverters.Get(ctx, c.home.ID, invID); err == nil {
 			name = inv.Name
 		}
 		b.replyT(ctx, c, "bot.rescan.added", map[string]any{"Name": name})
@@ -698,7 +699,7 @@ func (b *Bot) finishInverterFlow(ctx context.Context, c *call, s *fsm.Session) (
 // cmdRescan starts the discovery dialogue for an onboarded user; devices
 // found are added next to the existing ones.
 func (b *Bot) cmdRescan(ctx context.Context, c *call) {
-	if err := b.fsm.Start(ctx, c.user.ID, stOnbDiscovery, map[string]any{keyFlow: flowRescan}); err != nil {
+	if err := b.fsm.Start(ctx, c.actor.ID, stOnbDiscovery, map[string]any{keyFlow: flowRescan}); err != nil {
 		b.reportError(ctx, c, err)
 		return
 	}
