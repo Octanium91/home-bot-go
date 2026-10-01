@@ -117,7 +117,7 @@ func TestFormatStatus_ExportGeneratorFaultAndConditions(t *testing.T) {
 		"⚙️ Номинальная мощность: 5000 Вт",
 		"❗ Код неисправности: 17",
 		"🔋 Работает от батареи",
-		"📈 На полной мощности уже 40 мин",
+		"📈 Высокая нагрузка уже 40 мин",
 		"🌥 Низкая солнечная генерация уже 3 мин",
 	} {
 		if !strings.Contains(got, want) {

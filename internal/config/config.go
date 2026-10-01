@@ -42,7 +42,8 @@ type Config struct {
 
 	// InverterPollInterval is how often inverters are read.
 	InverterPollInterval time.Duration
-	// InverterProlongedDuration is the "> 30 minutes" window for overheat / full load.
+	// InverterProlongedDuration is how long overheat / full load must last
+	// before the alert fires.
 	InverterProlongedDuration time.Duration
 
 	// DefaultTimezone is assigned to new users.
@@ -89,7 +90,7 @@ func Load() (*Config, error) {
 		ScanTimeout:               duration("SCAN_TIMEOUT", 500*time.Millisecond),
 		ScanConcurrency:           integer("SCAN_CONCURRENCY", 64),
 		InverterPollInterval:      duration("INVERTER_POLL_INTERVAL", 10*time.Second),
-		InverterProlongedDuration: duration("INVERTER_PROLONGED_DURATION", 30*time.Minute),
+		InverterProlongedDuration: duration("INVERTER_PROLONGED_DURATION", 2*time.Minute),
 		DefaultTimezone:           getenv("DEFAULT_TIMEZONE", "Europe/Kyiv"),
 		LogLevel:                  strings.ToLower(getenv("LOG_LEVEL", "info")),
 	}

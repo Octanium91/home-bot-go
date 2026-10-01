@@ -171,13 +171,13 @@ One poller goroutine per enabled inverter. Each sample goes through a pure
 | `generator_started` | edge: gen power > 100 W |
 | `pv_started` | edge: PV > `PVStartWatts` |
 | `pv_stopped` | PV ≤ `PVStartWatts` continuously for `PVStopDebounce` after producing |
-| `overheat` | temp > `OverheatTempC` continuously ≥ `ProlongedDuration` (30 min); fires once until temp < threshold − hysteresis |
-| `full_load` | output ≥ `FullLoadRatio × RatedPowerW` continuously ≥ `ProlongedDuration`; nominal power from registers or user, never hard-coded |
+| `overheat` | temp > `OverheatTempC` continuously ≥ `ProlongedDuration` (2 min); fires once until temp < threshold − hysteresis |
+| `full_load` | inverter output ≥ `FullLoadRatio` (90%) × `RatedPowerW` continuously ≥ `ProlongedDuration`; fires once until output < ratio − `FullLoadHysteresisRatio` (80%). Output is the inverter's own conversion power (Deye reg 175), so load the grid passes through in bypass never counts; nominal power from registers or user, never hard-coded |
 | `offline` / `online` | `OfflineAfterErrors` consecutive read failures / first success after offline |
 
 Edge events are suppressed on the first sample after start (`Initialized`).
 State (including the `*Since` timers) is persisted after every sample so a
-restart does not reset a 25-minute overheat timer. Events are stored, then
+restart does not reset a running overheat timer. Events are stored, then
 sent through `domain.Notifier` if the per-inverter toggle is on.
 
 ## 5. Scheduler (`internal/scheduler`)

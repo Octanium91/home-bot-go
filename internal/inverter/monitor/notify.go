@@ -85,10 +85,12 @@ func alertText(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, 
 }
 
 // alertData assembles the template variables available to every alert
-// message: Name, SOC, Temp, Power, Rated, Load, PV, Grid, Minutes, Threshold
-// and Error. Values start from the latest telemetry sample and are then
-// overridden by the event's own Details (for example Power means "discharge
-// watts" for on_battery but "generator watts" for generator_started).
+// message: Name, SOC, Temp, Power, Rated, Percent, Load, PV, Grid, Minutes,
+// Threshold and Error. Values start from the latest telemetry sample and are
+// then overridden by the event's own Details (for example Power means
+// "discharge watts" for on_battery but "generator watts" for
+// generator_started). Percent is Power as a share of Rated, derived last so
+// that the three numbers of a full-load alert always agree.
 func alertData(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, st *domain.InverterState, ev *domain.InverterEvent) map[string]any {
 	data := map[string]any{
 		"Name":      displayName(inv),
@@ -96,6 +98,7 @@ func alertData(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, 
 		"Temp":      "?",
 		"Power":     "?",
 		"Rated":     "?",
+		"Percent":   "?",
 		"Load":      "?",
 		"PV":        "?",
 		"Grid":      "?",
@@ -143,6 +146,11 @@ func alertData(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, 
 		if b, isBool := v.(bool); isBool {
 			data["Grid"] = gridWord(tr, lang, b)
 		}
+	}
+	power, perr := strconv.Atoi(fmt.Sprint(data["Power"]))
+	rated, rerr := strconv.Atoi(fmt.Sprint(data["Rated"]))
+	if perr == nil && rerr == nil && rated > 0 {
+		data["Percent"] = strconv.Itoa(power * 100 / rated)
 	}
 	return data
 }

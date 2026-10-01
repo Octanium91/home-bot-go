@@ -42,7 +42,7 @@
   "event.charging_started": "Почалась зарядка батареї",
   "event.battery_full": "Батарея повністю заряджена",
   "event.generator_started": "Запущено генератор",
-  "event.full_load": "Робота на 100% потужності",
+  "event.full_load": "Високе навантаження інвертора",
   "event.pv_started": "Сонячна генерація почалась",
   "event.pv_stopped": "Сонячна генерація зупинилась",
   "event.offline": "Інвертор офлайн",

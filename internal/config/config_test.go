@@ -63,7 +63,7 @@ func TestLoadDefaults(t *testing.T) {
 		ScanTimeout:               500 * time.Millisecond,
 		ScanConcurrency:           64,
 		InverterPollInterval:      10 * time.Second,
-		InverterProlongedDuration: 30 * time.Minute,
+		InverterProlongedDuration: 2 * time.Minute,
 		DefaultTimezone:           "Europe/Kyiv",
 		LogLevel:                  "info",
 	}

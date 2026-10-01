@@ -40,7 +40,7 @@
   "event.charging_started": "Battery charging started",
   "event.battery_full": "Battery fully charged",
   "event.generator_started": "Generator started",
-  "event.full_load": "Running at 100% capacity",
+  "event.full_load": "High inverter load",
   "event.pv_started": "Solar generation started",
   "event.pv_stopped": "Solar generation stopped",
   "event.offline": "Inverter offline",

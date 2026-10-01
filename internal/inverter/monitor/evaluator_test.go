@@ -394,6 +394,11 @@ func TestEvaluate_FullLoadRatedSources(t *testing.T) {
 		{name: "register absent: grid import is not inverter output", invRated: 6000, mods: []func(*domain.Telemetry){load(7000), grid(7000)}, fires: false},
 		{name: "register absent: load plus export is inverter output", invRated: 6000, mods: []func(*domain.Telemetry){load(2000), grid(-4000)}, fires: true, wantRated: 6000, wantPower: 6000},
 		{name: "register absent, off grid: load is inverter output", invRated: 6000, mods: []func(*domain.Telemetry){gridOff, load(6000)}, fires: true, wantRated: 6000, wantPower: 6000},
+		// A real AI-W5.1 sample: the grid feeds the house through the bypass
+		// and charges the battery, the inverter converts AC to DC (negative
+		// output): grid 6073 W = load 3917 W + charging 2156 W.
+		{name: "bypass while charging from the grid (real sample)", invRated: 6000, mods: []func(*domain.Telemetry){decodedOut(-2156), load(3917), grid(6073)}, fires: false},
+		{name: "bypass load above the rated power", invRated: 6000, mods: []func(*domain.Telemetry){decodedOut(-2156), load(7500), grid(9656)}, fires: false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -450,6 +455,56 @@ func TestEvaluate_FullLoadRearmsWhenLoadDrops(t *testing.T) {
 		{name: "full again", at: 50 * time.Minute, t: sample(out(6000))},
 		{name: "not yet", at: 79 * time.Minute, t: sample(out(6000))},
 		{name: "fires again", at: 81 * time.Minute, t: sample(out(6000)), want: []domain.EventType{domain.EventFullLoad}},
+	})
+}
+
+// TestEvaluate_DefaultsAlertEarly pins the default rules: overheat and full
+// load fire after two minutes, full load from 90% of the nominal power.
+func TestEvaluate_DefaultsAlertEarly(t *testing.T) {
+	inv := testInverter() // 6000 W rated, overheat threshold 65 °C
+	hot := func() *domain.Telemetry { return sample(decodedOut(5400), temp(66)) }
+	runScenario(t, inv, domain.MonitorConfig{}, nil, []step{
+		{name: "init", t: hot()},
+		{name: "1m50s: not yet", at: 110 * time.Second, t: hot()},
+		{name: "2 min: both fire", at: 2 * time.Minute, t: hot(), want: []domain.EventType{domain.EventOverheat, domain.EventFullLoad}},
+	})
+	// Just below 90% of the nominal power never counts as full load.
+	runScenario(t, inv, domain.MonitorConfig{}, nil, []step{
+		{name: "init", t: sample(decodedOut(5399))},
+		{name: "an hour later", at: time.Hour, t: sample(decodedOut(5399))},
+	})
+}
+
+// TestEvaluate_FullLoadHysteresis checks that a load swinging around 90%
+// alerts once: a dip restarts the window, only falling below 80% re-arms.
+func TestEvaluate_FullLoadHysteresis(t *testing.T) {
+	runScenario(t, testInverter(), domain.MonitorConfig{}, nil, []step{
+		{name: "init", t: sample(decodedOut(5500))},
+		{name: "fires", at: 2 * time.Minute, t: sample(decodedOut(5500)), want: []domain.EventType{domain.EventFullLoad}},
+		{
+			name: "dips to 85%: window reset, not re-armed",
+			at:   3 * time.Minute,
+			t:    sample(decodedOut(5100)),
+			check: func(t *testing.T, st *domain.InverterState, _ []domain.InverterEvent) {
+				if st.FullLoadSince != nil || !st.FullLoadAlerted {
+					t.Errorf("since=%v alerted=%v, want no window and still alerted", st.FullLoadSince, st.FullLoadAlerted)
+				}
+			},
+		},
+		{name: "back to 92%", at: 4 * time.Minute, t: sample(decodedOut(5500))},
+		{name: "no repeat inside the band", at: 10 * time.Minute, t: sample(decodedOut(5500))},
+		{
+			name: "below 80%: re-arms",
+			at:   11 * time.Minute,
+			t:    sample(decodedOut(4700)),
+			check: func(t *testing.T, st *domain.InverterState, _ []domain.InverterEvent) {
+				if st.FullLoadAlerted {
+					t.Error("full load not re-armed below 80%")
+				}
+			},
+		},
+		{name: "high again", at: 12 * time.Minute, t: sample(decodedOut(5500))},
+		{name: "fires again after 2 min", at: 14 * time.Minute, t: sample(decodedOut(5500)), want: []domain.EventType{domain.EventFullLoad}},
 	})
 }
 

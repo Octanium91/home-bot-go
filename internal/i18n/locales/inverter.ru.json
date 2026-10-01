@@ -14,7 +14,7 @@
   "inverter.alert.charging_started": "🔌 Началась зарядка батареи на {{.Name}}: {{.SOC}}%, {{.Power}} Вт (сеть {{.Grid}}, солнце {{.PV}} Вт).",
   "inverter.alert.battery_full": "✅ Батарея полностью заряжена на {{.Name}} (100%).",
   "inverter.alert.generator_started": "⛽ Запущен генератор на {{.Name}}: {{.Power}} Вт. Батарея {{.SOC}}%.",
-  "inverter.alert.full_load": "📈 {{.Name}} работает на полной мощности уже {{.Minutes}} мин: {{.Power}} Вт из номинальных {{.Rated}} Вт.",
+  "inverter.alert.full_load": "📈 {{.Name}} работает на {{.Percent}}% мощности уже {{.Minutes}} мин: {{.Power}} Вт из номинальных {{.Rated}} Вт.",
   "inverter.alert.pv_started": "☀️ Солнечная генерация началась на {{.Name}}: {{.PV}} Вт.",
   "inverter.alert.pv_stopped": "🌙 Солнечная генерация остановилась на {{.Name}}. Батарея {{.SOC}}%.",
   "inverter.alert.offline": "🔴 {{.Name}} не отвечает: {{.Error}}",
@@ -43,6 +43,6 @@
   "inverter.status.on_battery": "🔋 Работает от батареи",
   "inverter.status.battery_low": "⚠️ Низкий заряд батареи (ниже {{.Threshold}}%)",
   "inverter.status.overheating_for": "🔥 Выше {{.Threshold}} °C уже {{.Minutes}} мин",
-  "inverter.status.full_load_for": "📈 На полной мощности уже {{.Minutes}} мин",
+  "inverter.status.full_load_for": "📈 Высокая нагрузка уже {{.Minutes}} мин",
   "inverter.status.pv_stopping": "🌥 Низкая солнечная генерация уже {{.Minutes}} мин"
 }

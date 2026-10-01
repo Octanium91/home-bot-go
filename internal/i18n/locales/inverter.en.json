@@ -14,7 +14,7 @@
   "inverter.alert.charging_started": "🔌 Battery charging started at {{.Name}}: {{.SOC}}%, {{.Power}} W (grid {{.Grid}}, solar {{.PV}} W).",
   "inverter.alert.battery_full": "✅ Battery fully charged at {{.Name}} (100%).",
   "inverter.alert.generator_started": "⛽ Generator started at {{.Name}}: {{.Power}} W. Battery {{.SOC}}%.",
-  "inverter.alert.full_load": "📈 {{.Name}} has been running at full load for {{.Minutes}} min: {{.Power}} W of {{.Rated}} W rated.",
+  "inverter.alert.full_load": "📈 {{.Name}} has been running at {{.Percent}}% of its rated power for {{.Minutes}} min: {{.Power}} W of {{.Rated}} W.",
   "inverter.alert.pv_started": "☀️ Solar generation started at {{.Name}}: {{.PV}} W.",
   "inverter.alert.pv_stopped": "🌙 Solar generation stopped at {{.Name}}. Battery {{.SOC}}%.",
   "inverter.alert.offline": "🔴 {{.Name}} is not responding: {{.Error}}",
@@ -43,6 +43,6 @@
   "inverter.status.on_battery": "🔋 Running on battery",
   "inverter.status.battery_low": "⚠️ Battery low (below {{.Threshold}}%)",
   "inverter.status.overheating_for": "🔥 Above {{.Threshold}} °C for {{.Minutes}} min",
-  "inverter.status.full_load_for": "📈 At full load for {{.Minutes}} min",
+  "inverter.status.full_load_for": "📈 High load for {{.Minutes}} min",
   "inverter.status.pv_stopping": "🌥 Solar output low for {{.Minutes}} min"
 }

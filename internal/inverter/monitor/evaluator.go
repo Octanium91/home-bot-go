@@ -217,9 +217,9 @@ func Evaluate(prev *domain.InverterState, inv *domain.Inverter, t *domain.Teleme
 				})
 			}
 		} else {
-			// Any dip below the threshold restarts the 30-minute window; the
-			// alert itself only re-arms once the device cooled by the
-			// hysteresis margin, so it cannot fire twice for one hot spell.
+			// Any dip below the threshold restarts the window; the alert
+			// itself only re-arms once the device cooled by the hysteresis
+			// margin, so it cannot fire twice for one hot spell.
 			next.OverheatSince = nil
 			if next.OverheatAlerted && t.TempC < inv.OverheatTempC-cfg.OverheatHysteresisC {
 				next.OverheatAlerted = false
@@ -230,7 +230,9 @@ func Evaluate(prev *domain.InverterState, inv *domain.Inverter, t *domain.Teleme
 		next.OverheatAlerted = false
 	}
 
-	// --- Full load (prolonged) ---------------------------------------------
+	// --- Full load (prolonged, fires once, re-arms with hysteresis) --------
+	// output is what the inverter itself converts (outputPower), so a grid
+	// passing the house load through in bypass never counts as full load.
 	rated := ratedPower(inv, t)
 	output := outputPower(t)
 	if rated > 0 {
@@ -251,8 +253,13 @@ func Evaluate(prev *domain.InverterState, inv *domain.Inverter, t *domain.Teleme
 				})
 			}
 		} else {
+			// As with overheat: any dip restarts the window, but the alert only
+			// re-arms once the output fell by the hysteresis margin, so a load
+			// hovering around the threshold does not alert on every swing.
 			next.FullLoadSince = nil
-			next.FullLoadAlerted = false
+			if next.FullLoadAlerted && float64(output) < (cfg.FullLoadRatio-cfg.FullLoadHysteresisRatio)*float64(rated) {
+				next.FullLoadAlerted = false
+			}
 		}
 	} else {
 		// Nominal power unknown: the rule is disabled rather than guessed.

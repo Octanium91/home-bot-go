@@ -58,7 +58,7 @@ func TestAlertText_DetailsOverrideTelemetry(t *testing.T) {
 		{
 			ev:   domain.InverterEvent{Type: domain.EventFullLoad, Details: map[string]any{detailPowerW: 6100, detailRatedW: 6000, detailMinutes: 31}},
 			lang: domain.LangUK,
-			want: "📈 Garage працює на повній потужності вже 31 хв: 6100 Вт із номінальних 6000 Вт.",
+			want: "📈 Garage працює на 101% потужності вже 31 хв: 6100 Вт із номінальних 6000 Вт.",
 		},
 		{
 			ev:   domain.InverterEvent{Type: domain.EventOverheat, Details: map[string]any{detailTempC: 70.0, detailThreshold: 65.0, detailMinutes: 31}},

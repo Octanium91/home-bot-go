@@ -7,7 +7,7 @@ type EventType string
 
 const (
 	// EventOverheat: temperature stayed above Inverter.OverheatTempC for longer
-	// than the prolonged-condition duration (30 min by default).
+	// than the prolonged-condition duration (2 min by default).
 	EventOverheat EventType = "overheat"
 	// EventGridLost: mains supply disappeared.
 	EventGridLost EventType = "grid_lost"
@@ -23,8 +23,9 @@ const (
 	EventBatteryFull EventType = "battery_full"
 	// EventGeneratorStarted: generator input became active.
 	EventGeneratorStarted EventType = "generator_started"
-	// EventFullLoad: output stayed at >= 100% of the nominal power for longer
-	// than the prolonged-condition duration.
+	// EventFullLoad: the inverter's own output stayed at >= FullLoadRatio (90%)
+	// of the nominal power for longer than the prolonged-condition duration.
+	// Power the grid passes through to the load (bypass) does not count.
 	EventFullLoad EventType = "full_load"
 	// EventPVStarted: solar panels started producing (morning).
 	EventPVStarted EventType = "pv_started"
@@ -144,8 +145,12 @@ type MonitorConfig struct {
 	BatteryLowHysteresisPct int
 	// OverheatHysteresisC is subtracted from the threshold before overheat re-arms.
 	OverheatHysteresisC float64
-	// FullLoadRatio is the fraction of nominal power that counts as 100%.
+	// FullLoadRatio is the fraction of nominal power from which the inverter
+	// output counts as full load.
 	FullLoadRatio float64
+	// FullLoadHysteresisRatio is subtracted from FullLoadRatio before the
+	// full-load alert re-arms.
+	FullLoadHysteresisRatio float64
 	// OfflineAfterErrors is how many consecutive read failures mark offline.
 	OfflineAfterErrors int
 	// HistoryInterval is the down-sampling interval for inverter_telemetry rows.
@@ -156,12 +161,13 @@ type MonitorConfig struct {
 func DefaultMonitorConfig() MonitorConfig {
 	return MonitorConfig{
 		PollInterval:            10 * time.Second,
-		ProlongedDuration:       30 * time.Minute,
+		ProlongedDuration:       2 * time.Minute,
 		PVStartWatts:            50,
 		PVStopDebounce:          10 * time.Minute,
 		BatteryLowHysteresisPct: 5,
 		OverheatHysteresisC:     5,
-		FullLoadRatio:           1.0,
+		FullLoadRatio:           0.9,
+		FullLoadHysteresisRatio: 0.1,
 		OfflineAfterErrors:      3,
 		HistoryInterval:         time.Minute,
 	}
@@ -190,6 +196,9 @@ func (c MonitorConfig) WithDefaults() MonitorConfig {
 	}
 	if c.FullLoadRatio <= 0 {
 		c.FullLoadRatio = d.FullLoadRatio
+	}
+	if c.FullLoadHysteresisRatio <= 0 {
+		c.FullLoadHysteresisRatio = d.FullLoadHysteresisRatio
 	}
 	if c.OfflineAfterErrors <= 0 {
 		c.OfflineAfterErrors = d.OfflineAfterErrors
