@@ -6,3 +6,6 @@ bin
 out
 docs
 *.md
+# Database files of a deployment that bind-mounts the data next to the
+# compose file (unreadable for the build, owned by the postgres user).
+pgdata
