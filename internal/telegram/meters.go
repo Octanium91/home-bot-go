@@ -15,19 +15,24 @@ import (
 
 // meters.go implements the meter reading dialogue (spec 1.5):
 //
-//	meter_input_pick   overview of the period (which meters already have a
-//	                   reading) with one button per meter type, Finish and
-//	                   Cancel; callback mtr:pick:<meter> -> meter_input_value,
-//	                   mtr:done -> summary with the "Confirm submission"
-//	                   button (domain.CBMeterSubmit) -> idle
-//	meter_input_value  text value (or mtr:keep for an OCR value) -> Record,
-//	                   then back to the overview ("add another meter?");
-//	                   mtr:back returns without recording
+//	meter_input_pick   overview of the period (which meters of the home
+//	                   already have a reading) with one button per meter,
+//	                   the other month (mtr:period:<period>: the readings
+//	                   handed over yesterday belong to the previous month),
+//	                   Finish and Cancel; callback mtr:pick:<meter> ->
+//	                   meter_input_value, mtr:done -> summary with the
+//	                   "Confirm submission" button (domain.CBMeterSubmit) ->
+//	                   idle; a photo is stored as a meter photo of the period
+//	                   (photos.go)
+//	meter_input_value  text value -> Record, then back to the overview
+//	                   ("add another meter?"); a photo is stored as the
+//	                   photo of that meter; mtr:back returns without
+//	                   recording
 //
-// The dialogue is entered from /meters (current month), from the reminder
-// button meter:enter:<period>, from "mtr:start:<period>[:submit]" and from
-// the OCR "Edit" button. The ":submit" variant confirms the submission
-// automatically when the user finishes (see cbMeterSubmit).
+// The dialogue is entered from /meters (the current month; the previous one
+// is a button away), from the reminder button meter:enter:<period> and from
+// "mtr:start:<period>[:submit]". The ":submit" variant confirms the
+// submission automatically when the user finishes (see cbMeterSubmit).
 
 // cmdMeters starts the dialogue for the current month.
 func (b *Bot) cmdMeters(ctx context.Context, c *call) {
@@ -89,22 +94,76 @@ func latestByMeter(rs []*domain.MeterReading) map[domain.MeterType]*domain.Meter
 	return out
 }
 
+// homeMeters lists the meters to show for a period: the meters of the home
+// plus any other meter that already has a reading in it, in MeterTypes
+// order.
+func homeMeters(settings *domain.HomeSettings, latest map[domain.MeterType]*domain.MeterReading) []domain.MeterType {
+	var out []domain.MeterType
+	for _, m := range domain.MeterTypes {
+		if _, ok := latest[m]; ok || settings.HasMeter(m) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// periodNear reports whether readings may be entered for p when cur is the
+// current month: the previous, the current or the next month.
+func periodNear(cur, p domain.Period) bool {
+	return p == cur || p == cur.Prev() || p == cur.Next()
+}
+
+// periodsBesides are the months offered besides p when cur is the current
+// month: the previous and the current one (readings handed over at the
+// start of a month belong to the month before).
+func periodsBesides(cur, p domain.Period) []domain.Period {
+	var out []domain.Period
+	for _, q := range []domain.Period{cur.Prev(), cur} {
+		if q != p {
+			out = append(out, q)
+		}
+	}
+	return out
+}
+
+// periodButton switches to period q ("📅 For September 2026").
+func (b *Bot) periodButton(lang domain.Language, q domain.Period, data string) models.InlineKeyboardButton {
+	return btn(b.t(lang, "finance.btn_period", map[string]any{"Period": b.periodName(lang, q)}), data)
+}
+
 // meterOverview renders which meters have a reading for the period and the
-// pick / Finish / Cancel buttons. more selects the "add another meter?"
-// wording used after a value was recorded.
+// pick / other month / Finish / Cancel buttons. more selects the "add
+// another meter?" wording used after a value was recorded.
 func (b *Bot) meterOverview(ctx context.Context, c *call, s *fsm.Session, more bool) (string, *models.InlineKeyboardMarkup, error) {
 	lang := c.lang
 	p := b.sessionPeriod(c, s)
+	settings, err := b.deps.Home.Settings(ctx, c.user.ID)
+	if err != nil {
+		return "", nil, err
+	}
 	readings, err := b.deps.Meters.Readings(ctx, c.user.ID, p)
 	if err != nil {
 		return "", nil, err
 	}
 	latest := latestByMeter(readings)
+	meters := homeMeters(settings, latest)
+
+	var periodRow []models.InlineKeyboardButton
+	for _, q := range periodsBesides(b.currentPeriod(c), p) {
+		periodRow = append(periodRow, b.periodButton(lang, q, cbMtr+"period:"+q.String()))
+	}
+	title := b.t(lang, "finance.meters_title", map[string]any{"Period": b.periodName(lang, p)})
+	if len(meters) == 0 {
+		return title + "\n\n" + b.t(lang, "finance.meters_none_configured"), keyboard(
+			row(btn(b.t(lang, "finance.btn_meters_settings"), cbSet+"meters")),
+			b.cancelRow(lang, cbMtr+"cancel"),
+		), nil
+	}
 
 	var sb strings.Builder
-	sb.WriteString(b.t(lang, "finance.meters_title", map[string]any{"Period": b.periodName(lang, p)}))
+	sb.WriteString(title)
 	sb.WriteString("\n\n")
-	for _, m := range domain.MeterTypes {
+	for _, m := range meters {
 		if r, ok := latest[m]; ok {
 			sb.WriteString(b.t(lang, "finance.meters_line_done", map[string]any{
 				"Meter": b.meterName(lang, m), "Value": formatReading(r.Value),
@@ -120,10 +179,12 @@ func (b *Bot) meterOverview(ctx context.Context, c *call, s *fsm.Session, more b
 	} else {
 		sb.WriteString(b.t(lang, "finance.meters_pick"))
 	}
+	sb.WriteString("\n")
+	sb.WriteString(b.t(lang, "finance.meters_photo_hint"))
 
 	var rows [][]models.InlineKeyboardButton
 	var cur []models.InlineKeyboardButton
-	for _, m := range domain.MeterTypes {
+	for _, m := range meters {
 		label := b.meterName(lang, m)
 		if _, ok := latest[m]; ok {
 			label = markOn + " " + label
@@ -138,6 +199,7 @@ func (b *Bot) meterOverview(ctx context.Context, c *call, s *fsm.Session, more b
 		rows = append(rows, cur)
 	}
 	rows = append(rows,
+		periodRow,
 		row(btn(b.t(lang, "finance.btn_meters_finish"), cbMtr+"done")),
 		b.cancelRow(lang, cbMtr+"cancel"),
 	)
@@ -146,7 +208,7 @@ func (b *Bot) meterOverview(ctx context.Context, c *call, s *fsm.Session, more b
 
 // meterValuePrompt asks for the value of the session meter, showing the
 // previous reading (from an earlier period) so the user can sanity-check
-// the number, plus the OCR value when the dialogue came from a photo.
+// the number.
 func (b *Bot) meterValuePrompt(ctx context.Context, c *call, s *fsm.Session) (string, *models.InlineKeyboardMarkup, error) {
 	lang := c.lang
 	p := b.sessionPeriod(c, s)
@@ -167,18 +229,12 @@ func (b *Bot) meterValuePrompt(ctx context.Context, c *call, s *fsm.Session) (st
 	} else {
 		sb.WriteString(b.t(lang, "finance.meter_no_prev"))
 	}
-	var rows [][]models.InlineKeyboardButton
-	if s.Has(keyMeterPrefill) {
-		v := s.Float(keyMeterPrefill)
-		sb.WriteByte('\n')
-		sb.WriteString(b.t(lang, "finance.meter_prefill", map[string]any{"Value": formatReading(v)}))
-		rows = append(rows, row(btn(b.t(lang, "finance.btn_keep", map[string]any{"Value": formatReading(v)}), cbMtr+"keep")))
-	}
-	rows = append(rows, row(
+	sb.WriteByte('\n')
+	sb.WriteString(b.t(lang, "finance.meter_photo_hint"))
+	return sb.String(), keyboard(row(
 		btn(b.t(lang, "core.back"), cbMtr+"back"),
 		btn(b.t(lang, "core.cancel"), cbMtr+"cancel"),
-	))
-	return sb.String(), keyboard(rows...), nil
+	)), nil
 }
 
 // showOverview renders the overview as the reply to the current input and
@@ -193,8 +249,13 @@ func (b *Bot) showOverview(ctx context.Context, c *call, s *fsm.Session, more bo
 	return stMeterPick, nil
 }
 
-// stMeterPick handles the meter choice, Finish and unexpected input.
+// stMeterPick handles the meter choice, the other month, Finish, photos and
+// unexpected input.
 func (b *Bot) stMeterPick(ctx context.Context, c *call, s *fsm.Session, ev fsm.Event) (fsm.State, error) {
+	if ev.Kind == fsm.EventPhoto {
+		b.saveMeterPhoto(ctx, c, b.sessionPeriod(c, s), "")
+		return s.State, nil
+	}
 	if ev.Kind != fsm.EventCallback {
 		b.answer(ctx, c, b.t(c.lang, "core.invalid_choice"), false)
 		text, kb, err := b.meterOverview(ctx, c, s, false)
@@ -207,6 +268,14 @@ func (b *Bot) stMeterPick(ctx context.Context, c *call, s *fsm.Session, ev fsm.E
 	switch {
 	case ev.Data == cbMtr+"done":
 		return b.finishMeters(ctx, c, s)
+	case strings.HasPrefix(ev.Data, cbMtr+"period:"):
+		p, err := domain.ParsePeriod(strings.TrimPrefix(ev.Data, cbMtr+"period:"))
+		if err != nil || !periodNear(b.currentPeriod(c), p) {
+			b.answer(ctx, c, b.t(c.lang, "core.invalid_choice"), false)
+			return s.State, nil
+		}
+		s.Set(keyPeriod, p.String())
+		return b.showOverview(ctx, c, s, false)
 	case strings.HasPrefix(ev.Data, cbMtr+"pick:"):
 		m := domain.MeterType(strings.TrimPrefix(ev.Data, cbMtr+"pick:"))
 		if !m.Valid() {
@@ -227,16 +296,24 @@ func (b *Bot) stMeterPick(ctx context.Context, c *call, s *fsm.Session, ev fsm.E
 	}
 }
 
-// stMeterValue parses the typed value (or keeps the OCR one), records it
-// and returns to the overview.
+// stMeterValue parses the typed value, records it and returns to the
+// overview. A photo instead of a number becomes the photo of that meter:
+// it is read in the background and checked on its own card.
 func (b *Bot) stMeterValue(ctx context.Context, c *call, s *fsm.Session, ev fsm.Event) (fsm.State, error) {
 	var value float64
 	switch {
 	case ev.Kind == fsm.EventCallback && ev.Data == cbMtr+"back":
 		s.Del(keyMeter)
 		return b.showOverview(ctx, c, s, false)
-	case ev.Kind == fsm.EventCallback && ev.Data == cbMtr+"keep" && s.Has(keyMeterPrefill):
-		value = s.Float(keyMeterPrefill)
+	case ev.Kind == fsm.EventPhoto:
+		b.saveMeterPhoto(ctx, c, b.sessionPeriod(c, s), domain.MeterType(s.String(keyMeter)))
+		s.Del(keyMeter)
+		text, kb, err := b.meterOverview(ctx, c, s, true)
+		if err != nil {
+			return stMeterPick, err
+		}
+		b.reply(ctx, c, text, kb)
+		return stMeterPick, nil
 	case ev.Kind == fsm.EventText:
 		v, err := domain.ParseFloat(ev.Text)
 		if err != nil || !validReading(v) {
@@ -252,20 +329,13 @@ func (b *Bot) stMeterValue(ctx context.Context, c *call, s *fsm.Session, ev fsm.
 		b.reply(ctx, c, text, kb)
 		return s.State, nil
 	}
-	if !validReading(value) {
-		return s.State, &service.ValidationError{Reason: service.ReasonValue}
-	}
 	m := domain.MeterType(s.String(keyMeter))
 	p := b.sessionPeriod(c, s)
-	text, err := b.recordReading(ctx, c, p, m, value, domain.PaymentSource(s.String(keyMeterSource)), s.String(keyMeterPhoto))
+	text, err := b.recordReading(ctx, c, p, m, value, domain.SourceManual, "")
 	if err != nil {
 		return s.State, err
 	}
-	// The OCR hints apply to the first value only.
 	s.Del(keyMeter)
-	s.Del(keyMeterSource)
-	s.Del(keyMeterPhoto)
-	s.Del(keyMeterPrefill)
 	b.answer(ctx, c, b.t(c.lang, "finance.saved_toast"), false)
 	b.edit(ctx, c, text, nil)
 	overview, kb, err := b.meterOverview(ctx, c, s, true)
@@ -277,9 +347,7 @@ func (b *Bot) stMeterValue(ctx context.Context, c *call, s *fsm.Session, ev fsm.
 }
 
 // recordReading stores one value through Meters.Record and renders the
-// confirmation with the consumption since the previous period. A value
-// below the previous reading is allowed (meter replaced or a typo the user
-// can correct by entering the meter again) but flagged.
+// confirmation with the consumption since the previous period.
 func (b *Bot) recordReading(ctx context.Context, c *call, p domain.Period, m domain.MeterType, value float64, source domain.PaymentSource, photoID string) (string, error) {
 	prev, err := b.deps.Meters.PreviousBefore(ctx, c.user.ID, m, p)
 	if err != nil && !errors.Is(err, domain.ErrNotFound) {
@@ -290,18 +358,26 @@ func (b *Bot) recordReading(ctx context.Context, c *call, p domain.Period, m dom
 		return "", err
 	}
 	b.log.Info("telegram: meter reading recorded", "user", c.user.ID, "meter", m, "period", p.String(), "value", value, "source", r.Source)
-	text := b.t(c.lang, "finance.meter_recorded", map[string]any{
-		"Meter": b.meterName(c.lang, m), "Value": formatReading(r.Value), "Period": b.periodName(c.lang, p),
+	return b.readingText(c.lang, r, prev), nil
+}
+
+// readingText confirms a recorded reading with the consumption since prev
+// (nil: none). A value below the previous reading is allowed (meter
+// replaced, or a typo the user can correct by entering the meter again) but
+// flagged.
+func (b *Bot) readingText(lang domain.Language, r, prev *domain.MeterReading) string {
+	text := b.t(lang, "finance.meter_recorded", map[string]any{
+		"Meter": b.meterName(lang, r.Meter), "Value": formatReading(r.Value), "Period": b.periodName(lang, r.Period),
 	})
 	if prev != nil {
 		delta := b.deps.Meters.Consumption(prev, r)
 		if delta < 0 {
-			text += "\n" + b.t(c.lang, "finance.meter_lower_warning", map[string]any{"Prev": formatReading(prev.Value)})
+			text += "\n" + b.t(lang, "finance.meter_lower_warning", map[string]any{"Prev": formatReading(prev.Value)})
 		} else {
-			text += "\n" + b.t(c.lang, "finance.meter_consumption", map[string]any{"Delta": formatDelta(delta)})
+			text += "\n" + b.t(lang, "finance.meter_consumption", map[string]any{"Delta": formatDelta(delta)})
 		}
 	}
-	return text, nil
+	return text
 }
 
 // finishMeters renders the summary of the period. With readings the

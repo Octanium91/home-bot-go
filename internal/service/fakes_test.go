@@ -29,7 +29,90 @@ func newRepos() *domain.Repositories {
 		InverterStates: &fakeInverterStates{byID: map[int64]*domain.InverterState{}},
 		InverterEvents: &fakeInverterEvents{},
 		Journal:        &fakeJournal{},
+		Photos:         &fakePhotos{byID: map[int64]*domain.Photo{}},
 	}
+}
+
+// fakePhotos keeps photos in memory; Claim serves the oldest queued one.
+type fakePhotos struct {
+	mu     sync.Mutex
+	byID   map[int64]*domain.Photo
+	nextID int64
+}
+
+func copyPhoto(p *domain.Photo) *domain.Photo { c := *p; return &c }
+
+func (f *fakePhotos) Create(_ context.Context, p *domain.Photo) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nextID++
+	p.ID = f.nextID
+	if p.Status == "" {
+		p.Status = domain.PhotoQueued
+	}
+	p.CreatedAt, p.UpdatedAt = time.Now(), time.Now()
+	f.byID[p.ID] = copyPhoto(p)
+	return nil
+}
+
+func (f *fakePhotos) Get(_ context.Context, userID, id int64) (*domain.Photo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p, ok := f.byID[id]
+	if !ok || p.UserID != userID {
+		return nil, domain.ErrNotFound
+	}
+	return copyPhoto(p), nil
+}
+
+func (f *fakePhotos) Update(_ context.Context, p *domain.Photo) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.byID[p.ID]; !ok {
+		return domain.ErrNotFound
+	}
+	p.UpdatedAt = time.Now()
+	f.byID[p.ID] = copyPhoto(p)
+	return nil
+}
+
+func (f *fakePhotos) Claim(context.Context) (*domain.Photo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var oldest *domain.Photo
+	for _, p := range f.byID {
+		if p.Status == domain.PhotoQueued && (oldest == nil || p.ID < oldest.ID) {
+			oldest = p
+		}
+	}
+	if oldest == nil {
+		return nil, domain.ErrNotFound
+	}
+	oldest.Status = domain.PhotoReading
+	return copyPhoto(oldest), nil
+}
+
+func (f *fakePhotos) Requeue(context.Context) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var n int64
+	for _, p := range f.byID {
+		if p.Status == domain.PhotoReading {
+			p.Status = domain.PhotoQueued
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (f *fakePhotos) Delete(_ context.Context, userID, id int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if p, ok := f.byID[id]; !ok || p.UserID != userID {
+		return domain.ErrNotFound
+	}
+	delete(f.byID, id)
+	return nil
 }
 
 // fakeJournal records journal entries in memory.

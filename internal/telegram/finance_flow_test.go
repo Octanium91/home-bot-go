@@ -2,10 +2,7 @@ package telegram
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -15,7 +12,7 @@ import (
 	"github.com/go-telegram/bot/models"
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
-	"github.com/Octanium91/home-bot-go/internal/ollama"
+	"github.com/Octanium91/home-bot-go/internal/ocr"
 )
 
 // finance_flow_test.go drives the finance dialogues end to end through the
@@ -652,24 +649,6 @@ func TestReports(t *testing.T) {
 
 // --- OCR -----------------------------------------------------------------------
 
-// fakeOCR implements the OCR interface with a canned result.
-type fakeOCR struct {
-	enabled bool
-	ext     *ollama.Extraction
-	err     error
-	mu      sync.Mutex
-	got     []byte
-}
-
-func (f *fakeOCR) Enabled() bool { return f.enabled }
-
-func (f *fakeOCR) Extract(_ context.Context, image []byte) (*ollama.Extraction, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.got = append([]byte(nil), image...)
-	return f.ext, f.err
-}
-
 // fileAPI wraps the fake API so GetFile / FileDownloadLink point at a test
 // HTTP server.
 type fileAPI struct {
@@ -687,54 +666,49 @@ func (f *fileAPI) FileDownloadLink(*models.File) string { return f.link }
 // photoBytes is the "image" served to the bot.
 var photoBytes = []byte("\xff\xd8\xff\xe0 fake jpeg bytes")
 
-// setupOCR wires a fake OCR and a download server into an onboarded bot.
-func setupOCR(t *testing.T, tb *testBot, ext *ollama.Extraction, err error) *fakeOCR {
+// setupOCR installs readers whose Ollama answers ext / err (no Gemini).
+func setupOCR(t *testing.T, tb *testBot, ext *ocr.Extraction, err error) *fakeReaders {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasSuffix(r.URL.Path, "/photo.jpg") {
-			http.NotFound(w, r)
-			return
-		}
-		_, _ = w.Write(photoBytes)
-	}))
-	t.Cleanup(srv.Close)
-	tb.Bot.api = &fileAPI{fakeAPI: tb.api, link: srv.URL + "/photo.jpg"}
-	ocr := &fakeOCR{enabled: true, ext: ext, err: err}
-	tb.Bot.deps.OCR = ocr
-	return ocr
+	return setupReaders(t, tb, ext, err, false)
 }
 
-// sendPhotoAndWait sends a photo and waits for the placeholder to be edited
-// into a message containing substr.
+// sendPhotoAndWait sends a photo, runs the photo worker and returns the
+// card that replaced the progress message; it must contain substr.
 func sendPhotoAndWait(t *testing.T, tb *testBot, fileID, caption, substr string) sentMessage {
 	t.Helper()
-	tb.photo(t, fileID, caption)
-	placeholder := tb.expectLast(t, "Reading the photo")
-	var result sentMessage
-	// Earlier results may contain the same text, so the wait is keyed on the
-	// placeholder id of this photo.
-	waitFor(t, "OCR result "+substr, func() bool {
-		for _, m := range tb.api.all() {
-			if m.edit && m.messageID == placeholder.messageID && strings.Contains(m.text, substr) {
-				result = m
-				return true
-			}
-		}
-		return false
-	})
-	return result
+	card := tb.photoAndRead(t, fileID, caption)
+	if !strings.Contains(card.text, substr) {
+		t.Fatalf("photo card = %q, want it to contain %q", card.text, substr)
+	}
+	return card
 }
 
 func f64(v float64) *float64 { return &v }
 
+// TestPhotoWithoutOCR: without a reader the photo is still stored and its
+// card asks for the value.
 func TestPhotoWithoutOCR(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
-	tb.photo(t, "file-1", "")
-	tb.expectLast(t, "Photo recognition is not enabled")
-	tb.Bot.deps.OCR = &fakeOCR{enabled: false}
-	tb.photo(t, "file-1", "")
-	tb.expectLast(t, "Photo recognition is not enabled")
+	tb.Bot.api = &fileAPI{fakeAPI: tb.api, link: "http://127.0.0.1:1/photo.jpg", size: maxOCRPhotoBytes + 1}
+	progress := tb.sendPhoto(t, "file-1", "")
+	if progress.text != "📷 Photo saved." {
+		t.Errorf("progress = %q", progress.text)
+	}
+	tb.readPhotos()
+	card := tb.cardOf(t, progress)
+	for _, want := range []string{"📷 Photo for March 2026 saved.", "Could not read the value", "too large", "Pick the meter on the photo"} {
+		if !strings.Contains(card.text, want) {
+			t.Errorf("card lacks %q: %q", want, card.text)
+		}
+	}
+	p := tb.lastPhoto(t)
+	if p.Status != domain.PhotoManual || p.FileID != "file-1" || p.Period != period(time.March) {
+		t.Errorf("photo = %+v", p)
+	}
+	if !card.hasButton(photoData("m", p.ID, "gas")) || card.hasButton(photoData("retry", p.ID)) {
+		t.Errorf("card buttons = %v", card.inlineData())
+	}
 	if tb.state(t) != "" {
 		t.Errorf("state = %q", tb.state(t))
 	}
@@ -743,8 +717,8 @@ func TestPhotoWithoutOCR(t *testing.T) {
 func TestPhotoReceiptSave(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
-	ocr := setupOCR(t, tb, &ollama.Extraction{
-		Kind: ollama.KindReceipt, Amount: f64(850.5), Currency: "UAH", Date: "2026-03-05", Category: "electricity", Confidence: 0.9,
+	readers := setupOCR(t, tb, &ocr.Extraction{
+		Kind: ocr.KindReceipt, Amount: f64(850.5), Currency: "UAH", Date: "2026-03-05", Category: "electricity", Confidence: 0.9,
 	}, nil)
 
 	res := sendPhotoAndWait(t, tb, "file-42", "March bill", "Receipt recognised")
@@ -760,11 +734,11 @@ func TestPhotoReceiptSave(t *testing.T) {
 		t.Fatalf("result buttons = %v", res.inlineData())
 	}
 	waitFor(t, "ocr_confirm state", func() bool { return tb.state(t) == string(stOCRConfirm) })
-	ocr.mu.Lock()
-	got := string(ocr.got)
-	ocr.mu.Unlock()
-	if got != string(photoBytes) {
+	if got := string(readers.ollama.got.Image); got != string(photoBytes) {
 		t.Errorf("OCR received %q, want the served bytes", got)
+	}
+	if p := tb.lastPhoto(t); p.Status != domain.PhotoDone || p.Kind != ocr.KindReceipt || p.Image != nil {
+		t.Errorf("a receipt hands the photo over and drops its copy: %+v", p)
 	}
 
 	// Text while the confirmation is pending moves the buttons to a hint:
@@ -813,7 +787,7 @@ func TestPhotoReceiptSave(t *testing.T) {
 func TestPhotoStaleButtonsRejected(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
-	ocr := setupOCR(t, tb, &ollama.Extraction{Kind: ollama.KindReceipt, Amount: f64(10), Currency: "UAH", Category: "gas", Date: "2026-03-05"}, nil)
+	readers := setupOCR(t, tb, &ocr.Extraction{Kind: ocr.KindReceipt, Amount: f64(10), Currency: "UAH", Category: "gas", Date: "2026-03-05"}, nil)
 
 	first := sendPhotoAndWait(t, tb, "file-a", "", "Amount: 10.00 UAH")
 	waitFor(t, "ocr_confirm state", func() bool { return tb.state(t) == string(stOCRConfirm) })
@@ -829,9 +803,7 @@ func TestPhotoStaleButtonsRejected(t *testing.T) {
 		t.Errorf("cancel should remove the keyboard of result %d: %+v", first.messageID, tb.api.markups[markups:])
 	}
 
-	ocr.mu.Lock()
-	ocr.ext = &ollama.Extraction{Kind: ollama.KindReceipt, Amount: f64(20), Currency: "UAH", Category: "electricity", Date: "2026-03-06"}
-	ocr.mu.Unlock()
+	readers.ollama.set(&ocr.Extraction{Kind: ocr.KindReceipt, Amount: f64(20), Currency: "UAH", Category: "electricity", Date: "2026-03-06"}, nil)
 	second := sendPhotoAndWait(t, tb, "file-b", "", "Amount: 20.00 UAH")
 	waitFor(t, "ocr_confirm state", func() bool { return tb.state(t) == string(stOCRConfirm) })
 
@@ -872,8 +844,8 @@ func TestPhotoReceiptForeignCurrency(t *testing.T) {
 	if err := tb.deps.Home.SaveSettings(ctx, settings); err != nil {
 		t.Fatal(err)
 	}
-	setupOCR(t, tb, &ollama.Extraction{
-		Kind: ollama.KindReceipt, Amount: f64(850.5), Currency: "UAH", Date: "2026-03-05", Category: "electricity", Confidence: 0.9,
+	setupOCR(t, tb, &ocr.Extraction{
+		Kind: ocr.KindReceipt, Amount: f64(850.5), Currency: "UAH", Date: "2026-03-05", Category: "electricity", Confidence: 0.9,
 	}, nil)
 
 	res := sendPhotoAndWait(t, tb, "file-usd", "", "Receipt recognised")
@@ -993,8 +965,8 @@ func TestPhotoReceiptEdit(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
 	// Unknown currency and category fall back to the household currency / "other".
-	setupOCR(t, tb, &ollama.Extraction{
-		Kind: ollama.KindReceipt, Amount: f64(99), Currency: "XXX", Date: "2026-03-05", Category: "weird", Confidence: 0.3,
+	setupOCR(t, tb, &ocr.Extraction{
+		Kind: ocr.KindReceipt, Amount: f64(99), Currency: "XXX", Date: "2026-03-05", Category: "weird", Confidence: 0.3,
 	}, nil)
 
 	res := sendPhotoAndWait(t, tb, "file-7", "", "Receipt recognised")
@@ -1039,186 +1011,4 @@ func TestPhotoReceiptEdit(t *testing.T) {
 	if len(pays) != 1 || pays[0].Source != domain.SourceOCR || pays[0].Amount != 12000 || pays[0].Category != "other" || pays[0].PaidAt.Day() != 5 {
 		t.Fatalf("payments = %+v", pays)
 	}
-}
-
-func TestPhotoMeterSaveAndEdit(t *testing.T) {
-	tb := newTestBot(t)
-	onboardWithoutInverter(t, tb)
-	ocr := setupOCR(t, tb, &ollama.Extraction{Kind: ollama.KindMeter, Reading: f64(1234.5), MeterType: "water_cold", Confidence: 0.8}, nil)
-
-	res := sendPhotoAndWait(t, tb, "file-m1", "", "Meter recognised: Cold water, reading 1234.5")
-	if !strings.Contains(res.text, "Save it for March 2026?") {
-		t.Errorf("result = %q", res.text)
-	}
-	waitFor(t, "ocr_confirm state", func() bool { return tb.state(t) == string(stOCRConfirm) })
-	tb.press(t, res.messageID, cbOCR+"save")
-	saved := tb.expectLast(t, "✅ Cold water for March 2026: 1234.5")
-	if !saved.hasButton(cbMtr + "start:2026-03") {
-		t.Errorf("saved buttons = %v", saved.inlineData())
-	}
-	rs := tb.readings(t)
-	if len(rs) != 1 || rs[0].Meter != domain.MeterColdWater || rs[0].Value != 1234.5 || rs[0].Source != domain.SourceOCR || rs[0].PhotoFileID != "file-m1" || rs[0].Period != period(time.March) {
-		t.Fatalf("readings = %+v", rs)
-	}
-	if tb.state(t) != "" {
-		t.Errorf("state = %q", tb.state(t))
-	}
-
-	// Unknown meter type: Save falls through to Edit, the user picks the
-	// meter and keeps the recognised value.
-	ocr.ext = &ollama.Extraction{Kind: ollama.KindMeter, Reading: f64(77), MeterType: "", Confidence: 0.8}
-	res = sendPhotoAndWait(t, tb, "file-m2", "", "Meter recognised: unknown type, reading 77")
-	waitFor(t, "ocr_confirm state", func() bool { return tb.state(t) == string(stOCRConfirm) })
-	tb.press(t, res.messageID, cbOCR+"save")
-	if tb.state(t) != string(stMeterPick) {
-		t.Fatalf("state = %q, want meter_input_pick", tb.state(t))
-	}
-	over := tb.expectLast(t, "Meter readings for March 2026")
-	if !strings.Contains(over.text, "✅ Cold water: 1234.5") {
-		t.Errorf("overview = %q", over.text)
-	}
-	tb.press(t, over.messageID, cbMtr+"pick:gas")
-	prompt := tb.expectLast(t, "Recognised on the photo: 77")
-	if !prompt.hasButton(cbMtr + "keep") {
-		t.Fatalf("prompt buttons = %v", prompt.inlineData())
-	}
-	tb.press(t, prompt.messageID, cbMtr+"keep")
-	if _, ok := tb.api.find("✅ Gas for March 2026: 77"); !ok {
-		t.Error("kept value confirmation missing")
-	}
-	rs = tb.readings(t)
-	if len(rs) != 2 || rs[1].Meter != domain.MeterGas || rs[1].Value != 77 || rs[1].Source != domain.SourceOCR || rs[1].PhotoFileID != "file-m2" {
-		t.Fatalf("readings = %+v", rs)
-	}
-	// The OCR hints do not leak into the next meter.
-	more := tb.expectLast(t, "Add another meter")
-	tb.press(t, more.messageID, cbMtr+"pick:heating")
-	prompt = tb.expectLast(t, "Enter the Heating reading")
-	if prompt.hasButton(cbMtr+"keep") || strings.Contains(prompt.text, "Recognised") {
-		t.Errorf("prefill leaked: %+v", prompt)
-	}
-	tb.text(t, "5")
-	rs = tb.readings(t)
-	if len(rs) != 3 || rs[2].Source != domain.SourceManual || rs[2].PhotoFileID != "" {
-		t.Fatalf("third reading = %+v", rs[len(rs)-1])
-	}
-
-	// Edit with a known meter type goes straight to the value prompt.
-	tb.press(t, tb.api.last().messageID, cbMtr+"cancel")
-	ocr.ext = &ollama.Extraction{Kind: ollama.KindMeter, Reading: f64(2000), MeterType: "electricity", Confidence: 0.8}
-	res = sendPhotoAndWait(t, tb, "file-m3", "", "Meter recognised: Electricity")
-	waitFor(t, "ocr_confirm state", func() bool { return tb.state(t) == string(stOCRConfirm) })
-	tb.press(t, res.messageID, cbOCR+"edit")
-	if tb.state(t) != string(stMeterValue) {
-		t.Fatalf("state = %q, want meter_input_value", tb.state(t))
-	}
-	tb.expectLast(t, "Enter the Electricity reading for March 2026")
-	tb.text(t, "2001")
-	if _, ok := tb.api.find("✅ Electricity for March 2026: 2001"); !ok {
-		t.Error("edited value confirmation missing")
-	}
-	rs = tb.readings(t)
-	if last := rs[len(rs)-1]; last.Value != 2001 || last.Source != domain.SourceOCR || last.PhotoFileID != "file-m3" {
-		t.Errorf("edited reading = %+v", last)
-	}
-	tb.press(t, tb.api.last().messageID, cbOCR+"cancel")
-}
-
-func TestPhotoFailures(t *testing.T) {
-	tb := newTestBot(t)
-	onboardWithoutInverter(t, tb)
-	ocr := setupOCR(t, tb, nil, &ollama.ModelNotFoundError{Model: "qwen2.5vl"})
-
-	res := sendPhotoAndWait(t, tb, "f1", "", "ollama pull qwen2.5vl")
-	if res.markup != nil || tb.state(t) != "" {
-		t.Errorf("error result = %+v state %q", res, tb.state(t))
-	}
-
-	ocr.err = ollama.ErrUnavailable
-	sendPhotoAndWait(t, tb, "f2", "", "Ollama server does not answer")
-	ocr.err = context.DeadlineExceeded
-	sendPhotoAndWait(t, tb, "f3", "", "took too long")
-	ocr.err = errors.New("boom")
-	sendPhotoAndWait(t, tb, "f4", "", "could not read the photo")
-
-	// Nothing usable on the photo: no dialogue, the transcription is shown.
-	ocr.err = nil
-	ocr.ext = &ollama.Extraction{Kind: ollama.KindUnknown, Text: "some handwriting"}
-	res = sendPhotoAndWait(t, tb, "f5", "", "could not find an amount or a meter reading")
-	if !strings.Contains(res.text, "some handwriting") || res.markup != nil || tb.state(t) != "" {
-		t.Errorf("nothing result = %+v state %q", res, tb.state(t))
-	}
-	ocr.ext = &ollama.Extraction{Kind: ollama.KindReceipt} // receipt without amount
-	sendPhotoAndWait(t, tb, "f6", "", "could not find an amount")
-
-	// Oversized photos are refused before the download.
-	tb.Bot.api.(*fileAPI).size = maxOCRPhotoBytes + 1
-	sendPhotoAndWait(t, tb, "f7", "", "too large")
-	tb.Bot.api.(*fileAPI).size = 0
-
-	// A download failure is reported.
-	tb.Bot.api.(*fileAPI).link = "http://127.0.0.1:1/missing.jpg"
-	sendPhotoAndWait(t, tb, "f8", "", "could not download the photo")
-
-	// Cancel on a pending confirmation.
-	tb.Bot.api.(*fileAPI).link = strings.TrimSuffix(tb.Bot.api.(*fileAPI).link, "/missing.jpg")
-}
-
-func TestPhotoWhileDialogueActive(t *testing.T) {
-	tb := newTestBot(t)
-	onboardWithoutInverter(t, tb)
-	setupOCR(t, tb, &ollama.Extraction{Kind: ollama.KindReceipt, Amount: f64(10), Currency: "UAH", Category: "gas"}, nil)
-
-	// The photo arrives while idle, but the user starts a dialogue before
-	// the model answers: the result is shown without buttons.
-	tb.Bot.deps.OCR = &slowOCR{fakeOCR: fakeOCR{enabled: true, ext: &ollama.Extraction{Kind: ollama.KindReceipt, Amount: f64(10), Currency: "UAH", Category: "gas"}}, delay: 150 * time.Millisecond}
-	tb.photo(t, "p1", "")
-	tb.expectLast(t, "Reading the photo")
-	tb.text(t, "/pay")
-	tb.press(t, tb.api.last().messageID, cbPay+"utility")
-	if tb.state(t) != string(stBillCategory) {
-		t.Fatalf("state = %q", tb.state(t))
-	}
-	var res sentMessage
-	waitFor(t, "busy result", func() bool {
-		var ok bool
-		res, ok = tb.api.find("Receipt recognised")
-		return ok
-	})
-	if res.markup != nil || !strings.Contains(res.text, "Finish the current dialogue") {
-		t.Errorf("busy result = %+v", res)
-	}
-	if tb.state(t) != string(stBillCategory) {
-		t.Errorf("the running dialogue must survive, state = %q", tb.state(t))
-	}
-
-	// A photo inside a dialogue is not OCR'd: the step repeats its question.
-	tb.photo(t, "p2", "")
-	tb.expectLast(t, "Which utility is the bill for")
-
-	// Cancel of a pending confirmation.
-	tb.text(t, "/cancel")
-	tb.Bot.deps.OCR = &fakeOCR{enabled: true, ext: &ollama.Extraction{Kind: ollama.KindMeter, Reading: f64(1), MeterType: "gas"}}
-	res = sendPhotoAndWait(t, tb, "p3", "", "Meter recognised")
-	waitFor(t, "ocr_confirm state", func() bool { return tb.state(t) == string(stOCRConfirm) })
-	tb.press(t, res.messageID, cbOCR+"cancel")
-	tb.expectLast(t, "Cancelled")
-	if tb.state(t) != "" || len(tb.readings(t)) != 0 {
-		t.Errorf("cancel: state %q readings %d", tb.state(t), len(tb.readings(t)))
-	}
-}
-
-// slowOCR delays the extraction so a dialogue can start meanwhile.
-type slowOCR struct {
-	fakeOCR
-	delay time.Duration
-}
-
-func (s *slowOCR) Extract(ctx context.Context, image []byte) (*ollama.Extraction, error) {
-	select {
-	case <-time.After(s.delay):
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	return s.fakeOCR.Extract(ctx, image)
 }

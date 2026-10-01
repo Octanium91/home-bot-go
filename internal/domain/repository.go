@@ -76,6 +76,26 @@ type MeterReadingRepository interface {
 	History(ctx context.Context, userID int64, m MeterType, limit int) ([]*MeterReading, error)
 }
 
+// PhotoRepository keeps the photos sent to the bot: stored first, read in
+// the background (a queue served oldest first), then confirmed by the user.
+type PhotoRepository interface {
+	// Create stores p and sets p.ID, CreatedAt and UpdatedAt.
+	Create(ctx context.Context, p *Photo) error
+	// Get returns a photo of the user (ErrNotFound for anyone else's).
+	Get(ctx context.Context, userID, id int64) (*Photo, error)
+	// Update saves every mutable field of p and refreshes UpdatedAt
+	// (ErrNotFound when the photo was deleted).
+	Update(ctx context.Context, p *Photo) error
+	// Claim moves the oldest queued photo to PhotoReading and returns it;
+	// ErrNotFound when the queue is empty.
+	Claim(ctx context.Context) (*Photo, error)
+	// Requeue moves the photos left in PhotoReading (the bot stopped while
+	// reading them) back to the queue and returns how many there were.
+	Requeue(ctx context.Context) (int64, error)
+	// Delete removes a photo of the user.
+	Delete(ctx context.Context, userID, id int64) error
+}
+
 // ReminderLogRepository is the idempotency ledger of the scheduler.
 type ReminderLogRepository interface {
 	WasSent(ctx context.Context, userID int64, kind ReminderKind, p Period, stage ReminderStage) (bool, error)
@@ -182,6 +202,8 @@ type Repositories struct {
 	// Journal is the house event journal; nil disables recording (tests).
 	// The inverter events of InverterEvents are part of it.
 	Journal JournalRepository
+	// Photos is the queue of photos to read and confirm.
+	Photos PhotoRepository
 }
 
 // InlineButton is a Telegram-agnostic description of an inline keyboard button.

@@ -1,4 +1,4 @@
-package ollama
+package ocr
 
 import (
 	"errors"
@@ -236,7 +236,7 @@ func TestParseExtraction(t *testing.T) {
 
 	t.Run("full receipt", func(t *testing.T) {
 		t.Parallel()
-		ext, err := parseExtraction(`{"kind":"receipt","amount":99.9,"currency":"EUR","date":"2024-12-01","category":"internet","reading":null,"meter_type":null,"confidence":1,"text":"  ISP invoice  "}`)
+		ext, err := Parse(`{"kind":"receipt","amount":99.9,"currency":"EUR","date":"2024-12-01","category":"internet","reading":null,"meter_type":null,"confidence":1,"text":"  ISP invoice  "}`)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -249,7 +249,7 @@ func TestParseExtraction(t *testing.T) {
 
 	t.Run("explicit unknown is kept", func(t *testing.T) {
 		t.Parallel()
-		ext, err := parseExtraction(`{"kind":"unknown","amount":12,"reading":null}`)
+		ext, err := Parse(`{"kind":"unknown","amount":12,"reading":null}`)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -260,7 +260,7 @@ func TestParseExtraction(t *testing.T) {
 
 	t.Run("kind inferred from amount", func(t *testing.T) {
 		t.Parallel()
-		ext, err := parseExtraction(`{"amount":"120,00"}`)
+		ext, err := Parse(`{"amount":"120,00"}`)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -271,7 +271,7 @@ func TestParseExtraction(t *testing.T) {
 
 	t.Run("kind inferred from meter type", func(t *testing.T) {
 		t.Parallel()
-		ext, err := parseExtraction(`{"kind":"photo","amount":5,"reading":5,"meter_type":"gas"}`)
+		ext, err := Parse(`{"kind":"photo","amount":5,"reading":5,"meter_type":"gas"}`)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -282,7 +282,7 @@ func TestParseExtraction(t *testing.T) {
 
 	t.Run("nothing usable", func(t *testing.T) {
 		t.Parallel()
-		ext, err := parseExtraction(`{}`)
+		ext, err := Parse(`{}`)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -293,7 +293,7 @@ func TestParseExtraction(t *testing.T) {
 
 	t.Run("odd field types do not fail", func(t *testing.T) {
 		t.Parallel()
-		ext, err := parseExtraction(`{"kind":1,"amount":[1],"currency":true,"date":{"x":1},"reading":{"v":1},"confidence":"high","text":42}`)
+		ext, err := Parse(`{"kind":1,"amount":[1],"currency":true,"date":{"x":1},"reading":{"v":1},"confidence":"high","text":42}`)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -305,7 +305,7 @@ func TestParseExtraction(t *testing.T) {
 	t.Run("long text is capped", func(t *testing.T) {
 		t.Parallel()
 		long := strings.Repeat("я", maxTextRunes+50)
-		ext, err := parseExtraction(`{"text":"` + long + `"}`)
+		ext, err := Parse(`{"text":"` + long + `"}`)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -316,7 +316,7 @@ func TestParseExtraction(t *testing.T) {
 
 	t.Run("no json", func(t *testing.T) {
 		t.Parallel()
-		_, err := parseExtraction("cannot read")
+		_, err := Parse("cannot read")
 		if !errors.Is(err, ErrInvalidResponse) {
 			t.Errorf("got %v want ErrInvalidResponse", err)
 		}
@@ -324,7 +324,7 @@ func TestParseExtraction(t *testing.T) {
 
 	t.Run("broken json", func(t *testing.T) {
 		t.Parallel()
-		_, err := parseExtraction(`{"kind": receipt}`)
+		_, err := Parse(`{"kind": receipt}`)
 		if !errors.Is(err, ErrInvalidResponse) {
 			t.Errorf("got %v want ErrInvalidResponse", err)
 		}

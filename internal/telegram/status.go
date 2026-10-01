@@ -52,7 +52,8 @@ func (b *Bot) cbHome(ctx context.Context, c *call, arg string) {
 }
 
 // homeStatus renders the status of the home: the connection, the rent and
-// the meter readings of the period that matters now, then a short block per
+// the meter readings of the period that matters now (no line for a home
+// without meters), then a short block per
 // inverter (grid, sun, battery, load, temperature). With refresh every
 // enabled inverter is read first; a failed read is noted under it.
 func (b *Bot) homeStatus(ctx context.Context, c *call, refresh bool) (string, *models.InlineKeyboardMarkup, error) {
@@ -74,11 +75,13 @@ func (b *Bot) homeStatus(ctx context.Context, c *call, refresh bool) (string, *m
 		}
 		lines = append(lines, b.rentLine(lang, rent))
 	}
-	meters, err := b.deps.Meters.Upcoming(ctx, c.user, settings, now)
-	if err != nil {
-		return "", nil, err
+	if len(settings.Meters) > 0 {
+		meters, err := b.deps.Meters.Upcoming(ctx, c.user, settings, now)
+		if err != nil {
+			return "", nil, err
+		}
+		lines = append(lines, b.metersLine(lang, meters))
 	}
-	lines = append(lines, b.metersLine(lang, meters))
 
 	if len(invs) == 0 {
 		lines = append(lines, "", b.t(lang, "bot.status.no_inverters"))

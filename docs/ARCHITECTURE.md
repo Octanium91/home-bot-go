@@ -24,8 +24,9 @@ bills, reports) and monitors solar/hybrid inverters on the local network.
 ├──────────────────────────────────────────────────────────────────────┤
 │ SERVICES                                                             │
 │  internal/service             Home, Rent, Meters, Bills, Reports,    │
-│                               Inverters (business rules)             │
-│  internal/ollama              OCR client                             │
+│                               Inverters, Photos (business rules)     │
+│  internal/ocr                 photo reading: prompt, parsing, chain  │
+│  internal/ollama, gemini      the photo readers (ocr.Reader)         │
 │  internal/inverter/discovery  LAN scanner (domain.Scanner)           │
 │  internal/inverter/driver     driver factory (domain.DriverFactory)  │
 │  internal/inverter/deye       Deye register profiles → Telemetry     │
@@ -55,10 +56,11 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 |-------|---------|
 | `users` | Telegram user, chat id, language, time zone, `onboarded` flag |
 | `locations` | city + address (1:1 with user) |
-| `home_settings` | rent amount (minor units) / currency / due day / remind-days, meter day / remind-days, notify hour, history retention (`history_months`, 1..24, default 3) |
+| `home_settings` | rent amount (minor units) / currency / due day / remind-days, meter day / remind-days, the meters of the home (`meters`, all five by default; empty: no readings), notify hour, history retention (`history_months`, 1..24, default 3), the photo readers (`ocr_ollama_*`, `ocr_gemini_*`: switches, address, models, the Gemini key) |
 | `dialog_states` | persisted FSM session (`state`, `data JSONB`) — the "onboarding params" while the wizard runs |
 | `payments` | rent payments and utility bills; `period` = first day of covered month |
 | `meter_readings` | one row per meter per period; `submitted_at` set on confirmation |
+| `photos` | every photo sent to the bot with its downloaded copy, the queue of the background reader (`status`), the value read and by whom, the reading recorded from it (§6) |
 | `reminder_log` | idempotency ledger `(user, kind, period, stage)` for the scheduler |
 | `inverters` | host/port/protocol/logger serial, rated power (+ source), thresholds, enabled |
 | `inverter_alerts` | `(inverter_id, event) → enabled` toggles |
@@ -204,42 +206,95 @@ missed while it was down), it evaluates:
   the previous month is overdue; `service.Rent` applies the same rule to
   `/pay`. Each message carries "Paid" (`rent:paid:<YYYY-MM>`) and "Later"
   (`rent:later:<YYYY-MM>`) buttons.
-* **Meters** — for the current and next period: `before` (3 days by default)
-  and `due`, until readings for the period are marked submitted. Buttons:
+* **Meters** — for the current and next period, in a home with meters:
+  `before` (3 days by default) and `due`, until readings for the period are
+  marked submitted. Buttons:
   "Enter readings" (`meter:enter:<YYYY-MM>`) and "Already submitted"
   (`meter:submit:<YYYY-MM>`).
 
 `reminder_log` guarantees at-most-once delivery per `(user, kind, period, stage)`,
 which is what makes the at-or-after rule and the repeated passes safe.
 
-## 6. OCR (`internal/ollama`)
+## 6. Photos (`internal/telegram/photos.go`, `internal/ocr`, `internal/ollama`, `internal/gemini`)
 
-Photo → `GetFile` → download → `POST {OLLAMA_URL}/api/generate` with
-`images:[base64]`, `format: <json schema>` and a prompt asking for
-`{kind: receipt|meter, amount, currency, date, category, reading, meter_type}`.
-The bot shows the extracted values with **Save / Edit / Cancel** buttons. When
-`OLLAMA_URL` is empty the feature is disabled and photos get a hint message.
+**Stored first.** Every photo is a `photos` row before anything else
+happens: the Telegram file id, the user's message and the bot's progress
+message (a reply to the photo), the purpose (`auto`: meter or receipt, the
+reader tells; `meter`: sent in the meter dialogue, with its meter when the
+dialogue asked for one) and the month (the current one; the dialogue's
+month in `/meters`). A meter reading always waits for the user's check.
+
+**Read in the background.** One worker (`runPhotos`) serves the queue
+oldest first, one photo at a time (a local GPU reads one image at a time
+anyway): it downloads the photo once and keeps the copy (`image`), then
+`ocr.ReadChain` asks the readers of the user in turn, the first usable
+answer wins:
+
+1. **Ollama** (`internal/ollama`): `POST {url}/api/generate` with the image,
+   the prompt and the JSON schema of the answer (`format`, structured
+   outputs). Address and model come from the user's settings or default to
+   `OLLAMA_URL` / `OLLAMA_MODEL`.
+2. **Gemini** (`internal/gemini`): `POST
+   /v1beta/models/{model}:generateContent` with the image inline and
+   `responseMimeType: application/json`, the key in `x-goog-api-key` (never
+   in the URL). Default model `gemini-3.5-flash`.
+
+A reader that fails (unreachable, model missing, key refused, quota,
+timeout, no usable answer) hands the photo to the next one; the reasons are
+kept (`failures`, `reader:reason`) and shown. A download that fails because
+Telegram is unreachable puts the photo back in the queue; photos left in
+`reading` by a restart are queued again at start-up. `ocr.Prompt` tells the
+model what is known: that the photo shows a meter, which meters the home
+has.
+
+**Checked by the user.** The progress message becomes the photo's card,
+its buttons carry the photo id (`pho:<action>:<id>[:<arg>]`), so any number
+of photos can wait at once:
+
+* **review** (a value was read): meter, value, month, the previous reading
+  and the consumption, warnings (lower than before, the month already has a
+  value, low confidence), who read it. ✅ records the value (`source ocr`,
+  the photo's file id attached), ✏️ asks for the right one (`photo_value`
+  dialogue, `source manual`), the meter and the month (previous / current)
+  can be changed, and Gemini can read the photo again (a failed second
+  opinion keeps the first value).
+* **manual** (nobody read it, or both readers are off): the reasons, the
+  meter to pick and the value to type; "Try again" when a reader is set up.
+* A **receipt** goes to the bill confirmation (`ocr_confirm`: Save / Edit /
+  Cancel, `ocr.go`); its copy of the photo is dropped.
+
+The actions run under the per-user lock, so a double tap records once. Once
+every meter of the home has a value for the month, the summary with the
+"submitted" button follows.
+
+**Settings.** `/settings` → 🔢 picks the meters of the home (the meter
+dialogue, the reminders, the home status and the readers only deal with
+those); → 📷 switches Ollama and Gemini, sets the Ollama address / model, the
+Gemini key (its message is deleted as soon as it is read, it is only shown
+masked) and model, and checks the readers (`Reader.Check`: the Ollama model
+is pulled, the key is accepted).
 
 ## 7. Constructor contract (what `internal/app` calls)
 
 | Package | Signature |
 |---------|-----------|
 | `postgres` | `Connect(ctx, dsn) (*pgxpool.Pool, error)`; `Migrate(ctx, pool) error`; `NewRepositories(pool) *domain.Repositories` |
-| `service` | `NewHome(repos, defaultTZ) *Home`; `NewRent(repos) *Rent`; `NewMeters(repos) *Meters`; `NewBills(repos) *Bills`; `NewReports(repos) *Reports`; `NewInverters(repos, domain.Scanner, domain.DriverFactory) *Inverters` |
+| `service` | `NewHome(repos, defaultTZ) *Home`; `NewRent(repos) *Rent`; `NewMeters(repos) *Meters`; `NewBills(repos) *Bills`; `NewReports(repos) *Reports`; `NewInverters(repos, domain.Scanner, domain.DriverFactory) *Inverters`; `NewPhotos(repos, *Meters) *Photos` |
 | `discovery` | `New(Config{Subnets, Ports, Timeout, Concurrency, Logger}) *Scanner` (implements `domain.Scanner`) |
 | `driver` | `Open(ctx, *domain.Inverter) (domain.Driver, error)` |
 | `monitor` | `New(repos, *i18n.Translator, domain.DriverFactory, domain.MonitorConfig, *slog.Logger) *Monitor`; `SetNotifier(domain.Notifier)`; `Run(ctx) error`; `Reload(ctx) error`; `State(inverterID) (*domain.InverterState, bool)`; `Refresh(ctx, inverterID) (*domain.Telemetry, error)`; `FormatStatus(tr, lang, inv, state) string` |
-| `ollama` | `New(baseURL, model, timeout) *Client`; `Enabled() bool`; `Extract(ctx, image []byte) (*Extraction, error)` |
+| `ollama` | `New(baseURL, model, timeout) *Client` (an `ocr.Reader`: `Read(ctx, ocr.Request) (*ocr.Extraction, error)`, `Check(ctx) error`) |
+| `gemini` | `New(apiKey, model, timeout) *Client` (an `ocr.Reader`) |
 | `scheduler` | `New(repos, *i18n.Translator, domain.Notifier, *slog.Logger) *Scheduler`; `Run(ctx) error`; `RunOnce(ctx, now time.Time) error` |
-| `telegram` | `New(*config.Config, Deps) (*Bot, error)`; `RecordStartup(ctx)`; `Run(ctx) error`; `*Bot` implements `domain.Notifier`. `Deps.Monitor` / `Deps.OCR` are small interfaces satisfied by `*monitor.Monitor` / `*ollama.Client` |
+| `telegram` | `New(*config.Config, Deps) (*Bot, error)`; `RecordStartup(ctx)`; `Run(ctx) error`; `*Bot` implements `domain.Notifier`. `Deps.Monitor` is satisfied by `*monitor.Monitor`; `Deps.Readers` (`ReaderFactory`: `Ollama(url, model)`, `Gemini(key, model)`) creates the photo readers of a user |
 | `journal` | `Record(ctx, domain.JournalRepository, domain.JournalEntry)`; `NewPruner(domain.JournalRepository, *slog.Logger) *Pruner`; `Run(ctx) error` |
 
 Wiring order in `app.Run`: repositories → translator → scanner, driver
-factory, monitor → services → Ollama client → Telegram bot (receives the
-monitor and the OCR client) → `monitor.SetNotifier(bot)` → scheduler (with
+factory, monitor → services → Telegram bot (receives the monitor, the photo
+service and the reader factory) → `monitor.SetNotifier(bot)` → scheduler (with
 the bot as notifier) → `bot.RecordStartup` (before any worker, see §10) →
-`errgroup` running `bot.Run`, `monitor.Run`, `scheduler.Run` and the journal
-pruner's `Run`; each returns
+`errgroup` running `bot.Run` (which also runs the photo worker),
+`monitor.Run`, `scheduler.Run` and the journal pruner's `Run`; each returns
 nil on context cancellation.
 
 ## 8. i18n
@@ -250,7 +305,7 @@ nil on context cancellation.
 |-------------|-------|
 | `core.*` | shared enums (currencies, categories, meters, event names) |
 | `bot.*` | Telegram core: commands, wizard, discovery, settings, status |
-| `finance.*` | Telegram finance dialogues: rent, bills, meters, reports, OCR |
+| `finance.*` | Telegram finance dialogues: rent, bills, meters, reports, photos |
 | `notify.*` | scheduler reminders (also month names / date format reused by the bot) |
 | `inverter.*` | monitor alert messages, status output |
 
@@ -323,7 +378,8 @@ repository is a no-op, a failure is logged).
 | `connectivity` | `telegram_offline` / `telegram_online` | telegram link watcher | `error` / `since`, `minutes` |
 | `connectivity` | `bot_down` (at the time the bot stopped) | telegram `RecordStartup` | `until`, `minutes` |
 | `reminder` | `reminder_sent` | scheduler | `kind`, `period`, `stage` |
-| `finance` | `rent_paid`, `bill_added`, `payment_deleted`, `meter_reading`, `meters_submitted` | services Rent, Bills, Meters | amounts in minor units, currency, period, meter, value, source |
+| `finance` | `rent_paid`, `bill_added`, `payment_deleted`, `meter_reading`, `meters_submitted` | services Rent, Bills, Meters | amounts in minor units, currency, period, meter, value, source (`ocr`: confirmed as read from a photo, `manual`: typed) |
+| `finance` | `photo_read` (every read of a photo, failed ones included) | service Photos | `photo_id`, `purpose`, `kind`, `period`, `reader`, `model`, `meter`, `value`, `failures` (`reader:reason`), `seconds` |
 | `device` | `inverter_added`, `inverter_removed`, `inverter_enabled`, `inverter_disabled` | service Inverters | name, address, protocol, rated power |
 
 **Rule: every new kind of event must be recorded in the journal** (add a
@@ -353,9 +409,10 @@ One message with the state of the home, refreshed in place by its button
   `Rent.Upcoming`, which moves on to the next unpaid month for `/pay`), the
   next one when the current month fell due before the user registered:
   paid / due in N days / due today / N days overdue.
-* **Meter readings**: the period of `Meters.Upcoming` (the previous month
-  while overdue, otherwise the current one; a month whose day lies before
-  the user registered is not tracked): submitted / due / overdue.
+* **Meter readings** (skipped for a home without meters): the period of
+  `Meters.Upcoming` (the previous month while overdue, otherwise the current
+  one; a month whose day lies before the user registered is not tracked):
+  submitted / due / overdue.
 * **Inverters**: one `monitor.FormatBrief` block each (name, grid, sun,
   battery, load, temperature; "offline, last seen" instead of stale values),
   "paused" for disabled ones, a note when the refresh read failed.

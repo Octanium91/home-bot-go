@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -103,7 +104,7 @@ func TestHomeSettingsDefaultsAndValidation(t *testing.T) {
 		t.Fatalf("Settings: %v", err)
 	}
 	def := domain.DefaultHomeSettings(u.ID)
-	if *s != *def {
+	if !reflect.DeepEqual(s, def) {
 		t.Fatalf("Settings before wizard = %+v, want defaults %+v", s, def)
 	}
 
@@ -129,6 +130,24 @@ func TestHomeSettingsDefaultsAndValidation(t *testing.T) {
 		{"meter remind 40", func(s *domain.HomeSettings) { s.MeterRemindDays = 40 }, ReasonMeterRemindDays},
 		{"notify hour 24", func(s *domain.HomeSettings) { s.NotifyHour = 24 }, ReasonNotifyHour},
 		{"notify hour -1", func(s *domain.HomeSettings) { s.NotifyHour = -1 }, ReasonNotifyHour},
+		{"no meters ok", func(s *domain.HomeSettings) { s.Meters = nil }, ""},
+		{"two meters ok", func(s *domain.HomeSettings) {
+			s.Meters = []domain.MeterType{domain.MeterElectricity, domain.MeterColdWater}
+		}, ""},
+		{"unknown meter", func(s *domain.HomeSettings) { s.Meters = []domain.MeterType{"steam"} }, ReasonMeter},
+		{"duplicate meter", func(s *domain.HomeSettings) {
+			s.Meters = []domain.MeterType{domain.MeterGas, domain.MeterGas}
+		}, ReasonMeter},
+		{"ollama url ok", func(s *domain.HomeSettings) { s.OCR.OllamaURL = "http://192.168.1.5:11434" }, ""},
+		{"ollama url without scheme", func(s *domain.HomeSettings) { s.OCR.OllamaURL = "192.168.1.5:11434" }, ReasonURL},
+		{"ollama url ftp", func(s *domain.HomeSettings) { s.OCR.OllamaURL = "ftp://host" }, ReasonURL},
+		{"model with a space", func(s *domain.HomeSettings) { s.OCR.OllamaModel = "qwen 2.5" }, ReasonModel},
+		{"gemini on without key", func(s *domain.HomeSettings) { s.OCR.GeminiEnabled = true }, ReasonAPIKey},
+		{"short key", func(s *domain.HomeSettings) { s.OCR.GeminiKey = "abc" }, ReasonAPIKey},
+		{"key with a space", func(s *domain.HomeSettings) { s.OCR.GeminiKey = "AIzaSyA 1234567890abcdefgh" }, ReasonAPIKey},
+		{"gemini ok", func(s *domain.HomeSettings) {
+			s.OCR = domain.OCRSettings{GeminiEnabled: true, GeminiKey: "AIzaSyA1234567890abcdefghijklmnopqrstu", GeminiModel: "gemini-3.5-flash"}
+		}, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

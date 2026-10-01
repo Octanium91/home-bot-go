@@ -1,19 +1,16 @@
 // Package ollama is a small client for the REST API of a local Ollama
-// instance. The bot uses it to run OCR-like extraction on photos of utility
-// receipts and utility meters with a vision model (qwen2.5vl,
-// llama3.2-vision, minicpm-v, ...).
+// instance, the primary photo reader of the bot (ocr.Reader): it reads
+// photos of utility receipts and utility meters with a vision model
+// (qwen2.5vl, gemma3, llama3.2-vision, minicpm-v, ...).
 //
-// The integration is optional: a Client created with an empty base URL
-// reports Enabled() == false and every request returns
-// domain.ErrFeatureDisabled, so the application can wire the client
-// unconditionally and only branch on Enabled when a photo arrives.
+// A Client created with an empty base URL reports Enabled() == false and
+// every request returns domain.ErrFeatureDisabled.
 //
-// Extract sends one image to POST {baseURL}/api/generate together with a
-// JSON schema in the "format" field (Ollama structured outputs) and a prompt
-// describing the expected fields. The model reply is parsed tolerantly (see
-// parse.go) because smaller models occasionally wrap the JSON in Markdown
-// fences, return numbers as strings with comma decimals or write dates as
-// DD.MM.YYYY.
+// Read sends one image to POST {baseURL}/api/generate together with a JSON
+// schema in the "format" field (Ollama structured outputs) and the prompt of
+// package ocr. The model reply is parsed tolerantly (ocr.Parse) because
+// smaller models occasionally wrap the JSON in Markdown fences, return
+// numbers as strings with comma decimals or write dates as DD.MM.YYYY.
 //
 // Errors:
 //
@@ -27,6 +24,8 @@
 //     exceeded the configured timeout or the caller's context ended.
 //   - ErrInvalidResponse: the model answered with something that is not a
 //     JSON object.
+//
+// The sentinels are those of package ocr, shared with the other readers.
 package ollama
 
 import (
@@ -43,6 +42,7 @@ import (
 	"time"
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
+	"github.com/Octanium91/home-bot-go/internal/ocr"
 )
 
 const (
@@ -57,16 +57,16 @@ const (
 	maxResponseBytes = 8 << 20
 )
 
-// Sentinel errors. Test them with errors.Is.
+// Sentinel errors (those of package ocr). Test them with errors.Is.
 var (
 	// ErrModelNotFound is returned (wrapped in *ModelNotFoundError) when
 	// Ollama reports that the configured model is not pulled.
-	ErrModelNotFound = errors.New("ollama: model not found")
+	ErrModelNotFound = ocr.ErrModelNotFound
 	// ErrUnavailable is returned when the Ollama server cannot be reached.
-	ErrUnavailable = errors.New("ollama: server unavailable")
+	ErrUnavailable = ocr.ErrUnavailable
 	// ErrInvalidResponse is returned when the model reply contains no JSON
 	// object that can be decoded into an Extraction.
-	ErrInvalidResponse = errors.New("ollama: invalid model response")
+	ErrInvalidResponse = ocr.ErrInvalidResponse
 )
 
 // ModelNotFoundError reports that Ollama has no model with the configured
@@ -135,9 +135,15 @@ func New(baseURL, model string, timeout time.Duration) *Client {
 	}
 }
 
-// Enabled reports whether a base URL is configured. When false, Extract,
-// Ping and Models return domain.ErrFeatureDisabled.
+// Client is a photo reader.
+var _ ocr.Reader = (*Client)(nil)
+
+// Enabled reports whether a base URL is configured. When false, Read,
+// Check, Ping and Models return domain.ErrFeatureDisabled.
 func (c *Client) Enabled() bool { return c != nil && c.baseURL != "" }
+
+// Name implements ocr.Reader.
+func (c *Client) Name() string { return ocr.ReaderOllama }
 
 // Model returns the configured model name.
 func (c *Client) Model() string { return c.model }
@@ -201,6 +207,19 @@ func (c *Client) Models(ctx context.Context) ([]string, error) {
 		}
 	}
 	return names, nil
+}
+
+// Check implements ocr.Reader: the server answers and has the model
+// (*ModelNotFoundError otherwise).
+func (c *Client) Check(ctx context.Context) error {
+	ok, err := c.HasModel(ctx)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return &ModelNotFoundError{Model: c.model}
+	}
+	return nil
 }
 
 // HasModel reports whether the configured model is pulled on the server.
@@ -268,24 +287,25 @@ type generateResponse struct {
 	Error string `json:"error"`
 }
 
-// Extract sends the image (JPEG/PNG bytes as downloaded from Telegram) to the
-// vision model and returns the structured result. The returned Extraction is
-// never nil when err is nil, but every field may be empty when the model
-// could not read the photo (Kind == KindUnknown).
-func (c *Client) Extract(ctx context.Context, image []byte) (*Extraction, error) {
+// Read implements ocr.Reader: it sends the image (JPEG/PNG bytes as
+// downloaded from Telegram) to the vision model and returns the structured
+// result. The returned Extraction is never nil when err is nil, but every
+// field may be empty when the model could not read the photo
+// (Kind == ocr.KindUnknown).
+func (c *Client) Read(ctx context.Context, r ocr.Request) (*ocr.Extraction, error) {
 	if !c.Enabled() {
 		return nil, domain.ErrFeatureDisabled
 	}
-	if len(image) == 0 {
+	if len(r.Image) == 0 {
 		return nil, fmt.Errorf("%w: empty image", domain.ErrValidation)
 	}
 
 	req := generateRequest{
 		Model:   c.model,
-		Prompt:  extractionPrompt,
-		Images:  []string{base64.StdEncoding.EncodeToString(image)},
+		Prompt:  ocr.Prompt(r),
+		Images:  []string{base64.StdEncoding.EncodeToString(r.Image)},
 		Stream:  false,
-		Format:  extractionSchema,
+		Format:  ocr.Schema,
 		Options: generateOptions{Temperature: 0},
 	}
 
@@ -306,7 +326,7 @@ func (c *Client) Extract(ctx context.Context, image []byte) (*Extraction, error)
 		return nil, c.apiError(status, gr.Error)
 	}
 
-	ext, err := parseExtraction(gr.Response)
+	ext, err := ocr.Parse(gr.Response)
 	if err != nil {
 		return nil, err
 	}

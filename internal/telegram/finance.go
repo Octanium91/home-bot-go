@@ -28,7 +28,9 @@ import (
 //   - bills.go      utility bill entry (bill_* states);
 //   - meters.go     meter readings (meter_input_* states);
 //   - reports.go    /current_month, /report and the reports menu;
-//   - ocr.go        receipt / meter photos through Ollama (ocr_confirm).
+//   - photos.go     photos: stored, read in the background, then checked
+//     (photo_value);
+//   - ocr.go        receipts read from photos (ocr_confirm).
 //
 // Every user-facing string of these files lives in the "finance.*" area of
 // the i18n catalogues (internal/i18n/locales/finance.<lang>.json).
@@ -48,7 +50,10 @@ const (
 	stMeterPick  fsm.State = "meter_input_pick"
 	stMeterValue fsm.State = "meter_input_value"
 
-	// --- OCR confirmation (ocr.go) ------------------------------------------
+	// --- photos (photos.go): the value of a photo typed by the user ---------
+	stPhotoValue fsm.State = "photo_value"
+
+	// --- OCR confirmation of a receipt (ocr.go) -----------------------------
 	stOCRConfirm fsm.State = "ocr_confirm"
 )
 
@@ -72,22 +77,20 @@ const (
 	// bill_rent_amount to its confirmation.
 	keyPaidAmount = "paid_amount"
 
-	keyMeter        = "meter"         // domain.MeterType being entered
-	keyMeterSource  = "meter_source"  // domain.PaymentSource of the next reading
-	keyMeterPhoto   = "meter_photo"   // Telegram file id of the OCR photo
-	keyMeterPrefill = "meter_prefill" // value recognised by OCR (float64)
+	keyMeter = "meter" // domain.MeterType being entered
 	// keyAutoSubmit makes the Finish step confirm the submission right away
 	// (used when "Already submitted" was pressed before any reading existed).
 	keyAutoSubmit = "auto_submit"
 
-	// OCR extraction pending in ocr_confirm.
-	keyOCRKind     = "ocr_kind"     // ollama.KindReceipt | ollama.KindMeter
+	// keyPhoto is the photo whose value photo_value asks for.
+	keyPhoto = "photo"
+
+	// Receipt pending in ocr_confirm.
+	keyOCRKind     = "ocr_kind"     // ocr.KindReceipt
 	keyOCRAmount   = "ocr_amount"   // minor units
 	keyOCRCurrency = "ocr_currency" // ISO code ("" = home currency)
 	keyOCRCategory = "ocr_category" // domain.UtilityCategory ("" = other)
 	keyOCRDate     = "ocr_date"     // "2006-01-02" ("" = today)
-	keyOCRReading  = "ocr_reading"  // meter value
-	keyOCRMeter    = "ocr_meter"    // domain.MeterType ("" = unknown)
 	keyOCRFile     = "ocr_file"     // Telegram file id of the photo
 	keyOCRNote     = "ocr_note"     // photo caption, stored as the bill note
 	// keyOCRMsg is the id of the message that carries the live Save / Edit /
@@ -100,6 +103,7 @@ const (
 func (b *Bot) registerFinanceStates() {
 	b.registerBillStates()
 	b.registerMeterStates()
+	b.fsm.Register(stPhotoValue, b.withCall(b.stPhotoValue))
 	b.fsm.Register(stOCRConfirm, b.withCall(b.stOCRConfirm))
 }
 
@@ -118,6 +122,7 @@ func (b *Bot) registerFinanceCallbacks() {
 	b.callbacks.add(cbPay, b.cbPay, false)
 	b.callbacks.add(cbMtr, b.cbMeters, false)
 	b.callbacks.add(cbOCR, b.cbOCR, false)
+	b.callbacks.add(cbPhoto, b.cbPhoto, false)
 }
 
 // cbOCR routes "ocr:<save|edit|cancel>": all of them belong to the

@@ -74,7 +74,31 @@ type HomeSettings struct {
 	// are kept (MinHistoryMonths..MaxHistoryMonths).
 	HistoryMonths int
 
+	// Meters are the meters of the home, in MeterTypes order: readings are
+	// asked for, reminded about and read from photos for these only. Empty
+	// means the home submits no meter readings at all.
+	Meters []MeterType
+
+	// OCR selects who reads the photos of meters and receipts.
+	OCR OCRSettings
+
 	UpdatedAt time.Time
+}
+
+// OCRSettings selects the photo readers: the local Ollama server first, then
+// the Gemini API as the fallback. Either may be switched off; with both off
+// the values on the photos are typed by hand. Empty URL and model names
+// mean the defaults of the server (OLLAMA_URL, OLLAMA_MODEL) and of the
+// Gemini client.
+type OCRSettings struct {
+	OllamaEnabled bool
+	OllamaURL     string
+	OllamaModel   string
+	GeminiEnabled bool
+	// GeminiKey is the Gemini API key: a secret, never logged and only
+	// shown masked.
+	GeminiKey   string
+	GeminiModel string
 }
 
 // History retention bounds, in months.
@@ -95,7 +119,31 @@ func DefaultHomeSettings(userID int64) *HomeSettings {
 		MeterRemindDays: 3,
 		NotifyHour:      9,
 		HistoryMonths:   DefaultHistoryMonths,
+		Meters:          append([]MeterType(nil), MeterTypes...),
+		OCR:             OCRSettings{OllamaEnabled: true},
 	}
+}
+
+// HasMeter reports whether m is one of the meters of the home.
+func (s *HomeSettings) HasMeter(m MeterType) bool {
+	for _, x := range s.Meters {
+		if x == m {
+			return true
+		}
+	}
+	return false
+}
+
+// SetMeter adds m to the meters of the home or removes it, keeping the
+// MeterTypes order.
+func (s *HomeSettings) SetMeter(m MeterType, on bool) {
+	out := make([]MeterType, 0, len(MeterTypes))
+	for _, x := range MeterTypes {
+		if (x == m && on) || (x != m && s.HasMeter(x)) {
+			out = append(out, x)
+		}
+	}
+	s.Meters = out
 }
 
 // RentDueDate returns the rent due date for the period in loc.

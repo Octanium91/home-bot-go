@@ -303,6 +303,21 @@ func TestNothingSentWhenRentPaid(t *testing.T) {
 	}
 }
 
+// TestNoMetersNoReminders: a home without meters submits no readings, so
+// it gets no meter reminders.
+func TestNoMetersNoReminders(t *testing.T) {
+	s := metersOnly(31, 3, 9)
+	s.Meters = nil
+	f := newFixture(t, domain.LangEN, s)
+	f.onboardedOn(2026, time.September, 20)
+	for _, day := range []int{27, 30} {
+		run(t, f, at(t, "Europe/Kyiv", 2026, time.September, day, 9, 0))
+	}
+	if msgs := f.notifier.messages(); len(msgs) != 0 {
+		t.Fatalf("sent %+v, want nothing", msgs)
+	}
+}
+
 func TestMetersBeforeDueAndSubmitted(t *testing.T) {
 	f := newFixture(t, domain.LangEN, metersOnly(31, 3, 9))
 	f.onboardedOn(2026, time.September, 20)
@@ -393,6 +408,7 @@ func TestRentAndMetersOnTheSameDay(t *testing.T) {
 		RentDay: 30, RentRemindDays: 0,
 		MeterDay: 31, MeterRemindDays: 0,
 		NotifyHour: 9,
+		Meters:     []domain.MeterType{domain.MeterElectricity},
 	}
 	f := newFixture(t, domain.LangEN, s)
 	f.onboardedOn(2026, time.September, 1)

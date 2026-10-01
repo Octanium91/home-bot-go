@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -359,6 +360,9 @@ func TestFinanceReferencedKeysExist(t *testing.T) {
 	}
 	re := regexp.MustCompile(`"(finance\.[a-z0-9_.]+)"`)
 	refs := map[string]struct{}{}
+	// Ids composed at run time ("finance.photo_fail." + reason) count as
+	// used through their prefix.
+	var families []string
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
 			continue
@@ -369,6 +373,7 @@ func TestFinanceReferencedKeysExist(t *testing.T) {
 		}
 		for _, m := range re.FindAllStringSubmatch(string(src), -1) {
 			if strings.HasSuffix(m[1], ".") {
+				families = append(families, m[1])
 				continue
 			}
 			refs[m[1]] = struct{}{}
@@ -394,9 +399,10 @@ func TestFinanceReferencedKeysExist(t *testing.T) {
 	}
 	// Every catalogue key is used somewhere (no dead translations).
 	for k := range en {
-		if _, ok := refs[k]; !ok {
-			t.Errorf("catalogue key %q is not referenced from Go", k)
+		if _, ok := refs[k]; ok || slices.ContainsFunc(families, func(f string) bool { return strings.HasPrefix(k, f) }) {
+			continue
 		}
+		t.Errorf("catalogue key %q is not referenced from Go", k)
 	}
 }
 
@@ -442,10 +448,20 @@ func TestFinanceTemplatesRender(t *testing.T) {
 		"finance.report_month_line":     {"Period": "p", "Amount": "a"},
 		"finance.report_average":        {"Amount": "a"},
 		"finance.report_other":          {"Currency": "UAH"},
-		"finance.ocr_model_missing":     {"Model": "m"},
 		"finance.ocr_receipt":           {"Amount": "a", "Category": "c", "Date": "d"},
-		"finance.ocr_meter":             {"Meter": "m", "Value": "v", "Period": "p"},
 		"finance.ocr_currency_mismatch": {"Recognised": "UAH", "Home": "USD"},
+		"finance.btn_period":            {"Period": "p"},
+		"finance.photo_rereading":       {"Reader": "r"},
+		"finance.photo_done":            {"Period": "p"},
+		"finance.photo_review":          {"Meter": "m", "Value": "v", "Period": "p"},
+		"finance.photo_review_nometer":  {"Value": "v", "Period": "p"},
+		"finance.photo_prev":            {"Value": "v", "Period": "p", "Delta": "+1"},
+		"finance.photo_existing":        {"Value": "v", "Period": "p"},
+		"finance.photo_read_by":         {"Reader": "r", "Model": "m"},
+		"finance.photo_manual":          {"Period": "p"},
+		"finance.photo_enter":           {"Meter": "m"},
+		"finance.photo_fail_line":       {"Reader": "r", "Reason": "x"},
+		"finance.photo_missing":         {"Period": "p", "Meters": "m"},
 	}
 	for id, data := range cases {
 		for _, lang := range domain.Languages {

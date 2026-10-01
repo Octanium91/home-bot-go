@@ -1,4 +1,4 @@
-package ollama
+package ocr
 
 import (
 	"fmt"
@@ -50,10 +50,24 @@ type Extraction struct {
 	// Text is a short transcription of the photo (may be empty).
 	Text string
 
-	// Model is the Ollama model that produced the answer.
+	// Model is the model that produced the answer.
 	Model string
 	// Elapsed is the wall-clock time of the request.
 	Elapsed time.Duration
+}
+
+// Usable reports whether the extraction holds something to save: a meter
+// reading, or a receipt amount unless meterOnly (the photo is known to show
+// a meter, so whatever the model calls it, only the reading counts).
+func (e *Extraction) Usable(meterOnly bool) bool {
+	if _, ok := e.ReadingValue(); ok && (meterOnly || e.IsMeter()) {
+		return true
+	}
+	if meterOnly {
+		return false
+	}
+	amount, ok := e.AmountMinor()
+	return e.IsReceipt() && ok && amount > 0
 }
 
 // IsReceipt reports whether the photo was classified as a bill / receipt.

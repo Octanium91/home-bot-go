@@ -1,0 +1,130 @@
+package ocr
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/Octanium91/home-bot-go/internal/domain"
+)
+
+// fakeReader answers with a canned extraction or error.
+type fakeReader struct {
+	name  string
+	ext   *Extraction
+	err   error
+	calls int
+	got   Request
+}
+
+func (r *fakeReader) Name() string                { return r.name }
+func (r *fakeReader) Model() string               { return r.name + "-model" }
+func (r *fakeReader) Check(context.Context) error { return nil }
+
+func (r *fakeReader) Read(_ context.Context, req Request) (*Extraction, error) {
+	r.calls++
+	r.got = req
+	return r.ext, r.err
+}
+
+func TestReadChain(t *testing.T) {
+	meter := &Extraction{Kind: KindMeter, Reading: f(42), Model: "served-model"}
+	t.Run("first reader wins", func(t *testing.T) {
+		a := &fakeReader{name: ReaderOllama, ext: meter}
+		b := &fakeReader{name: ReaderGemini, ext: meter}
+		res := ReadChain(context.Background(), []Reader{a, b}, Request{Image: []byte{1}, Meter: true})
+		if res.Extraction != meter || res.Reader != ReaderOllama || res.Model != "served-model" || b.calls != 0 || len(res.Failures) != 0 {
+			t.Errorf("result = %+v", res)
+		}
+		if !a.got.Meter || len(a.got.Image) != 1 {
+			t.Errorf("request = %+v", a.got)
+		}
+	})
+	t.Run("fallback after an error and an empty answer", func(t *testing.T) {
+		down := &fakeReader{name: ReaderOllama, err: fmt.Errorf("dial: %w", ErrUnavailable)}
+		empty := &fakeReader{name: "second", ext: &Extraction{Kind: KindUnknown, Text: "blurry"}}
+		ok := &fakeReader{name: ReaderGemini, ext: &Extraction{Kind: KindMeter, Reading: f(7)}}
+		res := ReadChain(context.Background(), []Reader{down, empty, ok}, Request{})
+		if res.Reader != ReaderGemini || res.Model != "gemini-model" || strings.Join(res.Tried, ",") != "ollama,second,gemini" {
+			t.Fatalf("result = %+v", res)
+		}
+		if len(res.Failures) != 2 || !errors.Is(res.Failures[0].Err, ErrUnavailable) || !errors.Is(res.Failures[1].Err, ErrNothingRead) {
+			t.Errorf("failures = %+v", res.Failures)
+		}
+	})
+	t.Run("nothing usable", func(t *testing.T) {
+		receipt := &fakeReader{name: ReaderOllama, ext: &Extraction{Kind: KindReceipt, Amount: f(10), Text: "a receipt"}}
+		res := ReadChain(context.Background(), []Reader{receipt}, Request{Meter: true})
+		if res.Extraction != nil || res.Last == nil || res.Last.Text != "a receipt" || len(res.Failures) != 1 {
+			t.Errorf("a receipt amount does not count on a meter photo: %+v", res)
+		}
+		if res := ReadChain(context.Background(), nil, Request{}); res.Extraction != nil || len(res.Tried) != 0 {
+			t.Errorf("no readers = %+v", res)
+		}
+	})
+	t.Run("cancelled context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		r := &fakeReader{name: ReaderOllama, ext: meter}
+		res := ReadChain(ctx, []Reader{r}, Request{})
+		if r.calls != 0 || res.Extraction != nil || len(res.Failures) != 1 || !errors.Is(res.Failures[0].Err, context.Canceled) {
+			t.Errorf("result = %+v", res)
+		}
+	})
+}
+
+func TestUsable(t *testing.T) {
+	tests := []struct {
+		name      string
+		ext       *Extraction
+		meterOnly bool
+		want      bool
+	}{
+		{"meter", &Extraction{Kind: KindMeter, Reading: f(1)}, false, true},
+		{"meter without reading", &Extraction{Kind: KindMeter}, false, false},
+		{"reading of an unknown kind on a meter photo", &Extraction{Kind: KindUnknown, Reading: f(1)}, true, true},
+		{"reading of an unknown kind", &Extraction{Kind: KindUnknown, Reading: f(1)}, false, false},
+		{"receipt", &Extraction{Kind: KindReceipt, Amount: f(12.5)}, false, true},
+		{"receipt on a meter photo", &Extraction{Kind: KindReceipt, Amount: f(12.5)}, true, false},
+		{"zero amount", &Extraction{Kind: KindReceipt, Amount: f(0)}, false, false},
+		{"nil", nil, false, false},
+	}
+	for _, tc := range tests {
+		if got := tc.ext.Usable(tc.meterOnly); got != tc.want {
+			t.Errorf("%s: Usable = %v", tc.name, got)
+		}
+	}
+}
+
+func TestPrompt(t *testing.T) {
+	plain := Prompt(Request{})
+	if plain != basePrompt {
+		t.Error("a request without hints must use the base prompt")
+	}
+	p := Prompt(Request{Meter: true, Meters: []domain.MeterType{domain.MeterColdWater, domain.MeterHotWater}})
+	for _, want := range []string{basePrompt, "shows a utility meter", `only these meters: "water_cold", "water_hot"`} {
+		if !strings.Contains(p, want) {
+			t.Errorf("prompt lacks %q", want)
+		}
+	}
+}
+
+func TestReason(t *testing.T) {
+	tests := map[error]string{
+		ErrNothingRead:                        "nothing",
+		fmt.Errorf("x: %w", ErrModelNotFound): "model",
+		ErrAuth:                               "auth",
+		ErrQuota:                              "quota",
+		fmt.Errorf("x: %w", context.DeadlineExceeded): "timeout",
+		ErrUnavailable:     "unavailable",
+		ErrInvalidResponse: "invalid",
+		errors.New("boom"): "failed",
+	}
+	for err, want := range tests {
+		if got := Reason(err); got != want {
+			t.Errorf("Reason(%v) = %q, want %q", err, got, want)
+		}
+	}
+}

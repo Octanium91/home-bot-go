@@ -163,7 +163,7 @@ func TestSlavicWording(t *testing.T) {
 		}
 	}
 	// Ukrainian uses one term for "this installation" everywhere.
-	for _, id := range []string{"bot.scan.disabled", "bot.err.feature_disabled", "finance.ocr_disabled"} {
+	for _, id := range []string{"bot.scan.disabled", "bot.err.feature_disabled"} {
 		got := tr.T(domain.LangUK, id)
 		if strings.Contains(got, "установц") {
 			t.Errorf("uk %s uses \"установка\" instead of \"інсталяція\": %q", id, got)

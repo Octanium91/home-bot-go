@@ -47,6 +47,11 @@ const (
 	stSettingsNotifyHour  fsm.State = "settings_notify_hour"
 	stSettingsTimezone    fsm.State = "settings_timezone"
 	stSettingsHistory     fsm.State = "settings_history"
+	// photo readers (settings_ocr.go)
+	stSettingsOllamaURL   fsm.State = "settings_ollama_url"
+	stSettingsOllamaModel fsm.State = "settings_ollama_model"
+	stSettingsGeminiKey   fsm.State = "settings_gemini_key"
+	stSettingsGeminiModel fsm.State = "settings_gemini_model"
 
 	// --- per-inverter settings inputs (inverters.go) ----------------------
 	stSettingsInvName      fsm.State = "settings_inv_name"

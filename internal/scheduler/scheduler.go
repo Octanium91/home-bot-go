@@ -196,7 +196,11 @@ func (s *Scheduler) processUser(ctx context.Context, u *domain.User, now time.Ti
 			errs = append(errs, err)
 		}
 	}
+	// A home without meters submits no readings.
 	for _, p := range []domain.Period{current, current.Next()} {
+		if len(settings.Meters) == 0 {
+			break
+		}
 		if err := s.remindMeters(ctx, u, settings, loc, today, p); err != nil {
 			errs = append(errs, err)
 		}

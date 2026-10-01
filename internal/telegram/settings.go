@@ -13,10 +13,11 @@ import (
 )
 
 // settings.go implements /settings: an inline menu ("set:" callbacks) whose
-// leaves either open a picker (language, currency) or start a one-value
-// textInput dialogue (settings_* states). Inverter settings live in
-// inverters.go ("inv:" callbacks) and are reached through the "Inverters"
-// button.
+// leaves either open a picker (language, currency), toggle a meter of the
+// home or start a one-value textInput dialogue (settings_* states).
+// Inverter settings live in inverters.go ("inv:" callbacks) and are reached
+// through the "Inverters" button; the photo readers in settings_ocr.go
+// ("set:ocr").
 
 // cmdSettings shows the settings menu as a new message.
 func (b *Bot) cmdSettings(ctx context.Context, c *call) {
@@ -54,6 +55,8 @@ func (b *Bot) settingsMenu(ctx context.Context, c *call) (string, *models.Inline
 		"NotifyHour":  st.NotifyHour,
 		"Inverters":   inverters,
 		"History":     st.HistoryMonths,
+		"Meters":      b.meterList(lang, st.Meters),
+		"OCR":         b.ocrSummary(lang, st),
 	})
 	kb := keyboard(
 		row(btn(b.t(lang, "bot.settings.btn_language"), cbSet+"lang"),
@@ -64,9 +67,23 @@ func (b *Bot) settingsMenu(ctx context.Context, c *call) (string, *models.Inline
 			btn(b.t(lang, "bot.settings.btn_meters"), cbSet+"meters")),
 		row(btn(b.t(lang, "bot.settings.btn_inverters"), cbSet+"inv"),
 			btn(b.t(lang, "bot.settings.btn_history"), cbSet+"history")),
+		row(btn(b.t(lang, "bot.settings.btn_ocr"), cbSet+"ocr")),
 		row(btn(b.t(lang, "bot.settings.btn_close"), cbSet+"close")),
 	)
 	return text, kb
+}
+
+// meterList names the meters of the home ("⚡ Electricity, 💧 Cold water"),
+// or says there are none.
+func (b *Bot) meterList(lang domain.Language, meters []domain.MeterType) string {
+	if len(meters) == 0 {
+		return b.t(lang, "bot.settings.meters.none")
+	}
+	names := make([]string, 0, len(meters))
+	for _, m := range meters {
+		names = append(names, b.meterLabel(lang, m))
+	}
+	return strings.Join(names, ", ")
 }
 
 // rentMenu renders the rent submenu.
@@ -89,7 +106,8 @@ func (b *Bot) rentMenu(ctx context.Context, c *call) (string, *models.InlineKeyb
 	return text, kb
 }
 
-// metersMenu renders the meter-readings submenu.
+// metersMenu renders the meter-readings submenu: the submission day, the
+// reminder and the meters of the home (one toggle per meter type).
 func (b *Bot) metersMenu(ctx context.Context, c *call) (string, *models.InlineKeyboardMarkup) {
 	lang := c.lang
 	st, err := b.deps.Home.Settings(ctx, c.user.ID)
@@ -97,14 +115,23 @@ func (b *Bot) metersMenu(ctx context.Context, c *call) (string, *models.InlineKe
 		return b.t(lang, "core.error_generic"), nil
 	}
 	text := b.t(lang, "bot.settings.meters.title", map[string]any{
-		"Day": st.MeterDay, "Remind": st.MeterRemindDays,
+		"Day": st.MeterDay, "Remind": st.MeterRemindDays, "Meters": b.meterList(lang, st.Meters),
 	})
-	kb := keyboard(
+	var rows [][]models.InlineKeyboardButton
+	var cur []models.InlineKeyboardButton
+	for _, m := range domain.MeterTypes {
+		cur = append(cur, toggleButton(st.HasMeter(m), b.meterLabel(lang, m), cbSet+"meters:t:"+string(m)))
+		if len(cur) == 2 {
+			rows = append(rows, cur)
+			cur = nil
+		}
+	}
+	rows = append(rows, cur,
 		row(btn(b.t(lang, "bot.settings.meters.btn_day"), cbSet+"meters:day"),
 			btn(b.t(lang, "bot.settings.meters.btn_remind"), cbSet+"meters:remind")),
 		b.backRow(lang, cbSet+"menu"),
 	)
-	return text, kb
+	return text, keyboard(rows...)
 }
 
 // cbSettings routes "set:<arg>" callbacks.
@@ -179,9 +206,24 @@ func (b *Bot) cbSettings(ctx context.Context, c *call, arg string) {
 			b.startInput(ctx, c, stSettingsMeterDay, nil)
 		case "remind":
 			b.startInput(ctx, c, stSettingsMeterRemind, nil)
+		case "t":
+			m := domain.MeterType(part(parts, 2))
+			if !m.Valid() {
+				b.answer(ctx, c, b.t(lang, "core.invalid_choice"), false)
+				return
+			}
+			if err := b.updateSettings(ctx, c, func(st *domain.HomeSettings) { st.SetMeter(m, !st.HasMeter(m)) }); err != nil {
+				b.reportError(ctx, c, err)
+				return
+			}
+			b.answer(ctx, c, b.t(lang, "bot.settings.saved"), false)
+			text, kb := b.metersMenu(ctx, c)
+			b.edit(ctx, c, text, kb)
 		default:
 			b.answer(ctx, c, b.t(lang, "core.invalid_choice"), false)
 		}
+	case "ocr":
+		b.cbOCRSettings(ctx, c, strings.Join(parts[1:], ":"))
 	case "inv":
 		show(b.inverterList(ctx, c))
 	default:
@@ -301,4 +343,5 @@ func (b *Bot) registerSettingsStates() {
 		},
 		done: b.settingsSaved,
 	})
+	b.registerOCRStates()
 }

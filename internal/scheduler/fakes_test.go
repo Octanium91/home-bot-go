@@ -343,6 +343,7 @@ func metersOnly(meterDay, remind, notifyHour int) *domain.HomeSettings {
 		RentDay: 15, RentRemindDays: 0,
 		MeterDay: meterDay, MeterRemindDays: remind,
 		NotifyHour: notifyHour,
+		Meters:     domain.MeterTypes,
 	}
 }
 

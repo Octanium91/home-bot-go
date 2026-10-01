@@ -4,9 +4,10 @@
   <img src="docs/images/avatar.jpg" alt="Household Servitor, the bot's avatar" width="220">
 </p>
 
-Telegram home-management bot: rent and utility reminders, meter readings,
-bills with optional receipt OCR (local Ollama), monthly reports, and
-inverter monitoring over the local network (Deye / Solarman / Modbus TCP).
+Telegram home-management bot: rent and utility reminders, meter readings
+read from photos (local Ollama, Gemini as the fallback, every value checked
+by you), bills, monthly reports, and inverter monitoring over the local
+network (Deye / Solarman / Modbus TCP).
 Notifications that cannot reach Telegram (no internet, the server restarting
 after a power cut) are kept in the database and delivered as one digest,
 with the outages and what happened meanwhile, once the connection is back.
@@ -33,8 +34,11 @@ docker compose logs -f bot
   startup. Malformed values anywhere in `.env` (for example a duration
   without a unit, `INVERTER_PROLONGED_DURATION=45`) stop the bot with a
   message naming the variable instead of silently using the default.
-* `OLLAMA_URL` — optional OCR. To disable it keep the line in `.env` with an
-  empty value (`OLLAMA_URL=`); a missing line gets the compose default
+* `OLLAMA_URL` / `OLLAMA_MODEL` — the default address and vision model of
+  the Ollama photo reader (each user can switch it off or point it elsewhere
+  in `/settings` → 📷 Photo recognition, where the Gemini API key is entered
+  too). To have no default keep the line in `.env` with an empty value
+  (`OLLAMA_URL=`); a missing line gets the compose default
   `http://host.docker.internal:11434`. On Linux Ollama binds `127.0.0.1`
   only by default while the container connects through the Docker bridge IP,
   so run it with `OLLAMA_HOST=0.0.0.0` (systemd: `systemctl edit ollama` →
@@ -58,19 +62,26 @@ Russian); the descriptions below are the English ones.
 | `/start` | start / resume the setup wizard, or show the menu |
 | `/status` | home status: internet, rent, meter readings and every inverter (grid, sun, battery, load, temperature), with a Refresh button |
 | `/pay` | record the rent or a utility bill |
-| `/meters` | enter meter readings for the current month |
+| `/meters` | enter meter readings for the current month (or, one button away, the previous one); photos work here too |
 | `/current_month` | expenses for the current month |
 | `/report [3\|6\|12]` | aggregated report for the last N months (default 3) |
-| `/settings` | change language, time zone, location, rent, meters, notify hour, inverters, alerts, event history retention |
+| `/settings` | change language, time zone, location, rent, the meters of the home and their day, photo recognition (Ollama / Gemini), notify hour, inverters, alerts, event history retention |
 | `/rescan` | rescan the network for inverters |
 | `/language` | change the interface language |
 | `/reset` | factory reset (with confirmation) |
 | `/cancel` | abort the current dialogue |
 | `/help` | show the command overview |
 
-Sending a photo of a receipt or a meter (outside a dialogue) runs it through
-the Ollama vision model when `OLLAMA_URL` is set and offers to save the
-recognised amount / reading.
+Photos of the meters (one or several at once) are stored as they arrive and
+read in the background: by the local Ollama first, by Gemini when Ollama is
+off, unreachable or reads nothing (when switched on, with your API key). Each
+photo then gets its card with the value read, the previous reading and the
+consumption: ✅ records it with the photo attached, ✏️ corrects the value,
+and the meter, the month (readings handed over on the 1st belong to the
+previous one) or a second opinion from Gemini are a button away. With both
+readers off you type the values from the photos. A photo of a receipt is
+offered as a utility bill. Choose the meters your home has in `/settings`:
+readings are asked for, reminded about and read for those only.
 
 ## Development
 

@@ -42,8 +42,10 @@ type input struct {
 	// cbText is the text of the message the pressed button belongs to
 	// (empty when Telegram reports it as inaccessible).
 	cbText string
-	// fileID is the largest photo for inputPhoto.
-	fileID string
+	// fileID and fileUniqueID identify the largest size of a photo
+	// (inputPhoto).
+	fileID       string
+	fileUniqueID string
 }
 
 // parseUpdate extracts the input from an update; ok is false for update
@@ -82,7 +84,8 @@ func parseUpdate(upd *models.Update) (in input, ok bool) {
 		in = input{from: m.From, chatID: m.Chat.ID, messageID: m.ID}
 		if len(m.Photo) > 0 {
 			in.kind = inputPhoto
-			in.fileID = largestPhoto(m.Photo)
+			best := largestPhoto(m.Photo)
+			in.fileID, in.fileUniqueID = best.FileID, best.FileUniqueID
 			in.text = strings.TrimSpace(m.Caption)
 			return in, true
 		}
@@ -118,15 +121,15 @@ func parseCommand(text string) (cmd, args string, ok bool) {
 	return head, strings.TrimSpace(rest), true
 }
 
-// largestPhoto picks the file id of the biggest photo size.
-func largestPhoto(sizes []models.PhotoSize) string {
+// largestPhoto picks the biggest photo size.
+func largestPhoto(sizes []models.PhotoSize) models.PhotoSize {
 	best := sizes[0]
 	for _, s := range sizes[1:] {
 		if s.Width*s.Height > best.Width*best.Height {
 			best = s
 		}
 	}
-	return best.FileID
+	return best
 }
 
 // call is the per-update context handed to command, callback and FSM

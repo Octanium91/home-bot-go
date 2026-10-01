@@ -1,4 +1,4 @@
-package ollama
+package ocr
 
 import (
 	"bytes"
@@ -16,7 +16,7 @@ import (
 
 // rawExtraction is the JSON shape produced by the model. Every field is a
 // tolerant type so that "amount": "1 234,56" or "date": "05.03.2024" still
-// decode; normalisation happens in parseExtraction.
+// decode; normalisation happens in Parse.
 type rawExtraction struct {
 	Kind       flexString `json:"kind"`
 	Amount     flexNumber `json:"amount"`
@@ -247,9 +247,9 @@ func extractJSONObject(s string) (string, bool) {
 	return "", false
 }
 
-// parseExtraction converts the raw model reply (the "response" string of
+// Parse converts the raw model reply (the "response" string of
 // /api/generate) into a normalised Extraction.
-func parseExtraction(reply string) (*Extraction, error) {
+func Parse(reply string) (*Extraction, error) {
 	obj, ok := extractJSONObject(reply)
 	if !ok {
 		return nil, fmt.Errorf("%w: no JSON object in %q", ErrInvalidResponse, snippet(reply, 120))

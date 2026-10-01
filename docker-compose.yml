@@ -45,7 +45,8 @@ services:
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgres://homebot:homebot@db:5432/homebot?sslmode=disable}
       # Deliberately the "unset only" form (no colon): an explicitly empty
-      # OLLAMA_URL= in .env must stay empty, that is how OCR is disabled.
+      # OLLAMA_URL= in .env must stay empty, that is how the default Ollama
+      # photo reader is removed.
       OLLAMA_URL: ${OLLAMA_URL-http://host.docker.internal:11434}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5vl}
       SCAN_SUBNETS: ${SCAN_SUBNETS:-}

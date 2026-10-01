@@ -46,7 +46,8 @@ const (
 	cbInv           = "inv:"      // + menu:<id> | alerts:<id> | alert:<id>:<event> | edit:<field>:<id> | ...
 	cbPay           = "pay:"      // + rent | rent:yes | cat:<category> | date:today | keep | save | cancel
 	cbMtr           = "mtr:"      // + <meter> | done | cancel
-	cbOCR           = "ocr:"      // + save | edit | cancel | meter:<meter>
+	cbOCR           = "ocr:"      // + save | edit | cancel
+	cbPhoto         = "pho:"      // + <action>:<photo id>[:<arg>] (photos.go)
 	cbReset         = "reset:"    // + yes | no
 	cbHomePrefix    = "home:"     // + refresh (the /status home status)
 	cbOnbLang       = "onb:lang:" // + language code

@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
@@ -192,6 +194,43 @@ func ValidateSettings(s *domain.HomeSettings) error {
 		return invalid(ReasonNotifyHour)
 	case s.HistoryMonths < domain.MinHistoryMonths || s.HistoryMonths > domain.MaxHistoryMonths:
 		return invalid(ReasonHistoryMonths)
+	}
+	seen := make(map[domain.MeterType]bool, len(s.Meters))
+	for _, m := range s.Meters {
+		if !m.Valid() || seen[m] {
+			return invalid(ReasonMeter)
+		}
+		seen[m] = true
+	}
+	return ValidateOCR(s.OCR)
+}
+
+// Limits of the photo reader settings.
+const (
+	maxURLLen   = 200
+	maxModelLen = 100
+	minKeyLen   = 16
+	maxKeyLen   = 256
+)
+
+// ValidateOCR checks the photo reader settings: an http(s) Ollama address,
+// model names without spaces, a plausible Gemini API key (required when
+// Gemini is on). Empty address and model names mean the defaults.
+func ValidateOCR(o domain.OCRSettings) error {
+	if o.OllamaURL != "" {
+		u, err := url.Parse(o.OllamaURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || len(o.OllamaURL) > maxURLLen {
+			return invalid(ReasonURL)
+		}
+	}
+	for _, m := range []string{o.OllamaModel, o.GeminiModel} {
+		if len(m) > maxModelLen || strings.ContainsFunc(m, unicode.IsSpace) {
+			return invalid(ReasonModel)
+		}
+	}
+	key := o.GeminiKey
+	if (key == "" && o.GeminiEnabled) || (key != "" && (len(key) < minKeyLen || len(key) > maxKeyLen || strings.ContainsFunc(key, unicode.IsSpace))) {
+		return invalid(ReasonAPIKey)
 	}
 	return nil
 }

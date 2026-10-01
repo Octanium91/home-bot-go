@@ -163,3 +163,14 @@ func TestHomeStatusUkrainianPlurals(t *testing.T) {
 		t.Errorf("no inverters: rescan button missing: %v", tb.api.last().inlineData())
 	}
 }
+
+// TestHomeStatusWithoutMeters: a home without meters has no meter line.
+func TestHomeStatusWithoutMeters(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	tb.setSettings(t, func(s *domain.HomeSettings) { s.Meters = nil })
+	tb.text(t, "/status")
+	if got := tb.api.last().text; strings.Contains(got, "Meter readings") || !strings.Contains(got, "💰 Rent for February 2026") {
+		t.Errorf("home status without meters:\n%s", got)
+	}
+}

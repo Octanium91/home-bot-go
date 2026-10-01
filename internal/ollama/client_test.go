@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
+	"github.com/Octanium91/home-bot-go/internal/ocr"
 )
 
 // testImage is a fake photo; the client never inspects the bytes.
@@ -103,7 +104,7 @@ func TestDisabledClient(t *testing.T) {
 	c := New("", "qwen2.5vl", time.Second)
 	ctx := context.Background()
 
-	if _, err := c.Extract(ctx, testImage); !errors.Is(err, domain.ErrFeatureDisabled) {
+	if _, err := c.Read(ctx, ocr.Request{Image: testImage}); !errors.Is(err, domain.ErrFeatureDisabled) {
 		t.Fatalf("Extract: got %v want ErrFeatureDisabled", err)
 	}
 	if err := c.Ping(ctx); !errors.Is(err, domain.ErrFeatureDisabled) {
@@ -123,7 +124,7 @@ func TestExtract_RequestBody(t *testing.T) {
 	srv := generateServer(t, `{"kind":"unknown","amount":null,"currency":null,"date":null,"category":null,"reading":null,"meter_type":null,"confidence":0.1,"text":""}`, &cap)
 	c := New(srv.URL, "qwen2.5vl", 5*time.Second)
 
-	if _, err := c.Extract(context.Background(), testImage); err != nil {
+	if _, err := c.Read(context.Background(), ocr.Request{Image: testImage}); err != nil {
 		t.Fatalf("Extract: %v", err)
 	}
 
@@ -169,7 +170,7 @@ func TestExtract_Receipt(t *testing.T) {
 	srv := generateServer(t, reply, nil)
 	c := New(srv.URL, "qwen2.5vl", 5*time.Second)
 
-	ext, err := c.Extract(context.Background(), testImage)
+	ext, err := c.Read(context.Background(), ocr.Request{Image: testImage})
 	if err != nil {
 		t.Fatalf("Extract: %v", err)
 	}
@@ -214,7 +215,7 @@ func TestExtract_Meter(t *testing.T) {
 	srv := generateServer(t, reply, nil)
 	c := New(srv.URL, "qwen2.5vl", 5*time.Second)
 
-	ext, err := c.Extract(context.Background(), testImage)
+	ext, err := c.Read(context.Background(), ocr.Request{Image: testImage})
 	if err != nil {
 		t.Fatalf("Extract: %v", err)
 	}
@@ -244,7 +245,7 @@ func TestExtract_FencedJSON(t *testing.T) {
 	srv := generateServer(t, reply, nil)
 	c := New(srv.URL, "qwen2.5vl", 5*time.Second)
 
-	ext, err := c.Extract(context.Background(), testImage)
+	ext, err := c.Read(context.Background(), ocr.Request{Image: testImage})
 	if err != nil {
 		t.Fatalf("Extract: %v", err)
 	}
@@ -268,7 +269,7 @@ func TestExtract_StringNumbersAndLocalDate(t *testing.T) {
 	srv := generateServer(t, reply, nil)
 	c := New(srv.URL, "qwen2.5vl", 5*time.Second)
 
-	ext, err := c.Extract(context.Background(), testImage)
+	ext, err := c.Read(context.Background(), ocr.Request{Image: testImage})
 	if err != nil {
 		t.Fatalf("Extract: %v", err)
 	}
@@ -302,7 +303,7 @@ func TestExtract_MeterFromStringReading(t *testing.T) {
 	srv := generateServer(t, reply, nil)
 	c := New(srv.URL, "qwen2.5vl", 5*time.Second)
 
-	ext, err := c.Extract(context.Background(), testImage)
+	ext, err := c.Read(context.Background(), ocr.Request{Image: testImage})
 	if err != nil {
 		t.Fatalf("Extract: %v", err)
 	}
@@ -341,7 +342,7 @@ func TestExtract_ModelNotFound(t *testing.T) {
 			defer srv.Close()
 			c := New(srv.URL, "qwen2.5vl", 5*time.Second)
 
-			_, err := c.Extract(context.Background(), testImage)
+			_, err := c.Read(context.Background(), ocr.Request{Image: testImage})
 			if !errors.Is(err, ErrModelNotFound) {
 				t.Fatalf("got %v, want ErrModelNotFound", err)
 			}
@@ -368,7 +369,7 @@ func TestExtract_APIError(t *testing.T) {
 	defer srv.Close()
 	c := New(srv.URL, "qwen2.5vl", 5*time.Second)
 
-	_, err := c.Extract(context.Background(), testImage)
+	_, err := c.Read(context.Background(), ocr.Request{Image: testImage})
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) {
 		t.Fatalf("got %T (%v), want *APIError", err, err)
@@ -393,7 +394,7 @@ func TestExtract_APIError_PlainBody(t *testing.T) {
 	defer srv.Close()
 	c := New(srv.URL, "qwen2.5vl", 5*time.Second)
 
-	_, err := c.Extract(context.Background(), testImage)
+	_, err := c.Read(context.Background(), ocr.Request{Image: testImage})
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) {
 		t.Fatalf("got %T (%v), want *APIError", err, err)
@@ -408,7 +409,7 @@ func TestExtract_InvalidResponse(t *testing.T) {
 	srv := generateServer(t, "I am sorry, I cannot read this image.", nil)
 	c := New(srv.URL, "qwen2.5vl", 5*time.Second)
 
-	_, err := c.Extract(context.Background(), testImage)
+	_, err := c.Read(context.Background(), ocr.Request{Image: testImage})
 	if !errors.Is(err, ErrInvalidResponse) {
 		t.Fatalf("got %v, want ErrInvalidResponse", err)
 	}
@@ -419,7 +420,7 @@ func TestExtract_EmptyImage(t *testing.T) {
 	srv := generateServer(t, "{}", nil)
 	c := New(srv.URL, "qwen2.5vl", 5*time.Second)
 
-	_, err := c.Extract(context.Background(), nil)
+	_, err := c.Read(context.Background(), ocr.Request{})
 	if !errors.Is(err, domain.ErrValidation) {
 		t.Fatalf("got %v, want ErrValidation", err)
 	}
@@ -449,7 +450,7 @@ func TestExtract_Timeout(t *testing.T) {
 	c := New(srv.URL, "qwen2.5vl", 50*time.Millisecond)
 
 	start := time.Now()
-	_, err := c.Extract(context.Background(), testImage)
+	_, err := c.Read(context.Background(), ocr.Request{Image: testImage})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("got %v, want wrapped context.DeadlineExceeded", err)
 	}
@@ -471,7 +472,7 @@ func TestExtract_ParentContextCancelled(t *testing.T) {
 		time.Sleep(30 * time.Millisecond)
 		cancel()
 	}()
-	_, err := c.Extract(ctx, testImage)
+	_, err := c.Read(ctx, ocr.Request{Image: testImage})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v, want wrapped context.Canceled", err)
 	}
@@ -488,7 +489,7 @@ func TestExtract_Unavailable(t *testing.T) {
 	_ = l.Close()
 
 	c := New("http://"+addr, "qwen2.5vl", 2*time.Second)
-	_, err = c.Extract(context.Background(), testImage)
+	_, err = c.Read(context.Background(), ocr.Request{Image: testImage})
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("got %v, want ErrUnavailable", err)
 	}

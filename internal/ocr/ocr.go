@@ -1,0 +1,158 @@
+// Package ocr reads photos of utility meters and receipts with vision
+// models. It holds what every reader shares: the prompt and the JSON schema
+// of the answer (prompt.go), the tolerant parsing of the model reply
+// (parse.go), the Extraction it is turned into (extraction.go), the errors
+// readers report and ReadChain, which asks the readers of a user in turn.
+//
+// The readers themselves live in their own packages: internal/ollama (a
+// local Ollama server, the primary reader) and internal/gemini (the Gemini
+// API, the fallback).
+package ocr
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"github.com/Octanium91/home-bot-go/internal/domain"
+)
+
+// Reader names.
+const (
+	ReaderOllama = "ollama"
+	ReaderGemini = "gemini"
+)
+
+// Errors every reader maps its failures to (wrapped, test with errors.Is),
+// so the bot can tell the user what went wrong whatever the reader.
+var (
+	// ErrUnavailable: the server could not be reached or is overloaded.
+	ErrUnavailable = errors.New("ocr: reader unavailable")
+	// ErrModelNotFound: the configured model does not exist on the server.
+	ErrModelNotFound = errors.New("ocr: model not found")
+	// ErrAuth: the API key is missing, invalid or lacks access.
+	ErrAuth = errors.New("ocr: access denied")
+	// ErrQuota: the request limit of the API key is exhausted.
+	ErrQuota = errors.New("ocr: quota exceeded")
+	// ErrInvalidResponse: the model answered with something that is not a
+	// JSON object (or nothing at all).
+	ErrInvalidResponse = errors.New("ocr: invalid model response")
+	// ErrNothingRead: the model answered but found nothing to save on the
+	// photo (ReadChain records it for a reader whose answer is not usable).
+	ErrNothingRead = errors.New("ocr: nothing read from the photo")
+)
+
+// Request is one photo to read.
+type Request struct {
+	// Image is the photo (JPEG / PNG bytes as downloaded from Telegram).
+	Image []byte
+	// Meter tells the reader that the photo shows a utility meter.
+	Meter bool
+	// Meters are the meters of the home; a meter photo shows one of them.
+	// Empty means any meter type.
+	Meters []domain.MeterType
+}
+
+// Reader reads photos with one vision model.
+type Reader interface {
+	// Name is ReaderOllama or ReaderGemini.
+	Name() string
+	// Model is the model the reader uses.
+	Model() string
+	// Read returns what the model saw on the photo. The Extraction is never
+	// nil when err is nil, but it may hold nothing (KindUnknown).
+	Read(ctx context.Context, req Request) (*Extraction, error)
+	// Check verifies that the reader can work: the server answers and has
+	// the model, or the API key is accepted.
+	Check(ctx context.Context) error
+}
+
+// Failure is a reader that could not read the photo.
+type Failure struct {
+	Reader string
+	Err    error
+}
+
+// Result is the outcome of ReadChain.
+type Result struct {
+	// Extraction is the first usable answer; nil when no reader produced
+	// one.
+	Extraction *Extraction
+	// Reader and Model produced Extraction.
+	Reader string
+	Model  string
+	// Last is the answer of the last reader that answered at all, usable or
+	// not (its transcription helps when nothing was read); nil when every
+	// reader failed.
+	Last *Extraction
+	// Failures lists the readers tried before (or instead of) the one that
+	// succeeded, in order.
+	Failures []Failure
+	// Tried lists the names of every reader asked, in order.
+	Tried []string
+}
+
+// ReadChain asks the readers in turn until one returns a usable answer
+// (Extraction.Usable with req.Meter): a reader that fails or reads nothing
+// hands the photo to the next one. Every reader applies its own timeout;
+// ctx bounds the whole chain.
+func ReadChain(ctx context.Context, readers []Reader, req Request) Result {
+	var res Result
+	for _, r := range readers {
+		if ctx.Err() != nil {
+			res.Failures = append(res.Failures, Failure{Reader: r.Name(), Err: ctx.Err()})
+			break
+		}
+		res.Tried = append(res.Tried, r.Name())
+		ext, err := r.Read(ctx, req)
+		if err != nil {
+			res.Failures = append(res.Failures, Failure{Reader: r.Name(), Err: err})
+			continue
+		}
+		res.Last = ext
+		if !ext.Usable(req.Meter) {
+			res.Failures = append(res.Failures, Failure{Reader: r.Name(), Err: ErrNothingRead})
+			continue
+		}
+		res.Extraction, res.Reader = ext, r.Name()
+		res.Model = ext.Model
+		if res.Model == "" {
+			res.Model = r.Model()
+		}
+		return res
+	}
+	return res
+}
+
+// Reason classifies a reader failure for the user: "unavailable", "model",
+// "auth", "quota", "timeout", "nothing", "invalid" or "failed".
+func Reason(err error) string {
+	switch {
+	case errors.Is(err, ErrNothingRead):
+		return "nothing"
+	case errors.Is(err, ErrModelNotFound):
+		return "model"
+	case errors.Is(err, ErrAuth):
+		return "auth"
+	case errors.Is(err, ErrQuota):
+		return "quota"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, ErrUnavailable):
+		return "unavailable"
+	case errors.Is(err, ErrInvalidResponse):
+		return "invalid"
+	default:
+		return "failed"
+	}
+}
+
+// snippet shortens s to at most n runes for error messages and logs.
+func snippet(s string, n int) string {
+	s = strings.TrimSpace(s)
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
+}

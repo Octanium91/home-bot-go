@@ -44,6 +44,8 @@ type memDB struct {
 	readings    []*domain.MeterReading
 	nextReading int64
 	reminders   map[string]bool
+	photos      map[int64]*domain.Photo
+	nextPhoto   int64
 	// rentCheckDelay makes Payments.HasRentForPeriod pause after its lookup
 	// (outside the lock) so that races between the check and the insert of
 	// Rent.MarkPaid can be provoked deterministically.
@@ -59,6 +61,7 @@ func newMemDB() *memDB {
 		inverters: map[int64]*domain.Inverter{},
 		alerts:    map[int64]map[domain.EventType]bool{},
 		reminders: map[string]bool{},
+		photos:    map[int64]*domain.Photo{},
 	}
 }
 
@@ -72,6 +75,7 @@ func (db *memDB) repos() *domain.Repositories {
 		Payments:      &memPayments{db},
 		MeterReadings: &memMeterReadings{db},
 		ReminderLog:   &memReminderLog{db},
+		Photos:        &memPhotos{db},
 	}
 }
 
@@ -361,6 +365,8 @@ type sentMessage struct {
 	text      string
 	markup    models.ReplyMarkup
 	edit      bool
+	// replyTo is the message a sent message answers (0: none).
+	replyTo int
 }
 
 // inlineData returns every callback_data of the message's inline keyboard.
@@ -400,6 +406,8 @@ type fakeAPI struct {
 	sendErr      error
 	getMeErr     error
 	sendAttempts int
+	// deleted lists the ids of the deleted messages.
+	deleted []int
 }
 
 func newFakeAPI() *fakeAPI { return &fakeAPI{nextID: 100} }
@@ -420,8 +428,19 @@ func (f *fakeAPI) SendMessage(_ context.Context, p *bot.SendMessageParams) (*mod
 	}
 	f.nextID++
 	chat, _ := p.ChatID.(int64)
-	f.msgs = append(f.msgs, sentMessage{chatID: chat, messageID: f.nextID, text: p.Text, markup: p.ReplyMarkup})
+	m := sentMessage{chatID: chat, messageID: f.nextID, text: p.Text, markup: p.ReplyMarkup}
+	if p.ReplyParameters != nil {
+		m.replyTo = p.ReplyParameters.MessageID
+	}
+	f.msgs = append(f.msgs, m)
 	return &models.Message{ID: f.nextID, Chat: models.Chat{ID: chat}, Text: p.Text}, nil
+}
+
+func (f *fakeAPI) DeleteMessage(_ context.Context, p *bot.DeleteMessageParams) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleted = append(f.deleted, p.MessageID)
+	return true, nil
 }
 
 func (f *fakeAPI) EditMessageText(_ context.Context, p *bot.EditMessageTextParams) (*models.Message, error) {
@@ -608,12 +627,14 @@ func newTestBot(t *testing.T) *testBot {
 	scanner := &fakeScanner{}
 	mon := &fakeMonitor{states: map[int64]*domain.InverterState{}}
 	cfg := &config.Config{TelegramToken: "test-token", DefaultTimezone: "Europe/Kyiv"}
+	meters := service.NewMeters(repos)
 	deps := Deps{
 		Repos:      repos,
 		Translator: tr,
 		Home:       service.NewHome(repos, cfg.DefaultTimezone),
 		Rent:       service.NewRent(repos),
-		Meters:     service.NewMeters(repos),
+		Meters:     meters,
+		Photos:     service.NewPhotos(repos, meters),
 		Bills:      service.NewBills(repos),
 		Reports:    service.NewReports(repos),
 		Inverters:  service.NewInverters(repos, scanner, nil),

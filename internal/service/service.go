@@ -135,6 +135,17 @@ const (
 	ReasonAlreadyExists = "already_exists"
 	// ReasonUser: the user id is missing (programming error surfaced safely).
 	ReasonUser = "user"
+
+	// ReasonURL: the Ollama address is not an http(s) URL.
+	ReasonURL = "url"
+	// ReasonModel: a model name is empty, too long or contains spaces.
+	ReasonModel = "model"
+	// ReasonAPIKey: the Gemini API key is malformed, or Gemini is switched
+	// on without one.
+	ReasonAPIKey = "api_key"
+	// ReasonPhoto: the photo has no Telegram file id or is not waiting for
+	// the action (already recorded, still being read).
+	ReasonPhoto = "photo"
 )
 
 // Input limits shared by the services. Text limits count characters

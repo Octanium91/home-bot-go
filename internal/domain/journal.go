@@ -18,7 +18,8 @@ const (
 	JournalConnectivity JournalCategory = "connectivity"
 	// JournalReminder: reminders delivered by the scheduler.
 	JournalReminder JournalCategory = "reminder"
-	// JournalFinance: payments and meter readings.
+	// JournalFinance: payments, meter readings and the photos they were
+	// read from.
 	JournalFinance JournalCategory = "finance"
 	// JournalDevice: inverters added, removed, paused and resumed.
 	JournalDevice JournalCategory = "device"
@@ -35,6 +36,7 @@ const (
 	EntryPaymentDeleted   = "payment_deleted"
 	EntryMeterReading     = "meter_reading"
 	EntryMetersSubmitted  = "meters_submitted"
+	EntryPhotoRead        = "photo_read"
 	EntryInverterAdded    = "inverter_added"
 	EntryInverterRemoved  = "inverter_removed"
 	EntryInverterEnabled  = "inverter_enabled"

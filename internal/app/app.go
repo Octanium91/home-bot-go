@@ -8,16 +8,19 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 
 	"github.com/Octanium91/home-bot-go/internal/config"
 	"github.com/Octanium91/home-bot-go/internal/domain"
+	"github.com/Octanium91/home-bot-go/internal/gemini"
 	"github.com/Octanium91/home-bot-go/internal/i18n"
 	"github.com/Octanium91/home-bot-go/internal/inverter/discovery"
 	"github.com/Octanium91/home-bot-go/internal/inverter/driver"
 	"github.com/Octanium91/home-bot-go/internal/inverter/monitor"
 	"github.com/Octanium91/home-bot-go/internal/journal"
+	"github.com/Octanium91/home-bot-go/internal/ocr"
 	"github.com/Octanium91/home-bot-go/internal/ollama"
 	"github.com/Octanium91/home-bot-go/internal/repository/postgres"
 	"github.com/Octanium91/home-bot-go/internal/scheduler"
@@ -71,8 +74,7 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	bills := service.NewBills(repos)
 	reports := service.NewReports(repos)
 	inverters := service.NewInverters(repos, scanner, open)
-
-	ocr := ollama.New(cfg.OllamaURL, cfg.OllamaModel, cfg.OllamaTimeout)
+	photos := service.NewPhotos(repos, meters)
 
 	// --- Telegram ----------------------------------------------------------
 	bot, err := telegram.New(cfg, telegram.Deps{
@@ -85,7 +87,8 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		Reports:    reports,
 		Inverters:  inverters,
 		Monitor:    mon,
-		OCR:        ocr,
+		Photos:     photos,
+		Readers:    readerFactory{ollamaTimeout: cfg.OllamaTimeout},
 		Logger:     logger,
 	})
 	if err != nil {
@@ -109,11 +112,27 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	g.Go(func() error { return journal.NewPruner(repos.Journal, logger).Run(gctx) })
 
 	logger.Info("home bot started",
-		"ocr_enabled", ocr.Enabled(),
+		"ollama_url", cfg.OllamaURL,
 		"scan_subnets", cfg.ScanSubnets,
 		"poll_interval", cfg.InverterPollInterval,
 	)
 	return g.Wait()
+}
+
+// readerFactory creates the photo readers: a local Ollama server and the
+// Gemini API.
+type readerFactory struct {
+	ollamaTimeout time.Duration
+}
+
+// Ollama implements telegram.ReaderFactory.
+func (f readerFactory) Ollama(url, model string) ocr.Reader {
+	return ollama.New(url, model, f.ollamaTimeout)
+}
+
+// Gemini implements telegram.ReaderFactory.
+func (f readerFactory) Gemini(key, model string) ocr.Reader {
+	return gemini.New(key, model, 0)
 }
 
 func newLogger(level string) *slog.Logger {

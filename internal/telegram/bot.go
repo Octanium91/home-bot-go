@@ -10,9 +10,12 @@
 //     implement the onboarding wizard (onboarding.go), the inverter
 //     discovery / setup steps (discovery.go, shared with /rescan), the
 //     settings dialogues (settings.go, inverters.go), meter input
-//     (meters.go), bill entry (bills.go, payments.go) and the OCR
-//     confirmation (ocr.go); reports live in reports.go and the reminder
-//     buttons in reminders.go.
+//     (meters.go), bill entry (bills.go, payments.go), the photo cards
+//     (photos.go) and the receipt confirmation (ocr.go); reports live in
+//     reports.go and the reminder buttons in reminders.go.
+//
+// Photos are stored as they arrive and read by a background worker
+// (photos.go) with the user's photo readers (Ollama, then Gemini).
 //
 // The Bot also implements domain.Notifier, which the scheduler and the
 // inverter monitor use to deliver reminders and alerts. Every user-facing
@@ -38,7 +41,7 @@ import (
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/fsm"
 	"github.com/Octanium91/home-bot-go/internal/i18n"
-	"github.com/Octanium91/home-bot-go/internal/ollama"
+	"github.com/Octanium91/home-bot-go/internal/ocr"
 	"github.com/Octanium91/home-bot-go/internal/service"
 )
 
@@ -46,8 +49,9 @@ const (
 	// maxMessageLen is the largest text sent in one message. Telegram allows
 	// 4096 characters; the margin keeps status blocks with emoji safe.
 	maxMessageLen = 4000
-	// handlerTimeout bounds the processing of one update. OCR requests can
-	// take up to the Ollama timeout (2 min by default), hence the generous value.
+	// handlerTimeout bounds the processing of one update. Photos are read in
+	// the background, but refreshing several unresponsive inverters
+	// (refreshTimeout each) or checking the photo readers takes a while.
 	handlerTimeout = 3 * time.Minute
 )
 
@@ -63,13 +67,12 @@ type Monitor interface {
 	Refresh(ctx context.Context, inverterID int64) (*domain.Telemetry, error)
 }
 
-// OCR is the part of the Ollama client the Telegram layer uses.
-// *ollama.Client satisfies it; tests substitute a fake.
-type OCR interface {
-	// Enabled reports whether the integration is configured.
-	Enabled() bool
-	// Extract reads one photo.
-	Extract(ctx context.Context, image []byte) (*ollama.Extraction, error)
+// ReaderFactory creates the photo readers of a user from the effective
+// settings (the user's OCRSettings over the server defaults). Package app
+// returns the Ollama and Gemini clients; tests substitute fakes.
+type ReaderFactory interface {
+	Ollama(url, model string) ocr.Reader
+	Gemini(key, model string) ocr.Reader
 }
 
 // Deps are the collaborators of the Bot, wired by package app.
@@ -83,8 +86,13 @@ type Deps struct {
 	Reports    *service.Reports
 	Inverters  *service.Inverters
 	Monitor    Monitor
-	OCR        OCR
-	Logger     *slog.Logger
+	// Photos stores and reads the photos the user sends; nil turns photos
+	// away.
+	Photos *service.Photos
+	// Readers creates the photo readers; nil means no photo is read
+	// (values are typed).
+	Readers ReaderFactory
+	Logger  *slog.Logger
 }
 
 // validate reports the first missing mandatory dependency.
@@ -108,6 +116,7 @@ type api interface {
 	SendMessage(ctx context.Context, params *bot.SendMessageParams) (*models.Message, error)
 	EditMessageText(ctx context.Context, params *bot.EditMessageTextParams) (*models.Message, error)
 	EditMessageReplyMarkup(ctx context.Context, params *bot.EditMessageReplyMarkupParams) (*models.Message, error)
+	DeleteMessage(ctx context.Context, params *bot.DeleteMessageParams) (bool, error)
 	AnswerCallbackQuery(ctx context.Context, params *bot.AnswerCallbackQueryParams) (bool, error)
 	SendChatAction(ctx context.Context, params *bot.SendChatActionParams) (bool, error)
 	SetMyCommands(ctx context.Context, params *bot.SetMyCommandsParams) (bool, error)
@@ -144,8 +153,11 @@ type Bot struct {
 	// inputs holds the prompt / apply pairs of the single-value dialogue
 	// steps (settings), keyed by state, so startInput can send the prompt.
 	inputs map[fsm.State]textInput
+	// photoWake wakes the photo worker up when a photo was queued.
+	photoWake chan struct{}
 	// userLocks (int64 -> *sync.Mutex) serialises the stateless callbacks
-	// that check-then-write on behalf of one user (recordRentPaid). Global
+	// that check-then-write on behalf of one user (recordRentPaid, the
+	// photo cards). Global
 	// callbacks run outside the FSM's per-user lock and the update library
 	// runs every update in its own goroutine, so a double tap would
 	// otherwise race.
@@ -210,15 +222,16 @@ func newBot(cfg *config.Config, deps Deps, a api) *Bot {
 		logger = slog.Default()
 	}
 	b := &Bot{
-		cfg:   cfg,
-		deps:  deps,
-		api:   a,
-		tr:    deps.Translator,
-		log:   logger.With("component", "telegram"),
-		http:  &http.Client{Timeout: 60 * time.Second},
-		scans: newScanRegistry(),
-		link:  &link{},
-		now:   time.Now,
+		cfg:       cfg,
+		deps:      deps,
+		api:       a,
+		tr:        deps.Translator,
+		log:       logger.With("component", "telegram"),
+		http:      &http.Client{Timeout: 60 * time.Second},
+		scans:     newScanRegistry(),
+		link:      &link{},
+		photoWake: make(chan struct{}, 1),
+		now:       time.Now,
 	}
 	b.fsm = fsm.New(&dialogStore{repo: deps.Repos.DialogStates})
 	b.wizard = &wizard{Bot: b}
@@ -229,8 +242,8 @@ func newBot(cfg *config.Config, deps Deps, a api) *Bot {
 }
 
 // Run publishes the localized command list, watches the connection to
-// Telegram (link.go) and polls for updates until ctx is cancelled. It
-// returns nil on cancellation.
+// Telegram (link.go), reads the queued photos (photos.go) and polls for
+// updates until ctx is cancelled. It returns nil on cancellation.
 func (b *Bot) Run(ctx context.Context) error {
 	b.setCommands(ctx)
 	b.refreshChatCommands(ctx)
@@ -245,6 +258,13 @@ func (b *Bot) Run(ctx context.Context) error {
 		go func() {
 			defer watcher.Done()
 			b.watchLink(ctx)
+		}()
+	}
+	if b.deps.Photos != nil {
+		watcher.Add(1)
+		go func() {
+			defer watcher.Done()
+			b.runPhotos(ctx)
 		}()
 	}
 	b.log.Info("telegram: polling started")
