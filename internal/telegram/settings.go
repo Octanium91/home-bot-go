@@ -53,6 +53,7 @@ func (b *Bot) settingsMenu(ctx context.Context, c *call) (string, *models.Inline
 		"MeterRemind": st.MeterRemindDays,
 		"NotifyHour":  st.NotifyHour,
 		"Inverters":   inverters,
+		"History":     st.HistoryMonths,
 	})
 	kb := keyboard(
 		row(btn(b.t(lang, "bot.settings.btn_language"), cbSet+"lang"),
@@ -61,7 +62,8 @@ func (b *Bot) settingsMenu(ctx context.Context, c *call) (string, *models.Inline
 			btn(b.t(lang, "bot.settings.btn_hour"), cbSet+"hour")),
 		row(btn(b.t(lang, "bot.settings.btn_rent"), cbSet+"rent"),
 			btn(b.t(lang, "bot.settings.btn_meters"), cbSet+"meters")),
-		row(btn(b.t(lang, "bot.settings.btn_inverters"), cbSet+"inv")),
+		row(btn(b.t(lang, "bot.settings.btn_inverters"), cbSet+"inv"),
+			btn(b.t(lang, "bot.settings.btn_history"), cbSet+"history")),
 		row(btn(b.t(lang, "bot.settings.btn_close"), cbSet+"close")),
 	)
 	return text, kb
@@ -132,6 +134,8 @@ func (b *Bot) cbSettings(ctx context.Context, c *call, arg string) {
 		b.startInput(ctx, c, stSettingsTimezone, nil)
 	case "hour":
 		b.startInput(ctx, c, stSettingsNotifyHour, nil)
+	case "history":
+		b.startInput(ctx, c, stSettingsHistory, nil)
 	case "location":
 		b.startInput(ctx, c, stSettingsCity, nil)
 	case "rent":
@@ -263,6 +267,12 @@ func (b *Bot) registerSettingsStates() {
 		prompt: b.settingsPrompt("bot.settings.prompt.hour"),
 		apply:  b.intSetting(0, 23, service.ReasonNotifyHour, func(st *domain.HomeSettings, n int) { st.NotifyHour = n }),
 		done:   b.settingsSaved,
+	})
+	b.registerTextInput(stSettingsHistory, textInput{
+		prompt: b.settingsPrompt("bot.settings.prompt.history"),
+		apply: b.intSetting(domain.MinHistoryMonths, domain.MaxHistoryMonths, service.ReasonHistoryMonths,
+			func(st *domain.HomeSettings, n int) { st.HistoryMonths = n }),
+		done: b.settingsSaved,
 	})
 	b.registerTextInput(stSettingsTimezone, textInput{
 		prompt: b.settingsPrompt("bot.settings.prompt.tz"),

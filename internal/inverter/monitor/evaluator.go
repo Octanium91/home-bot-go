@@ -24,20 +24,21 @@ const (
 // because they end up in the inverter_events JSONB column and are read back
 // by the alert formatter.
 const (
-	detailSOC       = "soc"
-	detailTempC     = "temp_c"
-	detailPowerW    = "power_w"
-	detailRatedW    = "rated_w"
-	detailLoadW     = "load_w"
-	detailPVW       = "pv_w"
-	detailGrid      = "grid_present"
-	detailThreshold = "threshold"
-	detailSince     = "since"
-	detailMinutes   = "minutes"
-	detailLeft      = "minutes_left"
-	detailBelow     = "below_soc"
-	detailError     = "error"
-	detailErrors    = "consecutive_errors"
+	detailSOC        = "soc"
+	detailTempC      = "temp_c"
+	detailPowerW     = "power_w"
+	detailRatedW     = "rated_w"
+	detailLoadW      = "load_w"
+	detailPVW        = "pv_w"
+	detailGrid       = "grid_present"
+	detailThreshold  = "threshold"
+	detailSince      = "since"
+	detailMinutes    = "minutes"
+	detailLeft       = "minutes_left"
+	detailBelow      = "below_soc"
+	detailOffMinutes = "off_minutes"
+	detailError      = "error"
+	detailErrors     = "consecutive_errors"
 )
 
 // Evaluate feeds one successful telemetry sample through the telemetry FSM.
@@ -103,10 +104,16 @@ func Evaluate(prev *domain.InverterState, inv *domain.Inverter, t *domain.Teleme
 		})
 	}
 	if emit && !next.GridPresent && gridPresent {
-		fire(domain.EventGridRestored, map[string]any{
+		details := map[string]any{
 			detailSOC:    t.BatterySOC,
 			detailPowerW: t.GridPowerW,
-		})
+		}
+		// How long the grid was gone, for the history of the journal; the
+		// drain section below has not cleared OffGridSince yet.
+		if next.OffGridSince != nil {
+			details[detailOffMinutes] = int(now.Sub(*next.OffGridSince) / time.Minute)
+		}
+		fire(domain.EventGridRestored, details)
 	}
 	next.GridPresent = gridPresent
 

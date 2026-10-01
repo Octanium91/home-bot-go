@@ -28,7 +28,35 @@ func newRepos() *domain.Repositories {
 		Inverters:      &fakeInverters{byID: map[int64]*domain.Inverter{}, alerts: map[int64]map[domain.EventType]bool{}},
 		InverterStates: &fakeInverterStates{byID: map[int64]*domain.InverterState{}},
 		InverterEvents: &fakeInverterEvents{},
+		Journal:        &fakeJournal{},
 	}
+}
+
+// fakeJournal records journal entries in memory.
+type fakeJournal struct {
+	mu      sync.Mutex
+	entries []domain.JournalEntry
+}
+
+func (f *fakeJournal) Add(_ context.Context, e *domain.JournalEntry) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e.ID = int64(len(f.entries) + 1)
+	f.entries = append(f.entries, *e)
+	return nil
+}
+
+func (f *fakeJournal) List(context.Context, int64, time.Time, time.Time) ([]*domain.JournalEntry, error) {
+	return nil, nil
+}
+
+func (f *fakeJournal) Prune(context.Context, time.Time) (int64, error) { return 0, nil }
+
+// recorded returns a copy of the entries.
+func (f *fakeJournal) recorded() []domain.JournalEntry {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]domain.JournalEntry(nil), f.entries...)
 }
 
 // ---------------------------------------------------------------------------

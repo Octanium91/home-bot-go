@@ -22,8 +22,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
+	"github.com/Octanium91/home-bot-go/migrations"
 )
 
 // testDB is a migrated scratch schema plus the repositories bound to it.
@@ -46,6 +49,17 @@ func testDSN(t *testing.T) string {
 // newTestDB creates a random schema, migrates it and returns repositories
 // whose connections default to that schema.
 func newTestDB(t *testing.T) *testDB {
+	t.Helper()
+	ctx, pool := newTestPool(t)
+	if err := Migrate(ctx, pool); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	return &testDB{ctx: ctx, pool: pool, repos: NewRepositories(pool)}
+}
+
+// newTestPool creates a random empty schema and a pool whose connections
+// default to it; the schema is dropped on cleanup.
+func newTestPool(t *testing.T) (context.Context, *pgxpool.Pool) {
 	t.Helper()
 	dsn := testDSN(t)
 	ctx := context.Background()
@@ -85,11 +99,7 @@ func newTestDB(t *testing.T) *testDB {
 		t.Fatalf("create pool: %v", err)
 	}
 	t.Cleanup(pool.Close)
-
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	return &testDB{ctx: ctx, pool: pool, repos: NewRepositories(pool)}
+	return ctx, pool
 }
 
 // newUser upserts a user with the given Telegram id.
@@ -325,9 +335,23 @@ func TestHomeSettings(t *testing.T) {
 	mustNoErr(t, "upsert update", settings.Upsert(ctx, s))
 	got, err = settings.Get(ctx, u.ID)
 	mustNoErr(t, "get after update", err)
-	if got.RentDay != 15 || got.RentCurrency != domain.CurrencyEUR {
+	if got.RentDay != 15 || got.RentCurrency != domain.CurrencyEUR || got.HistoryMonths != domain.DefaultHistoryMonths {
 		t.Errorf("update not persisted: %+v", got)
 	}
+
+	// History retention: 0 means the default, 1..24 is stored, beyond fails.
+	s.HistoryMonths = 0
+	mustNoErr(t, "upsert default history", settings.Upsert(ctx, s))
+	if s.HistoryMonths != domain.DefaultHistoryMonths {
+		t.Errorf("history default not applied: %d", s.HistoryMonths)
+	}
+	s.HistoryMonths = 24
+	mustNoErr(t, "upsert 24 months", settings.Upsert(ctx, s))
+	if got, err = settings.Get(ctx, u.ID); err != nil || got.HistoryMonths != 24 {
+		t.Errorf("history months = %v, %v; want 24", got, err)
+	}
+	s.HistoryMonths = 25
+	mustErrIs(t, "history beyond 24 months", settings.Upsert(ctx, s), domain.ErrValidation)
 }
 
 func TestDialogStates(t *testing.T) {
@@ -922,6 +946,137 @@ func TestOutages(t *testing.T) {
 	mustErrIs(t, "bad kind", outages.Create(ctx, &domain.Outage{Kind: "nap", StartedAt: t0}), domain.ErrValidation)
 }
 
+func TestJournal(t *testing.T) {
+	db := newTestDB(t)
+	ctx, journal := db.ctx, db.repos.Journal
+	now := micro(time.Now())
+	day := 24 * time.Hour
+	short := db.newUser(t, 1) // keeps 1 month
+	long := db.newUser(t, 2)  // keeps 3 months
+	for _, keep := range []struct {
+		userID int64
+		months int
+	}{{short.ID, 1}, {long.ID, 3}} {
+		s := domain.DefaultHomeSettings(keep.userID)
+		s.HistoryMonths = keep.months
+		mustNoErr(t, "settings", db.repos.HomeSettings.Upsert(ctx, s))
+	}
+	inv := db.newInverter(t, short.ID, "192.168.1.90")
+	add := func(userID, inverterID int64, typ string, age time.Duration) *domain.JournalEntry {
+		t.Helper()
+		e := &domain.JournalEntry{UserID: userID, InverterID: inverterID, Category: domain.JournalConnectivity,
+			Type: typ, OccurredAt: now.Add(-age), Details: map[string]any{"n": 1}}
+		mustNoErr(t, "add "+typ, journal.Add(ctx, e))
+		if e.ID == 0 {
+			t.Fatalf("id not set: %+v", e)
+		}
+		return e
+	}
+	recent := add(short.ID, inv.ID, "recent", 10*day)
+	old := add(short.ID, 0, "old", 40*day)  // beyond the 1 month of short
+	kept := add(long.ID, 0, "kept", 40*day) // within the 3 months of long
+	_ = add(long.ID, 0, "gone", 100*day)    // beyond them
+	botNew := add(0, 0, "bot_new", 80*day)  // bot-wide rows keep the longest retention
+	botOld := add(0, 0, "bot_old", 100*day) // beyond it
+	mustErrIs(t, "unknown user", journal.Add(ctx, &domain.JournalEntry{UserID: 999999, Category: "x", Type: "x"}), domain.ErrNotFound)
+
+	ids := func(es []*domain.JournalEntry) []int64 {
+		out := make([]int64, 0, len(es))
+		for _, e := range es {
+			out = append(out, e.ID)
+		}
+		return out
+	}
+	// A user sees their own entries and the bot-wide ones, oldest first.
+	list, err := journal.List(ctx, short.ID, now.Add(-365*day), now.Add(time.Second))
+	mustNoErr(t, "list", err)
+	if got, want := ids(list), []int64{botOld.ID, botNew.ID, old.ID, recent.ID}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("List = %v, want %v", got, want)
+	}
+	if e := list[3]; e.UserID != short.ID || e.InverterID != inv.ID || e.Type != "recent" ||
+		e.Category != domain.JournalConnectivity || !e.OccurredAt.Equal(recent.OccurredAt) || e.Details["n"] != float64(1) {
+		t.Errorf("entry = %+v", e)
+	}
+	if list[0].UserID != 0 || list[0].InverterID != 0 {
+		t.Errorf("bot-wide entry = %+v", list[0])
+	}
+
+	// Telemetry and reported outages follow the same retention; an outage
+	// not reported yet is kept whatever its age.
+	mustNoErr(t, "old telemetry", db.repos.InverterStates.SaveTelemetry(ctx, inv.ID, &domain.Telemetry{TakenAt: now.Add(-40 * day)}))
+	mustNoErr(t, "new telemetry", db.repos.InverterStates.SaveTelemetry(ctx, inv.ID, &domain.Telemetry{TakenAt: now.Add(-10 * day)}))
+	ended := now.Add(-100 * day)
+	mustNoErr(t, "reported outage", db.repos.Outages.Create(ctx, &domain.Outage{Kind: domain.OutageOffline,
+		StartedAt: ended.Add(-time.Hour), EndedAt: &ended, Reported: true}))
+	mustNoErr(t, "unreported outage", db.repos.Outages.Create(ctx, &domain.Outage{Kind: domain.OutageOffline,
+		StartedAt: ended.Add(-time.Hour), EndedAt: &ended}))
+
+	removed, err := journal.Prune(ctx, now)
+	mustNoErr(t, "prune", err)
+	if removed != 5 {
+		t.Errorf("removed %d rows, want 5 (old, gone, bot_old, old telemetry, reported outage)", removed)
+	}
+	var left []int64
+	rows, err := db.pool.Query(ctx, "SELECT id FROM event_log ORDER BY id")
+	mustNoErr(t, "query left", err)
+	left, err = pgx.CollectRows(rows, pgx.RowTo[int64])
+	mustNoErr(t, "collect left", err)
+	if want := []int64{recent.ID, kept.ID, botNew.ID}; !reflect.DeepEqual(left, want) {
+		t.Errorf("event_log after prune = %v, want %v", left, want)
+	}
+	if n := db.count(t, "inverter_telemetry", "inverter_id = $1", inv.ID); n != 1 {
+		t.Errorf("telemetry rows = %d, want 1", n)
+	}
+	if n := db.count(t, "bot_outages", "TRUE"); n != 1 {
+		t.Errorf("outages = %d, want the unreported one", n)
+	}
+
+	// The journal outlives a deleted inverter.
+	mustNoErr(t, "delete inverter", db.repos.Inverters.Delete(ctx, short.ID, inv.ID))
+	list, err = journal.List(ctx, short.ID, now.Add(-30*day), now.Add(time.Second))
+	mustNoErr(t, "list after delete", err)
+	if len(list) != 1 || list[0].ID != recent.ID || list[0].InverterID != 0 {
+		t.Errorf("after deleting the inverter = %+v", list)
+	}
+}
+
+func TestJournalMigrationMovesInverterEvents(t *testing.T) {
+	ctx, pool := newTestPool(t)
+	provider, err := goose.NewProvider(goose.DialectPostgres, stdlib.OpenDBFromPool(pool), migrations.FS)
+	mustNoErr(t, "provider", err)
+	t.Cleanup(func() { _ = provider.Close() })
+	_, err = provider.UpTo(ctx, 2)
+	mustNoErr(t, "migrate to 2", err)
+
+	var userID, invID int64
+	mustNoErr(t, "user", pool.QueryRow(ctx, `INSERT INTO users (telegram_id, chat_id) VALUES (5, 5) RETURNING id`).Scan(&userID))
+	mustNoErr(t, "inverter", pool.QueryRow(ctx,
+		`INSERT INTO inverters (user_id, host, port, protocol) VALUES ($1, '10.0.0.9', 502, 'modbus_tcp') RETURNING id`, userID).Scan(&invID))
+	at := micro(time.Date(2026, 10, 1, 15, 38, 49, 0, time.UTC))
+	_, err = pool.Exec(ctx, `INSERT INTO inverter_events (inverter_id, event, occurred_at, details, notified)
+		VALUES ($1, 'grid_lost', $2, '{"soc": 100}', TRUE)`, invID, at)
+	mustNoErr(t, "event before the journal", err)
+
+	_, err = provider.Up(ctx)
+	mustNoErr(t, "migrate to the journal", err)
+	events, err := NewRepositories(pool).InverterEvents.ListRecent(ctx, invID, 0)
+	mustNoErr(t, "list", err)
+	if len(events) != 1 || events[0].Type != domain.EventGridLost || !events[0].OccurredAt.Equal(at) ||
+		!events[0].Notified || events[0].Details["soc"] != float64(100) {
+		t.Errorf("moved events = %+v", events)
+	}
+	var owner int64
+	mustNoErr(t, "owner", pool.QueryRow(ctx, `SELECT user_id FROM event_log WHERE inverter_id = $1`, invID).Scan(&owner))
+	if owner != userID {
+		t.Errorf("owner = %d, want %d", owner, userID)
+	}
+	var stillThere bool
+	mustNoErr(t, "old table", pool.QueryRow(ctx, `SELECT to_regclass('inverter_events') IS NOT NULL`).Scan(&stillThere))
+	if stillThere {
+		t.Error("inverter_events still exists")
+	}
+}
+
 func TestCascadeDelete(t *testing.T) {
 	db := newTestDB(t)
 	ctx, repos := db.ctx, db.repos
@@ -950,7 +1105,10 @@ func TestCascadeDelete(t *testing.T) {
 			t.Errorf("%s still has %d rows", table, n)
 		}
 	}
-	for _, table := range []string{"inverter_alerts", "inverter_state", "inverter_events", "inverter_telemetry"} {
+	if n := db.count(t, "event_log", "user_id = $1", u.ID); n != 0 {
+		t.Errorf("event_log still has %d rows", n)
+	}
+	for _, table := range []string{"inverter_alerts", "inverter_state", "inverter_telemetry"} {
 		if n := db.count(t, table, "inverter_id = $1", inv.ID); n != 0 {
 			t.Errorf("%s still has %d rows", table, n)
 		}

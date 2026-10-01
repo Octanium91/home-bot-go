@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
+	"github.com/Octanium91/home-bot-go/internal/journal"
 )
 
 // Meters records utility meter readings and their submission to the provider.
@@ -59,6 +60,10 @@ func (m *Meters) Record(ctx context.Context, userID int64, p domain.Period, mete
 	if err := m.repos.MeterReadings.Create(ctx, r); err != nil {
 		return nil, fmt.Errorf("record %s reading of user %d for %s: %w", meter, userID, p, err)
 	}
+	journal.Record(ctx, m.repos.Journal, domain.JournalEntry{
+		UserID: userID, Category: domain.JournalFinance, Type: domain.EntryMeterReading, OccurredAt: now,
+		Details: map[string]any{"meter": string(meter), "value": value, "period": p.String(), "source": string(source)},
+	})
 	return r, nil
 }
 
@@ -150,6 +155,10 @@ func (m *Meters) ConfirmSubmitted(ctx context.Context, userID int64, p domain.Pe
 	if err := m.repos.MeterReadings.MarkSubmitted(ctx, userID, p, now); err != nil {
 		return fmt.Errorf("mark readings of user %d for %s submitted: %w", userID, p, err)
 	}
+	journal.Record(ctx, m.repos.Journal, domain.JournalEntry{
+		UserID: userID, Category: domain.JournalFinance, Type: domain.EntryMetersSubmitted, OccurredAt: now,
+		Details: map[string]any{"period": p.String(), "readings": len(rs)},
+	})
 	return nil
 }
 

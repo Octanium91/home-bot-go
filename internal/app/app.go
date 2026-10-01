@@ -17,6 +17,7 @@ import (
 	"github.com/Octanium91/home-bot-go/internal/inverter/discovery"
 	"github.com/Octanium91/home-bot-go/internal/inverter/driver"
 	"github.com/Octanium91/home-bot-go/internal/inverter/monitor"
+	"github.com/Octanium91/home-bot-go/internal/journal"
 	"github.com/Octanium91/home-bot-go/internal/ollama"
 	"github.com/Octanium91/home-bot-go/internal/repository/postgres"
 	"github.com/Octanium91/home-bot-go/internal/scheduler"
@@ -105,6 +106,7 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	g.Go(func() error { return bot.Run(gctx) })
 	g.Go(func() error { return mon.Run(gctx) })
 	g.Go(func() error { return sched.Run(gctx) })
+	g.Go(func() error { return journal.NewPruner(repos.Journal, logger).Run(gctx) })
 
 	logger.Info("home bot started",
 		"ocr_enabled", ocr.Enabled(),

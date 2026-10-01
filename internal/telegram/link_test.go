@@ -179,6 +179,31 @@ func (r *memStates) Save(_ context.Context, s *domain.InverterState) error {
 
 func (r *memStates) SaveTelemetry(context.Context, int64, *domain.Telemetry) error { return nil }
 
+// memJournal records journal entries.
+type memJournal struct {
+	mu      sync.Mutex
+	entries []domain.JournalEntry
+}
+
+func (r *memJournal) Add(_ context.Context, e *domain.JournalEntry) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.entries = append(r.entries, *e)
+	return nil
+}
+
+func (r *memJournal) List(context.Context, int64, time.Time, time.Time) ([]*domain.JournalEntry, error) {
+	return nil, nil
+}
+
+func (r *memJournal) Prune(context.Context, time.Time) (int64, error) { return 0, nil }
+
+func (r *memJournal) recorded() []domain.JournalEntry {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]domain.JournalEntry(nil), r.entries...)
+}
+
 // --- harness ------------------------------------------------------------------
 
 // errUnreachable is how a request fails without a connection: go-telegram/bot
@@ -196,6 +221,7 @@ type linkBot struct {
 	outbox  *memOutbox
 	outages *memOutages
 	states  *memStates
+	journal *memJournal
 	clock   time.Time
 	userID  int64
 }
@@ -208,11 +234,12 @@ func newLinkBot(t *testing.T) *linkBot {
 		outbox:  &memOutbox{},
 		outages: &memOutages{},
 		states:  &memStates{states: map[int64]*domain.InverterState{}},
+		journal: &memJournal{},
 		clock:   time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC),
 	}
 	tb.now = func() time.Time { return lb.clock }
 	repos := tb.deps.Repos
-	repos.Outbox, repos.Outages, repos.InverterStates = lb.outbox, lb.outages, lb.states
+	repos.Outbox, repos.Outages, repos.InverterStates, repos.Journal = lb.outbox, lb.outages, lb.states, lb.journal
 	u := &domain.User{TelegramID: tgUser, ChatID: tgChat, Language: domain.LangUK, Timezone: "Europe/Kyiv", Onboarded: true}
 	if err := repos.Users.Upsert(context.Background(), u); err != nil {
 		t.Fatal(err)
@@ -286,6 +313,14 @@ func TestLinkKeepsNotificationsUntilTelegramAnswers(t *testing.T) {
 		t.Errorf("after the digest: kept=%d unreported=%d", lb.outbox.len(), len(unreported))
 	}
 
+	// The outage is in the journal: when it began, when it ended and how long.
+	entries := lb.journal.recorded()
+	if len(entries) != 2 || entries[0].Type != domain.EntryTelegramOffline || entries[1].Type != domain.EntryTelegramOnline ||
+		!entries[0].OccurredAt.Equal(time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)) || entries[1].Details["minutes"] != 90 ||
+		entries[0].Category != domain.JournalConnectivity || entries[0].UserID != 0 {
+		t.Errorf("journal = %+v", entries)
+	}
+
 	// Back to normal: the next alert goes out at once.
 	if err := lb.Send(ctx, tgChat, "✅ Мережу відновлено", statusButton(1)); err != nil || lb.api.last().text != "✅ Мережу відновлено" {
 		t.Errorf("send after recovery: err=%v last=%q", err, lb.api.last().text)
@@ -315,6 +350,11 @@ func TestRecordStartupReportsDowntimeWithLastReadings(t *testing.T) {
 		"Останні дані від Garage перед цим (10:55): мережі немає, батарея 4%."
 	if got := lb.api.last().text; got != want {
 		t.Errorf("digest =\n%s\nwant\n%s", got, want)
+	}
+	entries := lb.journal.recorded()
+	if len(entries) != 1 || entries[0].Type != domain.EntryBotDown || entries[0].Details["minutes"] != 180 ||
+		!entries[0].OccurredAt.Equal(time.Date(2026, 3, 10, 9, 0, 0, 0, time.UTC)) {
+		t.Errorf("journal = %+v", entries)
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
+	"github.com/Octanium91/home-bot-go/internal/journal"
 )
 
 // Bills records utility bills (electricity, gas, water, ...) entered by hand
@@ -69,6 +70,11 @@ func (b *Bills) Add(ctx context.Context, userID int64, cat domain.UtilityCategor
 	if err := b.repos.Payments.Create(ctx, pay); err != nil {
 		return nil, fmt.Errorf("record %s bill of user %d for %s: %w", cat, userID, p, err)
 	}
+	journal.Record(ctx, b.repos.Journal, domain.JournalEntry{
+		UserID: userID, Category: domain.JournalFinance, Type: domain.EntryBillAdded, OccurredAt: now,
+		Details: map[string]any{"payment_id": pay.ID, "category": string(cat), "amount": amountMinor,
+			"currency": string(cur), "period": p.String(), "source": string(source)},
+	})
 	return pay, nil
 }
 
@@ -91,5 +97,9 @@ func (b *Bills) Delete(ctx context.Context, userID, paymentID int64) error {
 	if err := b.repos.Payments.Delete(ctx, userID, paymentID); err != nil {
 		return fmt.Errorf("delete payment %d of user %d: %w", paymentID, userID, err)
 	}
+	journal.Record(ctx, b.repos.Journal, domain.JournalEntry{
+		UserID: userID, Category: domain.JournalFinance, Type: domain.EntryPaymentDeleted, OccurredAt: b.now(),
+		Details: map[string]any{"payment_id": paymentID},
+	})
 	return nil
 }

@@ -70,8 +70,19 @@ type HomeSettings struct {
 	// NotifyHour is the local hour (0..23) at which scheduled reminders are sent.
 	NotifyHour int
 
+	// HistoryMonths is how long the event journal and the telemetry history
+	// are kept (MinHistoryMonths..MaxHistoryMonths).
+	HistoryMonths int
+
 	UpdatedAt time.Time
 }
+
+// History retention bounds, in months.
+const (
+	DefaultHistoryMonths = 3
+	MinHistoryMonths     = 1
+	MaxHistoryMonths     = 24
+)
 
 // DefaultHomeSettings returns the settings used before the wizard completes.
 func DefaultHomeSettings(userID int64) *HomeSettings {
@@ -83,6 +94,7 @@ func DefaultHomeSettings(userID int64) *HomeSettings {
 		MeterDay:        31,
 		MeterRemindDays: 3,
 		NotifyHour:      9,
+		HistoryMonths:   DefaultHistoryMonths,
 	}
 }
 

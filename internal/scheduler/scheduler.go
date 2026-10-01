@@ -41,6 +41,7 @@ import (
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/i18n"
+	"github.com/Octanium91/home-bot-go/internal/journal"
 )
 
 // cronSpec is the tick schedule: every 15 minutes. The actual notify hour is
@@ -301,6 +302,10 @@ func (s *Scheduler) deliver(ctx context.Context, u *domain.User, kind domain.Rem
 	}
 	s.logger.Info("scheduler: reminder sent",
 		"user_id", u.ID, "kind", kind, "period", p.String(), "stage", stage)
+	journal.Record(dctx, s.repos.Journal, domain.JournalEntry{
+		UserID: u.ID, Category: domain.JournalReminder, Type: domain.EntryReminderSent,
+		Details: map[string]any{"kind": string(kind), "period": p.String(), "stage": string(stage)},
+	})
 	return nil
 }
 

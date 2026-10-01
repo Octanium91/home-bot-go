@@ -10,6 +10,10 @@ inverter monitoring over the local network (Deye / Solarman / Modbus TCP).
 Notifications that cannot reach Telegram (no internet, the server restarting
 after a power cut) are kept in the database and delivered as one digest,
 with the outages and what happened meanwhile, once the connection is back.
+Every event of the house (grid, battery, connection, reminders, payments,
+devices) is recorded in an event journal kept for 1 to 24 months (3 by
+default, `/settings`), for later analysis of how stable the grid and the
+connection were.
 
 * Go 1.27.1 · PostgreSQL 18.6 · Alpine-only Docker images
 * Languages: English (default), Ukrainian, Russian
@@ -57,7 +61,7 @@ Russian); the descriptions below are the English ones.
 | `/meters` | enter meter readings for the current month |
 | `/current_month` | expenses for the current month |
 | `/report [3\|6\|12]` | aggregated report for the last N months (default 3) |
-| `/settings` | change language, time zone, location, rent, meters, notify hour, inverters, alerts |
+| `/settings` | change language, time zone, location, rent, meters, notify hour, inverters, alerts, event history retention |
 | `/rescan` | rescan the network for inverters |
 | `/language` | change the interface language |
 | `/reset` | factory reset (with confirmation) |

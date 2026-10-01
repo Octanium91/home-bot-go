@@ -142,6 +142,7 @@ func NewRepositories(pool *pgxpool.Pool) *domain.Repositories {
 		InverterEvents: &InverterEvents{pool: pool},
 		Outbox:         &Outbox{pool: pool},
 		Outages:        &Outages{pool: pool},
+		Journal:        &Journal{pool: pool},
 	}
 }
 

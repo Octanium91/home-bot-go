@@ -55,7 +55,7 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 |-------|---------|
 | `users` | Telegram user, chat id, language, time zone, `onboarded` flag |
 | `locations` | city + address (1:1 with user) |
-| `home_settings` | rent amount (minor units) / currency / due day / remind-days, meter day / remind-days, notify hour |
+| `home_settings` | rent amount (minor units) / currency / due day / remind-days, meter day / remind-days, notify hour, history retention (`history_months`, 1..24, default 3) |
 | `dialog_states` | persisted FSM session (`state`, `data JSONB`) — the "onboarding params" while the wizard runs |
 | `payments` | rent payments and utility bills; `period` = first day of covered month |
 | `meter_readings` | one row per meter per period; `submitted_at` set on confirmation |
@@ -63,7 +63,7 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 | `inverters` | host/port/protocol/logger serial, rated power (+ source), thresholds, enabled |
 | `inverter_alerts` | `(inverter_id, event) → enabled` toggles |
 | `inverter_state` | serialized `domain.InverterState` (FSM state + timers) |
-| `inverter_events` | history of fired events |
+| `event_log` | the house event journal (§11): every event, inverter ones included, kept for the owner's `history_months` |
 | `inverter_telemetry` | down-sampled samples (~1/min) |
 | `outbox` | notifications kept while Telegram is unreachable (chat, text, buttons, time) |
 | `bot_outages` | periods without Telegram (`offline`) or without the bot running (`down`, with the last inverter readings before it); `reported` once told |
@@ -181,7 +181,8 @@ One poller goroutine per enabled inverter. Each sample goes through a pure
 
 Edge events are suppressed on the first sample after start (`Initialized`).
 State (including the `*Since` timers) is persisted after every sample so a
-restart does not reset a running overheat timer. Events are stored, then
+restart does not reset a running overheat timer. Events are stored in the
+journal (`event_log`, §11), then
 sent through `domain.Notifier` if the per-inverter toggle is on.
 
 ## 5. Scheduler (`internal/scheduler`)
@@ -231,12 +232,14 @@ The bot shows the extracted values with **Save / Edit / Cancel** buttons. When
 | `ollama` | `New(baseURL, model, timeout) *Client`; `Enabled() bool`; `Extract(ctx, image []byte) (*Extraction, error)` |
 | `scheduler` | `New(repos, *i18n.Translator, domain.Notifier, *slog.Logger) *Scheduler`; `Run(ctx) error`; `RunOnce(ctx, now time.Time) error` |
 | `telegram` | `New(*config.Config, Deps) (*Bot, error)`; `RecordStartup(ctx)`; `Run(ctx) error`; `*Bot` implements `domain.Notifier`. `Deps.Monitor` / `Deps.OCR` are small interfaces satisfied by `*monitor.Monitor` / `*ollama.Client` |
+| `journal` | `Record(ctx, domain.JournalRepository, domain.JournalEntry)`; `NewPruner(domain.JournalRepository, *slog.Logger) *Pruner`; `Run(ctx) error` |
 
 Wiring order in `app.Run`: repositories → translator → scanner, driver
 factory, monitor → services → Ollama client → Telegram bot (receives the
 monitor and the OCR client) → `monitor.SetNotifier(bot)` → scheduler (with
 the bot as notifier) → `bot.RecordStartup` (before any worker, see §10) →
-`errgroup` running `bot.Run`, `monitor.Run`, `scheduler.Run`; each returns
+`errgroup` running `bot.Run`, `monitor.Run`, `scheduler.Run` and the journal
+pruner's `Run`; each returns
 nil on context cancellation.
 
 ## 8. i18n
@@ -303,3 +306,36 @@ Alerts and reminders reach the user through `Bot.Send` (`domain.Notifier`).
   inverter Status button is dropped. A send that fails for want of a
   connection stops the flush and what was not delivered stays; a chat
   Telegram refuses for good is dropped.
+
+## 11. Event journal (`event_log`, `internal/journal`)
+
+Every event the bot observes or causes is recorded in one table, so the
+history of the house can be analysed later: how stable the grid was, how
+often and how long the connection dropped, when rent was paid. An entry has
+an owner (`user_id`, NULL for bot-wide entries), an optional inverter, a
+category, a type, the time and a JSONB `details` document. Packages write it
+through `journal.Record`, which never fails the action it records (a missing
+repository is a no-op, a failure is logged).
+
+| Category | Type | Written by | Details |
+|----------|------|------------|---------|
+| `inverter` | every `domain.EventType` (`grid_lost`, `grid_restored`, `on_battery`, `battery_low`, `battery_drain`, `charging_started`, `battery_full`, `generator_started`, `full_load`, `pv_started`, `pv_stopped`, `overheat`, `offline`, `online`) | monitor (`InverterEventRepository` is backed by the journal) | the event's values; `grid_restored` carries `off_minutes`, how long the grid was gone; `notified` column: whether the alert went out |
+| `connectivity` | `telegram_offline` / `telegram_online` | telegram link watcher | `error` / `since`, `minutes` |
+| `connectivity` | `bot_down` (at the time the bot stopped) | telegram `RecordStartup` | `until`, `minutes` |
+| `reminder` | `reminder_sent` | scheduler | `kind`, `period`, `stage` |
+| `finance` | `rent_paid`, `bill_added`, `payment_deleted`, `meter_reading`, `meters_submitted` | services Rent, Bills, Meters | amounts in minor units, currency, period, meter, value, source |
+| `device` | `inverter_added`, `inverter_removed`, `inverter_enabled`, `inverter_disabled` | service Inverters | name, address, protocol, rated power |
+
+**Rule: every new kind of event must be recorded in the journal** (add a
+type constant next to the others in `internal/domain/journal.go`, call
+`journal.Record` where the event happens, extend this table and add a test
+that checks the entry).
+
+Retention: each user chooses 1..24 months in `/settings` (`history_months`,
+default 3). The pruner (`journal.Pruner`, every 6 hours and at start-up)
+deletes, as of now, the user's journal entries and the telemetry samples of
+their inverters older than that, bot-wide entries and reported outages older
+than the longest retention of any user. Payments and meter readings are
+records, not history, and are never pruned. An entry outlives its inverter
+(`inverter_id` becomes NULL); deleting the user (`/reset`) deletes their
+entries.

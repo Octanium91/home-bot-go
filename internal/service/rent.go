@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
+	"github.com/Octanium91/home-bot-go/internal/journal"
 )
 
 // Rent implements the rent payment rules: due dates, overdue counting and
@@ -219,5 +220,10 @@ func (r *Rent) MarkPaid(ctx context.Context, user *domain.User, settings *domain
 	if err := r.repos.Payments.Create(ctx, pay); err != nil {
 		return nil, fmt.Errorf("record rent payment of user %d for %s: %w", user.ID, p, err)
 	}
+	journal.Record(ctx, r.repos.Journal, domain.JournalEntry{
+		UserID: user.ID, Category: domain.JournalFinance, Type: domain.EntryRentPaid, OccurredAt: now,
+		Details: map[string]any{"payment_id": pay.ID, "amount": amountMinor, "currency": string(settings.RentCurrency),
+			"period": p.String(), "source": string(source)},
+	})
 	return pay, nil
 }

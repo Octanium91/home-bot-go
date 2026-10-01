@@ -508,6 +508,24 @@ func TestEvaluate_FullLoadHysteresis(t *testing.T) {
 	})
 }
 
+func TestEvaluate_GridRestoredCarriesOutageLength(t *testing.T) {
+	runScenario(t, testInverter(), domain.MonitorConfig{}, nil, []step{
+		{name: "init", t: sample()},
+		{name: "grid lost", at: time.Minute, t: sample(gridOff), want: []domain.EventType{domain.EventGridLost}},
+		{
+			name: "back after 45 minutes",
+			at:   46 * time.Minute,
+			t:    sample(),
+			want: []domain.EventType{domain.EventGridRestored},
+			check: func(t *testing.T, _ *domain.InverterState, evs []domain.InverterEvent) {
+				if got := detail(t, evs, domain.EventGridRestored, detailOffMinutes); got != 45 {
+					t.Errorf("off_minutes = %v, want 45", got)
+				}
+			},
+		},
+	})
+}
+
 // drainRun feeds one sample per minute, minutes from..to of the fake clock,
 // through Evaluate and returns the final state and the battery drain events.
 // mods builds the sample of minute m.

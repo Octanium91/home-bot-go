@@ -257,8 +257,34 @@ type fixture struct {
 	payments *fakePayments
 	meters   *fakeMeters
 	log      *fakeLog
+	journal  *fakeJournal
 	notifier *recorder
 	sched    *Scheduler
+}
+
+// fakeJournal records journal entries in memory.
+type fakeJournal struct {
+	mu      sync.Mutex
+	entries []domain.JournalEntry
+}
+
+func (j *fakeJournal) Add(_ context.Context, e *domain.JournalEntry) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.entries = append(j.entries, *e)
+	return nil
+}
+
+func (j *fakeJournal) List(context.Context, int64, time.Time, time.Time) ([]*domain.JournalEntry, error) {
+	return nil, nil
+}
+
+func (j *fakeJournal) Prune(context.Context, time.Time) (int64, error) { return 0, nil }
+
+func (j *fakeJournal) recorded() []domain.JournalEntry {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return append([]domain.JournalEntry(nil), j.entries...)
 }
 
 // newFixture builds a scheduler with one onboarded user (ID 1, chat 100) in
@@ -274,6 +300,7 @@ func newFixture(t *testing.T, lang domain.Language, settings *domain.HomeSetting
 		payments: &fakePayments{},
 		meters:   &fakeMeters{},
 		log:      &fakeLog{},
+		journal:  &fakeJournal{},
 		notifier: &recorder{},
 	}
 	repos := &domain.Repositories{
@@ -282,6 +309,7 @@ func newFixture(t *testing.T, lang domain.Language, settings *domain.HomeSetting
 		Payments:      f.payments,
 		MeterReadings: f.meters,
 		ReminderLog:   f.log,
+		Journal:       f.journal,
 	}
 	f.sched = New(repos, notifyTranslator(t), f.notifier, nil)
 	return f

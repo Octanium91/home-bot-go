@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
+	"github.com/Octanium91/home-bot-go/internal/journal"
 )
 
 // Inverter defaults applied to newly added devices.
@@ -153,6 +154,10 @@ func (s *Inverters) AddDiscovered(ctx context.Context, userID int64, d domain.Di
 	if err := s.repos.Inverters.Create(ctx, inv); err != nil {
 		return nil, fmt.Errorf("create inverter %s for user %d: %w", inv.Address(), userID, err)
 	}
+	journal.Record(ctx, s.repos.Journal, domain.JournalEntry{
+		UserID: userID, InverterID: inv.ID, Category: domain.JournalDevice, Type: domain.EntryInverterAdded, OccurredAt: now,
+		Details: map[string]any{"name": inv.Name, "address": inv.Address(), "protocol": string(inv.Protocol), "rated_power_w": inv.RatedPowerW},
+	})
 	slog.Info("service: inverter added",
 		"user_id", userID, "inverter_id", inv.ID, "address", inv.Address(),
 		"protocol", inv.Protocol, "rated_power_w", inv.RatedPowerW)
@@ -321,7 +326,17 @@ func (s *Inverters) Rename(ctx context.Context, userID, id int64, name string) e
 // SetEnabled pauses or resumes monitoring of the inverter. The caller
 // reloads the monitor afterwards.
 func (s *Inverters) SetEnabled(ctx context.Context, userID, id int64, enabled bool) error {
-	return s.update(ctx, userID, id, func(inv *domain.Inverter) { inv.Enabled = enabled })
+	if err := s.update(ctx, userID, id, func(inv *domain.Inverter) { inv.Enabled = enabled }); err != nil {
+		return err
+	}
+	entry := domain.EntryInverterDisabled
+	if enabled {
+		entry = domain.EntryInverterEnabled
+	}
+	journal.Record(ctx, s.repos.Journal, domain.JournalEntry{
+		UserID: userID, InverterID: id, Category: domain.JournalDevice, Type: entry, OccurredAt: s.now(),
+	})
+	return nil
 }
 
 // update loads the user's inverter, applies fn and persists it.
@@ -338,15 +353,23 @@ func (s *Inverters) update(ctx context.Context, userID, id int64, fn func(*domai
 	return nil
 }
 
-// Delete removes the inverter together with its alerts, state and history.
+// Delete removes the inverter together with its alerts, state and telemetry;
+// its entries in the event journal stay.
 func (s *Inverters) Delete(ctx context.Context, userID, id int64) error {
-	if _, err := s.Get(ctx, userID, id); err != nil {
+	inv, err := s.Get(ctx, userID, id)
+	if err != nil {
 		return err
 	}
 	if err := s.repos.Inverters.Delete(ctx, userID, id); err != nil {
 		return fmt.Errorf("delete inverter %d: %w", id, err)
 	}
 	slog.Info("service: inverter deleted", "user_id", userID, "inverter_id", id)
+	// The inverter row is gone, so the entry names it in its details; the
+	// journal history of the inverter stays.
+	journal.Record(ctx, s.repos.Journal, domain.JournalEntry{
+		UserID: userID, Category: domain.JournalDevice, Type: domain.EntryInverterRemoved, OccurredAt: s.now(),
+		Details: map[string]any{"inverter_id": id, "name": inv.Name, "address": inv.Address()},
+	})
 	return nil
 }
 

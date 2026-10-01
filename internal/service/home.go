@@ -154,8 +154,12 @@ func (h *Home) Settings(ctx context.Context, userID int64) (*domain.HomeSettings
 	return s, nil
 }
 
-// SaveSettings validates and persists the home settings.
+// SaveSettings validates and persists the home settings. A zero history
+// retention means the default.
 func (h *Home) SaveSettings(ctx context.Context, s *domain.HomeSettings) error {
+	if s != nil && s.HistoryMonths == 0 {
+		s.HistoryMonths = domain.DefaultHistoryMonths
+	}
 	if err := ValidateSettings(s); err != nil {
 		return err
 	}
@@ -186,6 +190,8 @@ func ValidateSettings(s *domain.HomeSettings) error {
 		return invalid(ReasonMeterRemindDays)
 	case s.NotifyHour < 0 || s.NotifyHour > 23:
 		return invalid(ReasonNotifyHour)
+	case s.HistoryMonths < domain.MinHistoryMonths || s.HistoryMonths > domain.MaxHistoryMonths:
+		return invalid(ReasonHistoryMonths)
 	}
 	return nil
 }

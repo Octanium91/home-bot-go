@@ -11,6 +11,7 @@ import (
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/inverter/monitor"
+	"github.com/Octanium91/home-bot-go/internal/journal"
 )
 
 // Delivery while Telegram is unreachable.
@@ -52,8 +53,10 @@ type link struct {
 	// failedSince is the time of the first of them.
 	failures    int
 	failedSince time.Time
-	// offlineID is the open offline outage, 0 while Telegram is reachable.
-	offlineID int64
+	// offlineID is the open offline outage, 0 while Telegram is reachable;
+	// offlineSince is its start.
+	offlineID    int64
+	offlineSince time.Time
 	// queued is set while the outbox may hold notifications: new ones then
 	// queue behind them to keep the order. gen counts kept notifications so
 	// a flush does not clear queued for one kept while it ran.
@@ -118,6 +121,21 @@ func (b *Bot) keep(ctx context.Context, chatID int64, text string, buttons [][]d
 // linkFailed counts a request that did not reach Telegram; offlineAfter of
 // them in a row open an offline outage dated from the first.
 func (b *Bot) linkFailed(ctx context.Context, err error) {
+	since, opened := b.openOffline(ctx, err)
+	if !opened {
+		return
+	}
+	b.log.Warn("telegram: Telegram unreachable, notifications are kept until it answers", "since", since, "err", err)
+	journal.Record(ctx, b.deps.Repos.Journal, domain.JournalEntry{
+		Category: domain.JournalConnectivity, Type: domain.EntryTelegramOffline, OccurredAt: since,
+		Details: map[string]any{"error": err.Error()},
+	})
+}
+
+// openOffline is the locked part of linkFailed: it counts the failure and
+// opens the outage once offlineAfter failures came in a row. It reports the
+// outage start and whether this call opened it.
+func (b *Bot) openOffline(ctx context.Context, err error) (time.Time, bool) {
 	l := b.link
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -126,18 +144,17 @@ func (b *Bot) linkFailed(ctx context.Context, err error) {
 	}
 	l.failures++
 	if l.offlineID != 0 || l.failures < offlineAfter {
-		return
+		return time.Time{}, false
 	}
 	sctx, cancel := storeCtx(ctx)
 	defer cancel()
 	o := &domain.Outage{Kind: domain.OutageOffline, StartedAt: l.failedSince}
 	if cerr := b.deps.Repos.Outages.Create(sctx, o); cerr != nil {
-		b.log.Error("telegram: record offline outage", "err", cerr)
-		return
+		b.log.Error("telegram: record offline outage", "err", cerr, "cause", err)
+		return time.Time{}, false
 	}
-	l.offlineID = o.ID
-	b.log.Warn("telegram: Telegram unreachable, notifications are kept until it answers",
-		"since", l.failedSince, "err", err)
+	l.offlineID, l.offlineSince = o.ID, l.failedSince
+	return l.failedSince, true
 }
 
 // linkUp records that Telegram answered: an open offline outage ends now and
@@ -146,10 +163,11 @@ func (b *Bot) linkUp(ctx context.Context) {
 	l := b.link
 	l.mu.Lock()
 	l.failures = 0
-	id := l.offlineID
+	id, since := l.offlineID, l.offlineSince
 	l.mu.Unlock()
 	if id != 0 {
-		if err := b.deps.Repos.Outages.End(ctx, id, b.now()); err != nil {
+		now := b.now()
+		if err := b.deps.Repos.Outages.End(ctx, id, now); err != nil {
 			// Stay offline: the next probe tries again.
 			b.log.Error("telegram: end offline outage", "err", err)
 			return
@@ -159,6 +177,10 @@ func (b *Bot) linkUp(ctx context.Context) {
 		l.reportDue = true
 		l.mu.Unlock()
 		b.log.Info("telegram: Telegram reachable again")
+		journal.Record(ctx, b.deps.Repos.Journal, domain.JournalEntry{
+			Category: domain.JournalConnectivity, Type: domain.EntryTelegramOnline, OccurredAt: now,
+			Details: map[string]any{"since": since.UTC().Format(time.RFC3339), "minutes": int(now.Sub(since) / time.Minute)},
+		})
 	}
 	l.mu.Lock()
 	pending := l.queued || l.reportDue
@@ -246,6 +268,10 @@ func (b *Bot) RecordStartup(ctx context.Context) {
 		} else {
 			b.log.Info("telegram: downtime recorded", "from", last, "to", now)
 		}
+		journal.Record(ctx, b.deps.Repos.Journal, domain.JournalEntry{
+			Category: domain.JournalConnectivity, Type: domain.EntryBotDown, OccurredAt: last,
+			Details: map[string]any{"until": now.UTC().Format(time.RFC3339), "minutes": int(now.Sub(last) / time.Minute)},
+		})
 	}
 	b.beat(ctx)
 
@@ -259,7 +285,7 @@ func (b *Bot) RecordStartup(ctx context.Context) {
 	switch {
 	case err == nil:
 		l.mu.Lock()
-		l.offlineID = o.ID
+		l.offlineID, l.offlineSince = o.ID, o.StartedAt
 		l.mu.Unlock()
 		b.log.Info("telegram: Telegram was unreachable when the bot stopped", "since", o.StartedAt)
 	case !errors.Is(err, domain.ErrNotFound):

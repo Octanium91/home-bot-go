@@ -46,6 +46,7 @@ const (
 	stSettingsMeterRemind fsm.State = "settings_meter_remind"
 	stSettingsNotifyHour  fsm.State = "settings_notify_hour"
 	stSettingsTimezone    fsm.State = "settings_timezone"
+	stSettingsHistory     fsm.State = "settings_history"
 
 	// --- per-inverter settings inputs (inverters.go) ----------------------
 	stSettingsInvName      fsm.State = "settings_inv_name"

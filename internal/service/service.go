@@ -101,6 +101,9 @@ const (
 	ReasonMeterRemindDays = "meter_remind_days"
 	// ReasonNotifyHour: notification hour outside 0..23.
 	ReasonNotifyHour = "notify_hour"
+	// ReasonHistoryMonths: history retention outside
+	// domain.MinHistoryMonths..domain.MaxHistoryMonths.
+	ReasonHistoryMonths = "history_months"
 
 	// ReasonMeter: unknown meter type.
 	ReasonMeter = "meter"

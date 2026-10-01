@@ -74,6 +74,41 @@ func TestRentBeforeCrossesMonthBoundary(t *testing.T) {
 	requireNone(t, f)
 }
 
+func TestDeliveredReminderIsJournaled(t *testing.T) {
+	f := newFixture(t, domain.LangEN, rentOnly(1, 3, 9))
+	f.onboardedOn(2026, time.August, 15)
+	// A failed delivery is not journaled (it is retried instead).
+	f.notifier.err = errors.New("telegram down")
+	_ = f.sched.RunOnce(context.Background(), at(t, "Europe/Kyiv", 2026, time.August, 29, 10, 0))
+	if got := f.journal.recorded(); len(got) != 0 {
+		t.Fatalf("journal after a failed send = %+v", got)
+	}
+	f.notifier.err = nil
+	run(t, f, at(t, "Europe/Kyiv", 2026, time.August, 29, 10, 0))
+	got := f.journal.recorded()
+	if len(got) != 1 {
+		t.Fatalf("journal = %+v, want one entry", got)
+	}
+	e := got[0]
+	want := map[string]any{"kind": "rent", "period": "2026-09", "stage": "before"}
+	if e.UserID != 1 || e.Category != domain.JournalReminder || e.Type != domain.EntryReminderSent || !reflectEqual(e.Details, want) {
+		t.Errorf("entry = %+v, want details %v", e, want)
+	}
+}
+
+// reflectEqual compares two detail maps.
+func reflectEqual(a, b map[string]any) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range b {
+		if a[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
 func TestRentBeforeFebruaryBoundary(t *testing.T) {
 	// Due Mar 1, remind 3 -> Feb 26 in a non-leap year.
 	f := newFixture(t, domain.LangUK, rentOnly(1, 3, 9))

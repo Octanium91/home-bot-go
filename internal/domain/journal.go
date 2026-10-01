@@ -1,0 +1,57 @@
+package domain
+
+import "time"
+
+// The house event journal (table event_log) records every event the bot
+// observes or causes, so the history can be analysed later: how stable the
+// grid was, how often the connection dropped, when rent was paid. Entries
+// are kept for the owner's HomeSettings.HistoryMonths. Every new kind of
+// event must be recorded here and listed in docs/ARCHITECTURE.md §11.
+
+// JournalCategory groups journal entries.
+type JournalCategory string
+
+const (
+	// JournalInverter: the inverter monitor events; Type is an EventType.
+	JournalInverter JournalCategory = "inverter"
+	// JournalConnectivity: Telegram reachability and the bot's own downtime.
+	JournalConnectivity JournalCategory = "connectivity"
+	// JournalReminder: reminders delivered by the scheduler.
+	JournalReminder JournalCategory = "reminder"
+	// JournalFinance: payments and meter readings.
+	JournalFinance JournalCategory = "finance"
+	// JournalDevice: inverters added, removed, paused and resumed.
+	JournalDevice JournalCategory = "device"
+)
+
+// Journal entry types outside JournalInverter.
+const (
+	EntryTelegramOffline  = "telegram_offline"
+	EntryTelegramOnline   = "telegram_online"
+	EntryBotDown          = "bot_down"
+	EntryReminderSent     = "reminder_sent"
+	EntryRentPaid         = "rent_paid"
+	EntryBillAdded        = "bill_added"
+	EntryPaymentDeleted   = "payment_deleted"
+	EntryMeterReading     = "meter_reading"
+	EntryMetersSubmitted  = "meters_submitted"
+	EntryInverterAdded    = "inverter_added"
+	EntryInverterRemoved  = "inverter_removed"
+	EntryInverterEnabled  = "inverter_enabled"
+	EntryInverterDisabled = "inverter_disabled"
+)
+
+// JournalEntry is one entry of the house event journal.
+type JournalEntry struct {
+	ID int64
+	// UserID is the owner; 0 for entries about the whole bot (connectivity).
+	UserID int64
+	// InverterID is the inverter concerned, 0 when none. It becomes 0 when
+	// the inverter is deleted; the entry stays.
+	InverterID int64
+	Category   JournalCategory
+	Type       string
+	OccurredAt time.Time
+	// Details carries the values of the event (watts, SOC, period, ...).
+	Details map[string]any
+}
