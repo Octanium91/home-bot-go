@@ -45,7 +45,7 @@ func TestHomeStatus(t *testing.T) {
 		"\n" +
 		"🌐 Internet: online, last outage Mar 9, 2026 14:00 (1 h)\n" +
 		"💰 Rent for February 2026: ❗ 33 days overdue (12000.50 UAH)\n" +
-		"🧾 Utilities for March 2026: ⏳ nothing recorded yet\n" +
+		"🧾 Utilities for February 2026: ⏳ nothing recorded yet\n" +
 		"🔢 Meter readings for February 2026: ❗ not submitted, 10 days overdue\n" +
 		"\n" +
 		"🔌 Garage\n" +

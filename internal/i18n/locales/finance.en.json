@@ -33,7 +33,8 @@
 
   "finance.bill_category_prompt": "🧾 Which utility is the bill for?",
   "finance.bill_category_set": "Category: {{.Category}}",
-  "finance.bill_amount_prompt": "💰 Enter the amount of the {{.Category}} bill in {{.Currency}}, e.g. 850 or 850.50:",
+  "finance.bill_amount_prompt": "💰 Enter the amount of the {{.Category}} bill for {{.Period}} in {{.Currency}}, e.g. 850 or 850.50:",
+  "finance.btn_bill_currency": "💱 {{.Currency}}",
   "finance.bill_amount_set": "Amount: {{.Amount}}",
   "finance.bill_date_prompt": "📅 When was {{.Amount}} paid? Press Today or enter a date as DD.MM.YYYY.",
   "finance.bill_date_set": "Date: {{.Date}}",
@@ -133,9 +134,9 @@
   "finance.report_other": "💱 Also recorded in {{.Currency}} (not added to the amounts above):",
 
   "finance.ocr_nothing": "🤔 I could not find an amount or a meter reading on this photo. You can enter the values manually with /pay or /meters.",
-  "finance.ocr_receipt": "🧾 Receipt recognised:\nAmount: {{.Amount}}\nCategory: {{.Category}}\nDate: {{.Date}}\n\nSave it as a utility bill?",
+  "finance.ocr_receipt": "🧾 Receipt recognised:\nAmount: {{.Amount}}\nCategory: {{.Category}}\nFor: {{.Period}}\nDate: {{.Date}}\n\nSave it as a utility bill?",
   "finance.ocr_low_confidence": "⚠️ The model is not sure about these values, please double-check them.",
-  "finance.ocr_currency_mismatch": "⚠️ The receipt is in {{.Recognised}}, but your household currency is {{.Home}}, so it cannot be saved as it is. Tap Edit and enter the amount in {{.Home}}.",
+  "finance.ocr_currency_mismatch": "💱 The receipt is in {{.Recognised}} (your household currency is {{.Home}}): it is saved in {{.Recognised}}.",
   "finance.ocr_busy": "Finish the current dialogue (or send /cancel) and send the photo again to save these values.",
   "finance.ocr_pending_hint": "Please choose what to do with the recognised values:",
   "finance.ocr_edit_receipt": "✏️ Let's go through the values. Recognised ones can be kept with one tap."

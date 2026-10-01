@@ -37,7 +37,8 @@
 
   "finance.bill_category_prompt": "🧾 За яку послугу цей платіж?",
   "finance.bill_category_set": "Категорія: {{.Category}}",
-  "finance.bill_amount_prompt": "💰 Введіть суму рахунку ({{.Category}}) у {{.Currency}}, наприклад 850 або 850,50:",
+  "finance.bill_amount_prompt": "💰 Введіть суму рахунку ({{.Category}}) за {{.Period}} у {{.Currency}}, наприклад 850 або 850,50:",
+  "finance.btn_bill_currency": "💱 {{.Currency}}",
   "finance.bill_amount_set": "Сума: {{.Amount}}",
   "finance.bill_date_prompt": "📅 Коли було сплачено {{.Amount}}? Натисніть «Сьогодні» або введіть дату у форматі ДД.ММ.РРРР.",
   "finance.bill_date_set": "Дата: {{.Date}}",
@@ -141,9 +142,9 @@
   "finance.report_other": "💱 Також записано в {{.Currency}} (не додано до сум вище):",
 
   "finance.ocr_nothing": "🤔 На цьому фото я не знайшов ні суми, ні показника лічильника. Значення можна ввести вручну через /pay або /meters.",
-  "finance.ocr_receipt": "🧾 Розпізнано квитанцію:\nСума: {{.Amount}}\nКатегорія: {{.Category}}\nДата: {{.Date}}\n\nЗберегти як комунальний платіж?",
+  "finance.ocr_receipt": "🧾 Розпізнано квитанцію:\nСума: {{.Amount}}\nКатегорія: {{.Category}}\nЗа: {{.Period}}\nДата: {{.Date}}\n\nЗберегти як комунальний платіж?",
   "finance.ocr_low_confidence": "⚠️ Модель не впевнена в цих значеннях, перевірте їх, будь ласка.",
-  "finance.ocr_currency_mismatch": "⚠️ Квитанція в {{.Recognised}}, а валюта вашого домогосподарства — {{.Home}}, тому зберегти її як є не можна. Натисніть «Редагувати» і введіть суму в {{.Home}}.",
+  "finance.ocr_currency_mismatch": "💱 Квитанція в {{.Recognised}} (валюта вашого дому — {{.Home}}): платіж буде збережено в {{.Recognised}}.",
   "finance.ocr_busy": "Завершіть поточний діалог (або надішліть /cancel) і надішліть фото ще раз, щоб зберегти ці значення.",
   "finance.ocr_pending_hint": "Оберіть, що зробити з розпізнаними значеннями:",
   "finance.ocr_edit_receipt": "✏️ Пройдемо по значеннях. Розпізнані можна залишити одним натисканням."

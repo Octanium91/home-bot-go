@@ -343,12 +343,28 @@ func TestUtilityBillFlow(t *testing.T) {
 	if _, ok := tb.api.find("Category: Gas"); !ok {
 		t.Error("category acknowledgement missing")
 	}
-	amount := tb.expectLast(t, "amount of the Gas bill in UAH")
-	if !amount.hasButton(cbPay + "cancel") {
-		t.Errorf("amount buttons = %v", amount.inlineData())
+	// Utilities are paid for the month behind: February by default, March
+	// a button away; the currency is the household one unless switched.
+	amount := tb.expectLast(t, "amount of the Gas bill for February 2026 in UAH")
+	for _, d := range []string{cbPay + "cancel", cbPay + "per:2026-03", cbPay + "cur:USD", cbPay + "cur:EUR"} {
+		if !amount.hasButton(d) {
+			t.Errorf("amount buttons = %v, missing %s", amount.inlineData(), d)
+		}
+	}
+	if amount.hasButton(cbPay+"per:2026-02") || amount.hasButton(cbPay+"cur:UAH") {
+		t.Errorf("the current month and currency are not offered again: %v", amount.inlineData())
 	}
 	if tb.state(t) != string(stBillAmount) {
 		t.Fatalf("state = %q, want bill_amount", tb.state(t))
+	}
+	tb.press(t, amount.messageID, cbPay+"per:2026-03")
+	amount = tb.expectLast(t, "amount of the Gas bill for March 2026 in UAH")
+	if got := tb.lastAnswer(); got != "March 2026" {
+		t.Errorf("month toast = %q", got)
+	}
+	tb.press(t, amount.messageID, cbPay+"per:2025-01")
+	if got := tb.lastAnswer(); !strings.Contains(got, "pick one") {
+		t.Errorf("a far month = %q", got)
 	}
 	tb.text(t, "-5")
 	tb.expectLast(t, "valid amount")
@@ -722,7 +738,7 @@ func TestPhotoReceiptSave(t *testing.T) {
 	}, nil)
 
 	res := sendPhotoAndWait(t, tb, "file-42", "March bill", "Receipt recognised")
-	for _, want := range []string{"Amount: 850.50 UAH", "Category: Electricity", "Date: Mar 5, 2026", "Save it as a utility bill?"} {
+	for _, want := range []string{"Amount: 850.50 UAH", "Category: Electricity", "For: February 2026", "Date: Mar 5, 2026", "Save it as a utility bill?"} {
 		if !strings.Contains(res.text, want) {
 			t.Errorf("result missing %q: %q", want, res.text)
 		}
@@ -759,7 +775,7 @@ func TestPhotoReceiptSave(t *testing.T) {
 	}
 
 	tb.press(t, hint.messageID, cbOCR+"save")
-	saved := tb.expectLast(t, "Bill saved: Electricity, 850.50 UAH, paid on Mar 5, 2026 (period: March 2026)")
+	saved := tb.expectLast(t, "Bill saved: Electricity, 850.50 UAH, paid on Mar 5, 2026 (period: February 2026)")
 	if !strings.Contains(saved.text, "Note: March bill") {
 		t.Errorf("caption should become the note: %q", saved.text)
 	}
@@ -828,56 +844,55 @@ func TestPhotoStaleButtonsRejected(t *testing.T) {
 	}
 }
 
-// TestPhotoReceiptForeignCurrency covers a receipt recognised in a currency
-// other than the household one: it cannot be saved as it is (reports sum a
-// single currency), Edit asks for the amount in the household currency and
-// the recognised amount is not offered as a "Keep" value in the wrong unit.
+// TestPhotoReceiptForeignCurrency covers a receipt in a currency other than
+// the household one: it is saved in its own currency (the reports sum it
+// apart) for the month printed on it, and Edit starts in that currency,
+// with buttons to switch it.
 func TestPhotoReceiptForeignCurrency(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
-	ctx := context.Background()
-	settings, err := tb.deps.Home.Settings(ctx, tb.user(t).ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	settings.RentCurrency = domain.CurrencyUSD
-	if err := tb.deps.Home.SaveSettings(ctx, settings); err != nil {
-		t.Fatal(err)
-	}
+	tb.setSettings(t, func(s *domain.HomeSettings) { s.RentCurrency = domain.CurrencyUSD })
 	setupOCR(t, tb, &ocr.Extraction{
-		Kind: ocr.KindReceipt, Amount: f64(850.5), Currency: "UAH", Date: "2026-03-05", Category: "electricity", Confidence: 0.9,
+		Kind: ocr.KindReceipt, Amount: f64(850.5), Currency: "UAH", Date: "2026-03-05", Period: "2026-01",
+		Category: "electricity", Confidence: 0.9,
 	}, nil)
 
 	res := sendPhotoAndWait(t, tb, "file-usd", "", "Receipt recognised")
-	if !strings.Contains(res.text, "Amount: 850.50 UAH") || !strings.Contains(res.text, "household currency is USD") {
-		t.Errorf("result = %q", res.text)
+	for _, want := range []string{"Amount: 850.50 UAH", "For: January 2026", "household currency is USD", "saved in UAH"} {
+		if !strings.Contains(res.text, want) {
+			t.Errorf("result lacks %q: %q", want, res.text)
+		}
 	}
-	if res.hasButton(cbOCR+"save") || !res.hasButton(cbOCR+"edit") || !res.hasButton(cbOCR+"cancel") {
-		t.Fatalf("foreign-currency result must offer Edit / Cancel only: %v", res.inlineData())
+	if !res.hasButton(cbOCR+"save") || !res.hasButton(cbOCR+"edit") || !res.hasButton(cbOCR+"cancel") {
+		t.Fatalf("result buttons = %v", res.inlineData())
 	}
 	waitFor(t, "ocr_confirm state", func() bool { return tb.state(t) == string(stOCRConfirm) })
 
-	// A forged Save does not store 850.50 UAH as USD: it goes through Edit.
-	tb.press(t, res.messageID, cbOCR+"save")
-	if tb.state(t) != string(stBillCategory) || len(tb.payments(t)) != 0 {
-		t.Fatalf("forged save: state %q, payments %d", tb.state(t), len(tb.payments(t)))
-	}
+	// Edit keeps the currency and the amount of the receipt; the amount
+	// step switches the currency.
+	tb.press(t, res.messageID, cbOCR+"edit")
 	cat := tb.expectLast(t, "Which utility is the bill for")
 	tb.press(t, cat.messageID, cbPay+"keep")
-	amount := tb.expectLast(t, "amount of the Electricity bill in USD")
-	if amount.hasButton(cbPay + "keep") {
-		t.Errorf("the UAH amount must not be offered as a USD value: %v", amount.inlineData())
+	amount := tb.expectLast(t, "amount of the Electricity bill for January 2026 in UAH")
+	if !amount.hasButton(cbPay+"keep") || !amount.hasButton(cbPay+"cur:USD") || amount.hasButton(cbPay+"cur:UAH") {
+		t.Fatalf("amount buttons = %v", amount.inlineData())
 	}
+	tb.press(t, amount.messageID, cbPay+"cur:USD")
+	tb.expectLast(t, "amount of the Electricity bill for January 2026 in USD")
 	tb.text(t, "22.5")
 	date := tb.expectLast(t, "When was 22.50 USD paid")
-	if !date.hasButton(cbPay + "keep") {
-		t.Fatalf("date prompt should still offer the recognised date: %v", date.inlineData())
-	}
 	tb.press(t, date.messageID, cbPay+"keep")
 	tb.press(t, tb.api.last().messageID, cbPay+"note:skip")
-	tb.expectLast(t, "Bill saved: Electricity, 22.50 USD, paid on Mar 5, 2026")
+	tb.expectLast(t, "Bill saved: Electricity, 22.50 USD, paid on Mar 5, 2026 (period: January 2026)")
+
+	// Save stores the next receipt as it is, in its currency.
+	res = sendPhotoAndWait(t, tb, "file-uah", "", "Receipt recognised")
+	waitFor(t, "ocr_confirm state", func() bool { return tb.state(t) == string(stOCRConfirm) })
+	tb.press(t, res.messageID, cbOCR+"save")
+	tb.expectLast(t, "Bill saved: Electricity, 850.50 UAH, paid on Mar 5, 2026 (period: January 2026)")
 	pays := tb.payments(t)
-	if len(pays) != 1 || pays[0].Currency != domain.CurrencyUSD || pays[0].Amount != 2250 || pays[0].Source != domain.SourceOCR {
+	if len(pays) != 2 || pays[0].Currency != domain.CurrencyUSD || pays[0].Amount != 2250 || pays[0].Source != domain.SourceOCR ||
+		pays[1].Currency != domain.CurrencyUAH || pays[1].Amount != 85050 || pays[1].Period != period(time.January) {
 		t.Fatalf("payments = %+v", pays)
 	}
 }
@@ -984,7 +999,7 @@ func TestPhotoReceiptEdit(t *testing.T) {
 		t.Fatalf("category prompt should offer Keep: %v", cat.inlineData())
 	}
 	tb.press(t, cat.messageID, cbPay+"keep")
-	amount := tb.expectLast(t, "amount of the Other bill in UAH")
+	amount := tb.expectLast(t, "amount of the Other bill for February 2026 in UAH")
 	keep := false
 	for _, r := range amount.markup.(*models.InlineKeyboardMarkup).InlineKeyboard {
 		for _, b := range r {

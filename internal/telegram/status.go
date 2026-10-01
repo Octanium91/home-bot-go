@@ -53,7 +53,8 @@ func (b *Bot) cbHome(ctx context.Context, c *call, arg string) {
 }
 
 // homeStatus renders the status of the home: the connection, the rent (a
-// rented home only), the utilities paid this month (unless switched off)
+// rented home only), the utilities paid for the previous month (unless
+// switched off)
 // and the meter readings of the period that matters now (no line for a home
 // without meters), then a short block per
 // inverter (grid, sun, battery, load, temperature). With refresh every
@@ -171,11 +172,11 @@ func (b *Bot) homeRent(ctx context.Context, c *call, settings *domain.HomeSettin
 	return b.deps.Rent.Status(ctx, c.user, settings, cur.Next(), now)
 }
 
-// utilitiesLine tells what was paid for the utilities this month (every
-// utility payment of the month, per currency), or that nothing is recorded
-// yet.
+// utilitiesLine tells what was paid for the utilities of the previous
+// month, the one they are paid for now (every utility payment for that
+// month, per currency), or that nothing is recorded yet.
 func (b *Bot) utilitiesLine(ctx context.Context, c *call, settings *domain.HomeSettings, now time.Time) (string, error) {
-	p := domain.PeriodOf(now.In(c.user.Location()))
+	p := domain.PeriodOf(now.In(c.user.Location())).Prev()
 	pays, err := b.deps.Bills.List(ctx, c.user.ID, p)
 	if err != nil {
 		return "", err

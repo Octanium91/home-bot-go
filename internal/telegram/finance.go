@@ -67,6 +67,7 @@ const (
 	keyBillCategory = "bill_category" // domain.UtilityCategory
 	keyBillAmount   = "bill_amount"   // minor units
 	keyBillCurrency = "bill_currency" // ISO code
+	keyBillPeriod   = "bill_period"   // "YYYY-MM": the month the bill is for
 	keyBillDate     = "bill_date"     // "2006-01-02"
 	keyBillNote     = "bill_note"
 	keyBillSource   = "bill_source" // domain.PaymentSource ("" = manual)
@@ -94,6 +95,7 @@ const (
 	keyOCRCurrency = "ocr_currency" // ISO code ("" = home currency)
 	keyOCRCategory = "ocr_category" // domain.UtilityCategory ("" = other)
 	keyOCRDate     = "ocr_date"     // "2006-01-02" ("" = today)
+	keyOCRPeriod   = "ocr_period"   // "YYYY-MM": the month the bill is for
 	keyOCRFile     = "ocr_file"     // Telegram file id of the photo
 	keyOCRNote     = "ocr_note"     // photo caption, stored as the bill note
 	// keyOCRMsg is the id of the message that carries the live Save / Edit /

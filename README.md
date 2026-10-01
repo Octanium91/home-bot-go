@@ -62,7 +62,7 @@ Russian); the descriptions below are the English ones.
 |---------|-------------|
 | `/start` | start / resume the setup wizard, or show the menu |
 | `/status` | home status: internet, rent, utilities paid this month, meter readings and every inverter (grid, sun, battery, load, temperature), with a Refresh button |
-| `/pay` | record the rent (a rented home only), the utilities of the month as one total, or a separate utility bill |
+| `/pay` | record the rent (a rented home only), the utilities as one total, or a separate utility bill; utilities are for the previous month and in the household currency unless switched at the amount |
 | `/meters` | enter meter readings for the current month (or, one button away, the previous one); photos work here too |
 | `/current_month` | expenses for the current month |
 | `/report [3\|6\|12]` | aggregated report for the last N months (default 3) |
@@ -81,7 +81,8 @@ consumption: ✅ records it with the photo attached, ✏️ corrects the value,
 and the meter, the month (readings handed over on the 1st belong to the
 previous one) or a second opinion from Gemini are a button away. With both
 readers off you type the values from the photos. A photo of a receipt is
-offered as a utility bill. Choose the meters your home has in `/settings`:
+offered as a utility bill, in its currency and for the month printed on it
+(the month before the payment otherwise). Choose the meters your home has in `/settings`:
 readings are asked for, reminded about and read for those only.
 
 ## Development

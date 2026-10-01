@@ -39,6 +39,7 @@ Answer with a single JSON object and nothing else. Fields:
 - "amount": for a receipt, the total amount to pay or paid (look for "Всього до сплати", "До сплати", "Сума", "Итого", "К оплате", "Total") as a number; null otherwise.
 - "currency": "UAH", "USD" or "EUR". The symbols "₴", "грн", "грн." and the word "гривня" mean UAH. null when not visible.
 - "date": the payment or document date as "YYYY-MM-DD"; null when not visible.
+- "period": for a receipt, the month the bill is for as "YYYY-MM" when it is printed (e.g. "за вересень 2026", "період: 09.2026", "за сентябрь 2026"); null otherwise.
 - "category": for a receipt, the utility type: "utilities" for one bill that covers several utilities at once, otherwise "electricity", "gas", "water", "heating", "internet" or "other"; null for a meter.
 - "reading": for a meter, the value shown on the main register as a number. Digits printed in red, in a differently coloured frame or after a comma are decimals: write them after a dot (e.g. 12345.678). null for a receipt.
 - "meter_type": for a meter: "electricity", "gas", "water_cold" (blue), "water_hot" (red), or "heating"; null for a receipt.
@@ -64,6 +65,7 @@ var Schema = map[string]any{
 		"amount":     map[string]any{"type": []string{"number", "null"}},
 		"currency":   nullableEnum(string(domain.CurrencyUAH), string(domain.CurrencyUSD), string(domain.CurrencyEUR)),
 		"date":       map[string]any{"type": []string{"string", "null"}},
+		"period":     map[string]any{"type": []string{"string", "null"}},
 		"category":   nullableEnum(utilityCategoryNames()...),
 		"reading":    map[string]any{"type": []string{"number", "null"}},
 		"meter_type": nullableEnum(meterTypeNames()...),
@@ -75,7 +77,7 @@ var Schema = map[string]any{
 		"text": map[string]any{"type": "string"},
 	},
 	"required": []string{
-		"kind", "amount", "currency", "date", "category", "reading", "meter_type", "confidence", "text",
+		"kind", "amount", "currency", "date", "period", "category", "reading", "meter_type", "confidence", "text",
 	},
 }
 

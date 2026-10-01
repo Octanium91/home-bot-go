@@ -39,6 +39,8 @@ type Extraction struct {
 	Currency string
 	// Date is "YYYY-MM-DD"; "" when absent or unparsable.
 	Date string
+	// Period is the month the bill is for, "YYYY-MM"; "" when not printed.
+	Period string
 	// Category is a utility category name ("electricity"); "" when absent.
 	Category string
 	// Reading is the meter value; nil when absent.
@@ -147,6 +149,18 @@ func (e *Extraction) ParsedDate() (time.Time, bool) {
 	return t, true
 }
 
+// ParsedPeriod returns Period as a domain.Period and whether one is present.
+func (e *Extraction) ParsedPeriod() (domain.Period, bool) {
+	if e == nil || e.Period == "" {
+		return domain.Period{}, false
+	}
+	p, err := domain.ParsePeriod(e.Period)
+	if err != nil {
+		return domain.Period{}, false
+	}
+	return p, true
+}
+
 // String renders a compact one-line summary for logs (not for users).
 func (e *Extraction) String() string {
 	if e == nil {
@@ -162,6 +176,9 @@ func (e *Extraction) String() string {
 	}
 	if e.Date != "" {
 		b.WriteString(" date=" + e.Date)
+	}
+	if e.Period != "" {
+		b.WriteString(" period=" + e.Period)
 	}
 	if e.Category != "" {
 		b.WriteString(" category=" + e.Category)

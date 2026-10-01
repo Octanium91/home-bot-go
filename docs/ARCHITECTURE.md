@@ -264,7 +264,9 @@ of photos can wait at once:
 * **manual** (nobody read it, or both readers are off): the reasons, the
   meter to pick and the value to type; "Try again" when a reader is set up.
 * A **receipt** goes to the bill confirmation (`ocr_confirm`: Save / Edit /
-  Cancel, `ocr.go`); its copy of the photo is dropped.
+  Cancel, `ocr.go`) in its own currency, for the month printed on it (the
+  `period` the reader found) or the month before the payment; its copy of
+  the photo is dropped.
 
 The actions run under the per-user lock, so a double tap records once. Once
 every meter of the home has a value for the month, the summary with the
@@ -413,9 +415,12 @@ One message with the state of the home, refreshed in place by its button
   next one when the current month fell due before the user registered:
   paid / due in N days / due today / N days overdue.
 * **Utilities** (unless switched off in `/settings`): what the utility
-  payments of the current month add up to (per currency), or "nothing
-  recorded yet". `/pay` → "Utilities (total)" records one amount for all of
-  them (category `utilities`), the separate bills count too.
+  payments for the previous month add up to (utilities are paid for the
+  month behind; per currency), or "nothing recorded yet". `/pay` →
+  "Utilities (total)" records one amount for all of them (category
+  `utilities`), the separate bills count too. A bill is for the previous
+  month and in the household currency unless the amount step switches the
+  month (`pay:per:`) or the currency (`pay:cur:`).
 * **Meter readings** (skipped for a home without meters): the period of
   `Meters.Upcoming` (the previous month while overdue, otherwise the current
   one; a month whose day lies before the user registered is not tracked):

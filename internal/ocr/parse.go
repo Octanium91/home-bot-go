@@ -22,6 +22,7 @@ type rawExtraction struct {
 	Amount     flexNumber `json:"amount"`
 	Currency   flexString `json:"currency"`
 	Date       flexString `json:"date"`
+	Period     flexString `json:"period"`
 	Category   flexString `json:"category"`
 	Reading    flexNumber `json:"reading"`
 	MeterType  flexString `json:"meter_type"`
@@ -185,6 +186,31 @@ func normalizeDate(s string) string {
 	return ""
 }
 
+// Period layouts recognised by normalizePeriod: YYYY-MM, MM.YYYY (also with
+// "/" or "-") and a full date, whose month is taken.
+var (
+	periodYMRe = regexp.MustCompile(`^(\d{4})[-./](\d{1,2})(?:[-./]\d{1,2})?(?:\D|$)`)
+	periodMYRe = regexp.MustCompile(`^(?:\d{1,2}[-./])?(\d{1,2})[-./](\d{4})(?:\D|$)`)
+)
+
+// normalizePeriod converts the month a bill is for into "YYYY-MM"; "" when
+// none is recognised.
+func normalizePeriod(s string) string {
+	s = strings.TrimSpace(s)
+	var year, month int
+	if m := periodYMRe.FindStringSubmatch(s); m != nil {
+		year, month = atoi(m[1]), atoi(m[2])
+	} else if m := periodMYRe.FindStringSubmatch(s); m != nil {
+		year, month = atoi(m[2]), atoi(m[1])
+	} else {
+		return ""
+	}
+	if year < 2000 || year > 2100 || month < 1 || month > 12 {
+		return ""
+	}
+	return fmt.Sprintf("%04d-%02d", year, month)
+}
+
 // formatDate validates the calendar date (rejecting 31.02 and years outside
 // a sane window) and renders it as YYYY-MM-DD.
 func formatDate(year, month, day int) string {
@@ -263,6 +289,7 @@ func Parse(reply string) (*Extraction, error) {
 		Kind:       normalizeKind(raw.Kind.String()),
 		Currency:   normalizeCurrency(raw.Currency.String()),
 		Date:       normalizeDate(raw.Date.String()),
+		Period:     normalizePeriod(raw.Period.String()),
 		Category:   normalizeCategory(raw.Category.String()),
 		MeterType:  normalizeMeterType(raw.MeterType.String()),
 		Confidence: normalizeConfidence(raw.Confidence),

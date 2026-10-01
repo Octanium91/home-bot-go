@@ -37,7 +37,8 @@
 
   "finance.bill_category_prompt": "🧾 За какую услугу этот платёж?",
   "finance.bill_category_set": "Категория: {{.Category}}",
-  "finance.bill_amount_prompt": "💰 Введите сумму счёта ({{.Category}}) в {{.Currency}}, например 850 или 850,50:",
+  "finance.bill_amount_prompt": "💰 Введите сумму счёта ({{.Category}}) за {{.Period}} в {{.Currency}}, например 850 или 850,50:",
+  "finance.btn_bill_currency": "💱 {{.Currency}}",
   "finance.bill_amount_set": "Сумма: {{.Amount}}",
   "finance.bill_date_prompt": "📅 Когда было оплачено {{.Amount}}? Нажмите «Сегодня» или введите дату в формате ДД.ММ.ГГГГ.",
   "finance.bill_date_set": "Дата: {{.Date}}",
@@ -141,9 +142,9 @@
   "finance.report_other": "💱 Также записано в {{.Currency}} (не добавлено к суммам выше):",
 
   "finance.ocr_nothing": "🤔 На этом фото я не нашёл ни суммы, ни показания счётчика. Значения можно ввести вручную через /pay или /meters.",
-  "finance.ocr_receipt": "🧾 Распознана квитанция:\nСумма: {{.Amount}}\nКатегория: {{.Category}}\nДата: {{.Date}}\n\nСохранить как коммунальный платёж?",
+  "finance.ocr_receipt": "🧾 Распознана квитанция:\nСумма: {{.Amount}}\nКатегория: {{.Category}}\nЗа: {{.Period}}\nДата: {{.Date}}\n\nСохранить как коммунальный платёж?",
   "finance.ocr_low_confidence": "⚠️ Модель не уверена в этих значениях, пожалуйста, проверьте их.",
-  "finance.ocr_currency_mismatch": "⚠️ Квитанция в {{.Recognised}}, а валюта вашего домохозяйства — {{.Home}}, поэтому сохранить её как есть нельзя. Нажмите «Редактировать» и введите сумму в {{.Home}}.",
+  "finance.ocr_currency_mismatch": "💱 Квитанция в {{.Recognised}} (валюта вашего дома — {{.Home}}): платёж будет сохранён в {{.Recognised}}.",
   "finance.ocr_busy": "Завершите текущий диалог (или отправьте /cancel) и отправьте фото ещё раз, чтобы сохранить эти значения.",
   "finance.ocr_pending_hint": "Выберите, что сделать с распознанными значениями:",
   "finance.ocr_edit_receipt": "✏️ Пройдём по значениям. Распознанные можно оставить одним нажатием."

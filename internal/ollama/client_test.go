@@ -153,13 +153,13 @@ func TestExtract_RequestBody(t *testing.T) {
 	if !ok {
 		t.Fatalf("format.properties missing: %v", cap.format)
 	}
-	for _, key := range []string{"kind", "amount", "currency", "date", "category", "reading", "meter_type", "confidence", "text"} {
+	for _, key := range []string{"kind", "amount", "currency", "date", "period", "category", "reading", "meter_type", "confidence", "text"} {
 		if _, ok := props[key]; !ok {
 			t.Errorf("format.properties lacks %q", key)
 		}
 	}
 	req, ok := cap.format["required"].([]any)
-	if !ok || len(req) != 9 {
+	if !ok || len(req) != 10 {
 		t.Errorf("format.required: got %v", cap.format["required"])
 	}
 }

@@ -16,12 +16,17 @@ import (
 //
 //	bill_category  callback pay:cat:<category>          -> bill_amount
 //	bill_amount    text amount                           -> bill_date
+//	               (pay:per:<YYYY-MM> switches the month,
+//	               pay:cur:<code> the currency)
 //	bill_date      callback pay:date:today or text date  -> bill_note
 //	bill_note      text or callback pay:note:skip        -> Bills.Add, idle
 //
-// The bill is stored for the month of the payment date in the currency of
-// the rent (the household currency). When the dialogue is started from an
-// OCR result (ocr.go) the session carries the recognised values and every
+// A bill is for the month before the current one unless another month is
+// picked at the amount step (utilities are paid for the month behind), in
+// the household currency (the one of the rent, or of the payments of an
+// owned home) unless another currency is picked. When the dialogue is
+// started from an OCR result (ocr.go) the session carries the recognised
+// values, the month and the currency of the receipt included, and every
 // step offers a "Keep <value>" button (pay:keep) next to the usual input.
 
 // billPrompt renders the prompt of a bill step (used when a step is
@@ -64,13 +69,16 @@ func (b *Bot) billCategoryPrompt(_ context.Context, c *call, s *fsm.Session) (st
 	return b.t(lang, "finance.bill_category_prompt"), keyboard(rows...)
 }
 
-// billAmountPrompt asks for the amount in the household currency.
+// billAmountPrompt asks for the amount of the bill for its month in its
+// currency, with a button per other month and currency.
 func (b *Bot) billAmountPrompt(c *call, s *fsm.Session) (string, *models.InlineKeyboardMarkup) {
 	lang := c.lang
 	cur := domain.Currency(s.String(keyBillCurrency))
+	p := b.billPeriod(c, s)
 	text := b.t(lang, "finance.bill_amount_prompt", map[string]any{
 		"Category": b.categoryName(lang, s.String(keyBillCategory)),
 		"Currency": string(cur),
+		"Period":   b.periodName(lang, p),
 	})
 	var rows [][]models.InlineKeyboardButton
 	if amount := s.Int64(keyBillAmount); s.Bool(keyBillPrefilled) && amount > 0 {
@@ -78,8 +86,26 @@ func (b *Bot) billAmountPrompt(c *call, s *fsm.Session) (string, *models.InlineK
 			"Value": money(amount, cur),
 		}), cbPay+"keep")))
 	}
-	rows = append(rows, b.cancelRow(lang, cbPay+"cancel"))
+	var periods, currencies []models.InlineKeyboardButton
+	for _, q := range periodsBesides(b.currentPeriod(c), p) {
+		periods = append(periods, b.periodButton(lang, q, cbPay+"per:"+q.String()))
+	}
+	for _, other := range domain.Currencies {
+		if other != cur {
+			currencies = append(currencies, btn(b.t(lang, "finance.btn_bill_currency", map[string]any{"Currency": string(other)}), cbPay+"cur:"+string(other)))
+		}
+	}
+	rows = append(rows, periods, currencies, b.cancelRow(lang, cbPay+"cancel"))
 	return text, keyboard(rows...)
+}
+
+// billPeriod is the month the bill is for: the one picked in the dialogue,
+// otherwise the month before the current one.
+func (b *Bot) billPeriod(c *call, s *fsm.Session) domain.Period {
+	if p, err := domain.ParsePeriod(s.String(keyBillPeriod)); err == nil {
+		return p
+	}
+	return b.currentPeriod(c).Prev()
 }
 
 // billDatePrompt offers "Today" and accepts a typed date.
@@ -119,6 +145,9 @@ func (b *Bot) startBill(ctx context.Context, c *call, data map[string]any) {
 	}
 	if cur, _ := data[keyBillCurrency].(string); !domain.Currency(cur).Valid() {
 		data[keyBillCurrency] = string(b.homeCurrency(ctx, c))
+	}
+	if _, ok := data[keyBillPeriod]; !ok {
+		data[keyBillPeriod] = b.currentPeriod(c).Prev().String()
 	}
 	state := stBillCategory
 	if cat, _ := data[keyBillCategory].(string); domain.UtilityCategory(cat).Valid() && !truthy(data[keyBillPrefilled]) {
@@ -189,10 +218,27 @@ func (b *Bot) stBillCategory(ctx context.Context, c *call, s *fsm.Session, ev fs
 	return b.billNext(ctx, c, s, ack, stBillAmount)
 }
 
-// stBillAmount parses the amount (or keeps the recognised one).
+// stBillAmount parses the amount (or keeps the recognised one); the month
+// and currency buttons switch the bill and ask again.
 func (b *Bot) stBillAmount(ctx context.Context, c *call, s *fsm.Session, ev fsm.Event) (fsm.State, error) {
 	var amount int64
 	switch {
+	case ev.Kind == fsm.EventCallback && strings.HasPrefix(ev.Data, cbPay+"cur:"):
+		cur := domain.Currency(strings.TrimPrefix(ev.Data, cbPay+"cur:"))
+		if !cur.Valid() {
+			b.answer(ctx, c, b.t(c.lang, "core.invalid_choice"), false)
+			return s.State, nil
+		}
+		s.Set(keyBillCurrency, string(cur))
+		return b.billAmountAgain(ctx, c, s, string(cur))
+	case ev.Kind == fsm.EventCallback && strings.HasPrefix(ev.Data, cbPay+"per:"):
+		p, err := domain.ParsePeriod(strings.TrimPrefix(ev.Data, cbPay+"per:"))
+		if err != nil || !periodNear(b.currentPeriod(c), p) {
+			b.answer(ctx, c, b.t(c.lang, "core.invalid_choice"), false)
+			return s.State, nil
+		}
+		s.Set(keyBillPeriod, p.String())
+		return b.billAmountAgain(ctx, c, s, b.periodName(c.lang, p))
 	case keepPressed(s, ev):
 		amount = s.Int64(keyBillAmount)
 	case ev.Kind == fsm.EventText:
@@ -212,6 +258,15 @@ func (b *Bot) stBillAmount(ctx context.Context, c *call, s *fsm.Session, ev fsm.
 		"Amount": money(amount, domain.Currency(s.String(keyBillCurrency))),
 	})
 	return b.billNext(ctx, c, s, ack, stBillDate)
+}
+
+// billAmountAgain re-renders the amount prompt in place after the month or
+// the currency changed (toast: what it changed to).
+func (b *Bot) billAmountAgain(ctx context.Context, c *call, s *fsm.Session, toast string) (fsm.State, error) {
+	text, kb := b.billAmountPrompt(c, s)
+	b.answer(ctx, c, toast, false)
+	b.edit(ctx, c, text, kb)
+	return s.State, nil
 }
 
 // stBillDate parses the payment date: the Today button, the kept
@@ -265,8 +320,7 @@ func (b *Bot) stBillNote(ctx context.Context, c *call, s *fsm.Session, ev fsm.Ev
 }
 
 // saveBill records the bill collected in the session through Bills.Add and
-// returns the confirmation text. The period is the month of the payment
-// date; a missing date means today.
+// returns the confirmation text. A missing date means today.
 func (b *Bot) saveBill(ctx context.Context, c *call, s *fsm.Session) (string, error) {
 	loc := c.user.Location()
 	cat := domain.UtilityCategory(s.String(keyBillCategory))
@@ -279,7 +333,7 @@ func (b *Bot) saveBill(ctx context.Context, c *call, s *fsm.Session) (string, er
 		date = b.today(c)
 	}
 	source := domain.PaymentSource(s.String(keyBillSource))
-	pay, err := b.deps.Bills.Add(ctx, c.user.ID, cat, s.Int64(keyBillAmount), cur, domain.PeriodOf(date), date, s.String(keyBillNote), source)
+	pay, err := b.deps.Bills.Add(ctx, c.user.ID, cat, s.Int64(keyBillAmount), cur, b.billPeriod(c, s), date, s.String(keyBillNote), source)
 	if err != nil {
 		return "", err
 	}

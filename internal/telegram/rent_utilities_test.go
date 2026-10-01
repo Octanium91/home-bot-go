@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-telegram/bot/models"
 
@@ -129,7 +130,7 @@ func TestOnboardingOwnedHome(t *testing.T) {
 	}
 	tb.text(t, "/status")
 	status := tb.api.last().text
-	if strings.Contains(status, "Rent") || strings.Contains(status, "Meter readings") || !strings.Contains(status, "🧾 Utilities for March 2026") {
+	if strings.Contains(status, "Rent") || strings.Contains(status, "Meter readings") || !strings.Contains(status, "🧾 Utilities for February 2026") {
 		t.Errorf("home status of an owned home without meters:\n%s", status)
 	}
 }
@@ -179,13 +180,14 @@ func TestOnboardingMeterPicks(t *testing.T) {
 	finishScanWithoutInverter(t, tb)
 }
 
-// TestPayUtilitiesTotal records the utilities of the month as one amount
-// and shows what was paid in the home status.
+// TestPayUtilitiesTotal records the utilities as one amount for the month
+// behind (they are paid for the previous month) and shows in the home status
+// what was paid for it, per currency.
 func TestPayUtilitiesTotal(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
 	tb.text(t, "/status")
-	if !strings.Contains(tb.api.last().text, "🧾 Utilities for March 2026: ⏳ nothing recorded yet") {
+	if !strings.Contains(tb.api.last().text, "🧾 Utilities for February 2026: ⏳ nothing recorded yet") {
 		t.Fatalf("status before = %q", tb.api.last().text)
 	}
 
@@ -195,27 +197,40 @@ func TestPayUtilitiesTotal(t *testing.T) {
 		t.Fatalf("pay menu = %v", menu.inlineData())
 	}
 	tb.press(t, menu.messageID, cbPay+"total")
-	tb.expectLast(t, "amount of the Utilities (total) bill in UAH")
+	tb.expectLast(t, "amount of the Utilities (total) bill for February 2026 in UAH")
 	if tb.state(t) != string(stBillAmount) {
 		t.Fatalf("state = %q, want the amount right away", tb.state(t))
 	}
 	tb.text(t, "2150")
 	tb.press(t, tb.api.last().messageID, cbPay+"date:today")
 	tb.press(t, tb.api.last().messageID, cbPay+"note:skip")
-	tb.expectLast(t, "Bill saved: Utilities (total), 2150.00 UAH, paid on Mar 10, 2026 (period: March 2026)")
+	tb.expectLast(t, "Bill saved: Utilities (total), 2150.00 UAH, paid on Mar 10, 2026 (period: February 2026)")
 	pays := tb.payments(t)
-	if len(pays) != 1 || pays[0].Category != string(domain.CategoryUtilities) || pays[0].Amount != 215000 || pays[0].Kind != domain.PaymentUtility {
+	if len(pays) != 1 || pays[0].Category != string(domain.CategoryUtilities) || pays[0].Amount != 215000 ||
+		pays[0].Kind != domain.PaymentUtility || pays[0].Period != period(time.February) {
 		t.Fatalf("payments = %+v", pays)
 	}
 
-	// A separate bill adds up; the rent does not count.
-	tb.press(t, menu.messageID, cbPay+"utility")
-	tb.press(t, tb.api.last().messageID, cbPay+"cat:electricity")
-	tb.text(t, "100")
-	tb.press(t, tb.api.last().messageID, cbPay+"date:today")
-	tb.press(t, tb.api.last().messageID, cbPay+"note:skip")
+	// A separate bill in USD for February adds up apart; one for March
+	// does not count yet.
+	addBill := func(category, amount string, buttons ...string) {
+		t.Helper()
+		tb.press(t, menu.messageID, cbPay+"utility")
+		tb.press(t, tb.api.last().messageID, cbPay+"cat:"+category)
+		prompt := tb.api.last()
+		for _, b := range buttons {
+			tb.press(t, prompt.messageID, b)
+		}
+		tb.text(t, amount)
+		tb.press(t, tb.api.last().messageID, cbPay+"date:today")
+		tb.press(t, tb.api.last().messageID, cbPay+"note:skip")
+	}
+	addBill("internet", "20", cbPay+"cur:USD")
+	tb.expectLast(t, "Bill saved: Internet, 20.00 USD, paid on Mar 10, 2026 (period: February 2026)")
+	addBill("electricity", "100", cbPay+"per:2026-03")
+	tb.expectLast(t, "(period: March 2026)")
 	tb.text(t, "/status")
-	if got := tb.api.last().text; !strings.Contains(got, "🧾 Utilities for March 2026: ✅ paid 2250.00 UAH") {
+	if got := tb.api.last().text; !strings.Contains(got, "🧾 Utilities for February 2026: ✅ paid 2150.00 UAH + 20.00 USD") {
 		t.Errorf("status after the bills:\n%s", got)
 	}
 }

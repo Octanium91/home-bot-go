@@ -330,3 +330,34 @@ func TestParseExtraction(t *testing.T) {
 		}
 	})
 }
+
+func TestNormalizePeriod(t *testing.T) {
+	t.Parallel()
+	tests := map[string]string{
+		"2026-09":    "2026-09",
+		"2026.9":     "2026-09",
+		"09.2026":    "2026-09",
+		"9/2026":     "2026-09",
+		"2026-09-01": "2026-09",
+		"30.09.2026": "2026-09",
+		"":           "",
+		"вересень":   "",
+		"2026-13":    "",
+		"1999-05":    "",
+	}
+	for in, want := range tests {
+		if got := normalizePeriod(in); got != want {
+			t.Errorf("normalizePeriod(%q) = %q, want %q", in, got, want)
+		}
+	}
+	ext, err := Parse(`{"kind":"receipt","amount":2150,"period":"09.2026","category":"комунальні послуги"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, ok := ext.ParsedPeriod(); !ok || p != (domain.Period{Year: 2026, Month: 9}) || ext.Category != "utilities" {
+		t.Errorf("extraction = %+v", ext)
+	}
+	if _, ok := (&Extraction{}).ParsedPeriod(); ok {
+		t.Error("no period expected")
+	}
+}
