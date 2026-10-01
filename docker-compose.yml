@@ -1,0 +1,75 @@
+# Home management Telegram bot.
+#
+# Policy: every image in this file MUST be an Alpine image.
+#   - postgres:18.6-alpine   (database)
+#   - golang:1.27.1-alpine   (build stage, see Dockerfile)
+#   - alpine:3.23            (runtime stage, see Dockerfile)
+#
+# Copy .env.example to .env and fill in TELEGRAM_BOT_TOKEN before `docker compose up -d`.
+
+services:
+  db:
+    image: postgres:18.6-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-homebot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-homebot}
+      POSTGRES_DB: ${POSTGRES_DB:-homebot}
+    volumes:
+      # PostgreSQL 18 images keep PGDATA under /var/lib/postgresql/18/docker,
+      # so the volume is mounted one level up as recommended by the image docs.
+      - pgdata:/var/lib/postgresql
+    ports:
+      # Loopback-only. Change POSTGRES_HOST_PORT in .env when a PostgreSQL
+      # already listens on 5432 on the host; the bot itself reaches the
+      # database over the compose network (host "db"), this mapping is for
+      # psql / integration tests / network_mode: host.
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-homebot} -d ${POSTGRES_DB:-homebot}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgres://homebot:homebot@db:5432/homebot?sslmode=disable}
+      # Deliberately the "unset only" form (no colon): an explicitly empty
+      # OLLAMA_URL= in .env must stay empty, that is how OCR is disabled.
+      OLLAMA_URL: ${OLLAMA_URL-http://host.docker.internal:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5vl}
+      SCAN_SUBNETS: ${SCAN_SUBNETS:-}
+      DEFAULT_TIMEZONE: ${DEFAULT_TIMEZONE:-Europe/Kyiv}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    extra_hosts:
+      # Makes host.docker.internal resolve to the Docker host on Linux (Docker
+      # Desktop provides it on its own). host-gateway is the bridge gateway IP
+      # (172.17.0.1 by default), and Ollama binds 127.0.0.1 only by default, so
+      # on Linux start it with OLLAMA_HOST=0.0.0.0 (systemd: `systemctl edit
+      # ollama` -> Environment="OLLAMA_HOST=0.0.0.0") or point OLLAMA_URL at
+      # the host's LAN IP; otherwise every photo fails with "connection refused".
+      - "host.docker.internal:host-gateway"
+    # --- LAN access for inverter discovery ---------------------------------
+    # In the default bridge network the bot can TCP-scan your LAN as long as
+    # SCAN_SUBNETS is set (e.g. 192.168.1.0/24). UDP broadcast discovery of
+    # Solarman loggers only works with host networking. On Linux you can enable
+    # it by uncommenting the next line and switching, in .env,
+    #   DATABASE_URL to postgres://homebot:homebot@127.0.0.1:5432/homebot?sslmode=disable
+    #     (use the POSTGRES_HOST_PORT value instead of 5432 if you changed it;
+    #     with host networking the bot reaches the db through that published port)
+    #   OLLAMA_URL to http://127.0.0.1:11434
+    #     (host.docker.internal still resolves to the bridge IP, not to loopback)
+    # network_mode: host
+
+volumes:
+  pgdata:

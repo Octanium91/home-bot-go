@@ -1,0 +1,177 @@
+package monitor
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/Octanium91/home-bot-go/internal/domain"
+	"github.com/Octanium91/home-bot-go/internal/i18n"
+)
+
+// notifyTimeout bounds one alert delivery so a stalled Telegram call cannot
+// block a poller for longer than a couple of poll intervals.
+const notifyTimeout = 15 * time.Second
+
+// notifyEvent delivers ev to the owner of inv when the per-inverter toggle
+// for that event type is on. It reports whether the message was handed to
+// the notifier successfully, which the poller stores as InverterEvent.Notified.
+//
+// Every failure (no notifier yet, repository error, unknown owner, send
+// error, even a panicking notifier) is logged and turns into "not notified":
+// alert delivery must never take the poller down.
+func (m *Monitor) notifyEvent(ctx context.Context, inv *domain.Inverter, st *domain.InverterState, ev *domain.InverterEvent) (delivered bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			m.logger.Error("monitor: notifier panicked", "inverter", inv.ID, "event", ev.Type, "panic", r)
+			delivered = false
+		}
+	}()
+
+	n := m.getNotifier()
+	if n == nil {
+		m.logger.Debug("monitor: no notifier set, event stored only", "inverter", inv.ID, "event", ev.Type)
+		return false
+	}
+
+	alerts, err := m.repos.Inverters.GetAlerts(ctx, inv.ID)
+	if err != nil {
+		m.logger.Warn("monitor: read alert toggles", "inverter", inv.ID, "err", err)
+		return false
+	}
+	// Missing toggles default to enabled (see InverterRepository.GetAlerts).
+	if enabled, ok := alerts[ev.Type]; ok && !enabled {
+		m.logger.Debug("monitor: alert disabled by user", "inverter", inv.ID, "event", ev.Type)
+		return false
+	}
+
+	user, err := m.repos.Users.GetByID(ctx, inv.UserID)
+	if err != nil {
+		m.logger.Warn("monitor: load inverter owner", "inverter", inv.ID, "user", inv.UserID, "err", err)
+		return false
+	}
+	if user.ChatID == 0 {
+		m.logger.Warn("monitor: owner has no chat id", "inverter", inv.ID, "user", inv.UserID)
+		return false
+	}
+
+	lang := user.Lang()
+	text := alertText(m.tr, lang, inv, st, ev)
+	buttons := [][]domain.InlineButton{{{
+		Text: m.tr.T(lang, "inverter.btn_status"),
+		Data: domain.CBInverterStatus + strconv.FormatInt(inv.ID, 10),
+	}}}
+
+	sctx, cancel := context.WithTimeout(ctx, notifyTimeout)
+	defer cancel()
+	if err := n.Send(sctx, user.ChatID, text, buttons); err != nil {
+		m.logger.Warn("monitor: send alert", "inverter", inv.ID, "event", ev.Type, "chat", user.ChatID, "err", err)
+		return false
+	}
+	return true
+}
+
+// alertText builds the full alert message: the translated
+// "inverter.alert.<event>" line followed by a blank line and the status
+// summary, so the user sees the trigger and the current picture at once.
+func alertText(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, st *domain.InverterState, ev *domain.InverterEvent) string {
+	data := alertData(tr, lang, inv, st, ev)
+	head := tr.T(lang, "inverter.alert."+string(ev.Type), data)
+	return head + "\n\n" + FormatStatus(tr, lang, inv, st)
+}
+
+// alertData assembles the template variables available to every alert
+// message: Name, SOC, Temp, Power, Rated, Load, PV, Grid, Minutes, Threshold
+// and Error. Values start from the latest telemetry sample and are then
+// overridden by the event's own Details (for example Power means "discharge
+// watts" for on_battery but "generator watts" for generator_started).
+func alertData(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, st *domain.InverterState, ev *domain.InverterEvent) map[string]any {
+	data := map[string]any{
+		"Name":      displayName(inv),
+		"SOC":       "?",
+		"Temp":      "?",
+		"Power":     "?",
+		"Rated":     "?",
+		"Load":      "?",
+		"PV":        "?",
+		"Grid":      "?",
+		"Minutes":   "0",
+		"Threshold": "?",
+		"Error":     "",
+	}
+	if inv.RatedPowerW > 0 {
+		data["Rated"] = strconv.Itoa(inv.RatedPowerW)
+	}
+	if st != nil && st.Last != nil {
+		t := st.Last
+		data["SOC"] = strconv.Itoa(t.BatterySOC)
+		data["Temp"] = formatFloat(t.TempC)
+		data["Power"] = strconv.Itoa(outputPower(t))
+		data["Load"] = strconv.Itoa(t.LoadPowerW)
+		data["PV"] = strconv.Itoa(t.PVPowerW)
+		data["Grid"] = gridWord(tr, lang, t.GridPresent)
+		if rated := ratedPower(inv, t); rated > 0 {
+			data["Rated"] = strconv.Itoa(rated)
+		}
+	}
+	if st != nil && st.LastError != "" {
+		data["Error"] = st.LastError
+	}
+
+	// Event-specific overrides.
+	override := map[string]string{
+		detailSOC:       "SOC",
+		detailTempC:     "Temp",
+		detailPowerW:    "Power",
+		detailRatedW:    "Rated",
+		detailLoadW:     "Load",
+		detailPVW:       "PV",
+		detailMinutes:   "Minutes",
+		detailThreshold: "Threshold",
+		detailError:     "Error",
+	}
+	for key, name := range override {
+		if v, ok := ev.Details[key]; ok {
+			data[name] = detailString(v)
+		}
+	}
+	if v, ok := ev.Details[detailGrid]; ok {
+		if b, isBool := v.(bool); isBool {
+			data["Grid"] = gridWord(tr, lang, b)
+		}
+	}
+	return data
+}
+
+// gridWord returns the translated "on"/"off" word for the Grid variable.
+func gridWord(tr *i18n.Translator, lang domain.Language, present bool) string {
+	if present {
+		return tr.T(lang, "inverter.grid_yes")
+	}
+	return tr.T(lang, "inverter.grid_no")
+}
+
+// detailString renders a Details value for a template. Details are built
+// in-process with native Go types, but the same helper copes with values
+// that went through JSON (where every number is a float64).
+func detailString(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return x
+	case int:
+		return strconv.Itoa(x)
+	case int64:
+		return strconv.FormatInt(x, 10)
+	case float64:
+		return formatFloat(x)
+	case float32:
+		return formatFloat(float64(x))
+	case bool:
+		return strconv.FormatBool(x)
+	default:
+		return fmt.Sprint(x)
+	}
+}

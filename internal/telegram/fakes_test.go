@@ -1,0 +1,692 @@
+package telegram
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/go-telegram/bot"
+	"github.com/go-telegram/bot/models"
+
+	"github.com/Octanium91/home-bot-go/internal/config"
+	"github.com/Octanium91/home-bot-go/internal/domain"
+	"github.com/Octanium91/home-bot-go/internal/i18n"
+	"github.com/Octanium91/home-bot-go/internal/service"
+)
+
+// --- in-memory repositories ---------------------------------------------------
+
+// memDB backs the fake repositories used by the handler tests. Only the
+// tables the core Telegram layer touches are implemented; the finance
+// repositories stay nil.
+type memDB struct {
+	mu        sync.Mutex
+	users     map[int64]*domain.User
+	nextUser  int64
+	locations map[int64]*domain.Location
+	settings  map[int64]*domain.HomeSettings
+	dialogs   map[int64]*domain.DialogState
+	inverters map[int64]*domain.Inverter
+	nextInv   int64
+	alerts    map[int64]map[domain.EventType]bool
+	// failDialogGet injects an error into DialogStates.Get.
+	failDialogGet error
+	// failUsers injects an error into Users.Upsert (Home.RegisterOrGet).
+	failUsers error
+	// Finance tables (finance_fakes_test.go).
+	payments    []*domain.Payment
+	nextPayment int64
+	readings    []*domain.MeterReading
+	nextReading int64
+	reminders   map[string]bool
+	// rentCheckDelay makes Payments.HasRentForPeriod pause after its lookup
+	// (outside the lock) so that races between the check and the insert of
+	// Rent.MarkPaid can be provoked deterministically.
+	rentCheckDelay time.Duration
+}
+
+func newMemDB() *memDB {
+	return &memDB{
+		users:     map[int64]*domain.User{},
+		locations: map[int64]*domain.Location{},
+		settings:  map[int64]*domain.HomeSettings{},
+		dialogs:   map[int64]*domain.DialogState{},
+		inverters: map[int64]*domain.Inverter{},
+		alerts:    map[int64]map[domain.EventType]bool{},
+		reminders: map[string]bool{},
+	}
+}
+
+func (db *memDB) repos() *domain.Repositories {
+	return &domain.Repositories{
+		Users:         &memUsers{db},
+		Locations:     &memLocations{db},
+		HomeSettings:  &memSettings{db},
+		DialogStates:  &memDialogs{db},
+		Inverters:     &memInverters{db},
+		Payments:      &memPayments{db},
+		MeterReadings: &memMeterReadings{db},
+		ReminderLog:   &memReminderLog{db},
+	}
+}
+
+func copyUser(u *domain.User) *domain.User { c := *u; return &c }
+
+type memUsers struct{ db *memDB }
+
+func (r *memUsers) GetByTelegramID(_ context.Context, tid int64) (*domain.User, error) {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	for _, u := range r.db.users {
+		if u.TelegramID == tid {
+			return copyUser(u), nil
+		}
+	}
+	return nil, domain.ErrNotFound
+}
+
+func (r *memUsers) GetByID(_ context.Context, id int64) (*domain.User, error) {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	if u, ok := r.db.users[id]; ok {
+		return copyUser(u), nil
+	}
+	return nil, domain.ErrNotFound
+}
+
+func (r *memUsers) Upsert(_ context.Context, u *domain.User) error {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	if r.db.failUsers != nil {
+		return r.db.failUsers
+	}
+	for _, e := range r.db.users {
+		if e.TelegramID == u.TelegramID {
+			e.ChatID = u.ChatID
+			u.ID = e.ID
+			return nil
+		}
+	}
+	r.db.nextUser++
+	u.ID = r.db.nextUser
+	// Registered well before the fixed bot clock (newTestBot: 2026-03-10),
+	// so every rent period the tests look at is tracked by the normal
+	// registration-day rule (service.Rent.Applicable) rather than through
+	// the clock-skew escape hatch a real time.Now() in the future of the bot
+	// clock would take.
+	u.CreatedAt = time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	r.db.users[u.ID] = copyUser(u)
+	return nil
+}
+
+func (r *memUsers) Update(_ context.Context, u *domain.User) error {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	if _, ok := r.db.users[u.ID]; !ok {
+		return domain.ErrNotFound
+	}
+	r.db.users[u.ID] = copyUser(u)
+	return nil
+}
+
+func (r *memUsers) ListOnboarded(context.Context) ([]*domain.User, error) {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	var out []*domain.User
+	for _, u := range r.db.users {
+		if u.Onboarded {
+			out = append(out, copyUser(u))
+		}
+	}
+	return out, nil
+}
+
+func (r *memUsers) DeleteAllData(_ context.Context, id int64) error {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	if _, ok := r.db.users[id]; !ok {
+		return domain.ErrNotFound
+	}
+	delete(r.db.users, id)
+	delete(r.db.locations, id)
+	delete(r.db.settings, id)
+	delete(r.db.dialogs, id)
+	for iid, inv := range r.db.inverters {
+		if inv.UserID == id {
+			delete(r.db.inverters, iid)
+			delete(r.db.alerts, iid)
+		}
+	}
+	return nil
+}
+
+type memLocations struct{ db *memDB }
+
+func (r *memLocations) Get(_ context.Context, uid int64) (*domain.Location, error) {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	if l, ok := r.db.locations[uid]; ok {
+		c := *l
+		return &c, nil
+	}
+	return nil, domain.ErrNotFound
+}
+
+func (r *memLocations) Upsert(_ context.Context, l *domain.Location) error {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	c := *l
+	r.db.locations[l.UserID] = &c
+	return nil
+}
+
+type memSettings struct{ db *memDB }
+
+func (r *memSettings) Get(_ context.Context, uid int64) (*domain.HomeSettings, error) {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	if s, ok := r.db.settings[uid]; ok {
+		c := *s
+		return &c, nil
+	}
+	return nil, domain.ErrNotFound
+}
+
+func (r *memSettings) Upsert(_ context.Context, s *domain.HomeSettings) error {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	c := *s
+	r.db.settings[s.UserID] = &c
+	return nil
+}
+
+type memDialogs struct{ db *memDB }
+
+func (r *memDialogs) Get(_ context.Context, uid int64) (*domain.DialogState, error) {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	if r.db.failDialogGet != nil {
+		return nil, r.db.failDialogGet
+	}
+	s, ok := r.db.dialogs[uid]
+	if !ok {
+		return nil, domain.ErrNotFound
+	}
+	c := *s
+	c.Data = make(map[string]any, len(s.Data))
+	for k, v := range s.Data {
+		c.Data[k] = v
+	}
+	return &c, nil
+}
+
+func (r *memDialogs) Save(_ context.Context, s *domain.DialogState) error {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	c := *s
+	c.Data = make(map[string]any, len(s.Data))
+	for k, v := range s.Data {
+		c.Data[k] = v
+	}
+	r.db.dialogs[s.UserID] = &c
+	return nil
+}
+
+func (r *memDialogs) Delete(_ context.Context, uid int64) error {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	delete(r.db.dialogs, uid)
+	return nil
+}
+
+type memInverters struct{ db *memDB }
+
+func copyInv(i *domain.Inverter) *domain.Inverter { c := *i; return &c }
+
+func (r *memInverters) Create(_ context.Context, inv *domain.Inverter) error {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	r.db.nextInv++
+	inv.ID = r.db.nextInv
+	r.db.inverters[inv.ID] = copyInv(inv)
+	r.db.alerts[inv.ID] = domain.DefaultAlertSettings()
+	return nil
+}
+
+func (r *memInverters) Update(_ context.Context, inv *domain.Inverter) error {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	if _, ok := r.db.inverters[inv.ID]; !ok {
+		return domain.ErrNotFound
+	}
+	r.db.inverters[inv.ID] = copyInv(inv)
+	return nil
+}
+
+func (r *memInverters) Get(_ context.Context, id int64) (*domain.Inverter, error) {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	if inv, ok := r.db.inverters[id]; ok {
+		return copyInv(inv), nil
+	}
+	return nil, domain.ErrNotFound
+}
+
+func (r *memInverters) ListByUser(_ context.Context, uid int64) ([]*domain.Inverter, error) {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	var out []*domain.Inverter
+	for id := int64(1); id <= r.db.nextInv; id++ {
+		if inv, ok := r.db.inverters[id]; ok && inv.UserID == uid {
+			out = append(out, copyInv(inv))
+		}
+	}
+	return out, nil
+}
+
+func (r *memInverters) ListEnabled(context.Context) ([]*domain.Inverter, error) {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	var out []*domain.Inverter
+	for _, inv := range r.db.inverters {
+		if inv.Enabled {
+			out = append(out, copyInv(inv))
+		}
+	}
+	return out, nil
+}
+
+func (r *memInverters) Delete(_ context.Context, uid, id int64) error {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	inv, ok := r.db.inverters[id]
+	if !ok || inv.UserID != uid {
+		return domain.ErrNotFound
+	}
+	delete(r.db.inverters, id)
+	delete(r.db.alerts, id)
+	return nil
+}
+
+func (r *memInverters) TouchLastSeen(_ context.Context, id int64, at time.Time) error {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	if inv, ok := r.db.inverters[id]; ok {
+		inv.LastSeenAt = &at
+		return nil
+	}
+	return domain.ErrNotFound
+}
+
+func (r *memInverters) GetAlerts(_ context.Context, id int64) (map[domain.EventType]bool, error) {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	out := domain.DefaultAlertSettings()
+	for e, on := range r.db.alerts[id] {
+		out[e] = on
+	}
+	return out, nil
+}
+
+func (r *memInverters) SetAlert(_ context.Context, id int64, e domain.EventType, on bool) error {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	if _, ok := r.db.alerts[id]; !ok {
+		r.db.alerts[id] = domain.DefaultAlertSettings()
+	}
+	r.db.alerts[id][e] = on
+	return nil
+}
+
+func (r *memInverters) SetAlerts(_ context.Context, id int64, m map[domain.EventType]bool) error {
+	for e, on := range m {
+		if err := r.SetAlert(context.Background(), id, e, on); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// --- fake Telegram API --------------------------------------------------------
+
+// sentMessage records one SendMessage / EditMessageText call.
+type sentMessage struct {
+	chatID    int64
+	messageID int
+	text      string
+	markup    models.ReplyMarkup
+	edit      bool
+}
+
+// inlineData returns every callback_data of the message's inline keyboard.
+func (m sentMessage) inlineData() []string {
+	kb, ok := m.markup.(*models.InlineKeyboardMarkup)
+	if !ok || kb == nil {
+		return nil
+	}
+	var out []string
+	for _, r := range kb.InlineKeyboard {
+		for _, b := range r {
+			out = append(out, b.CallbackData)
+		}
+	}
+	return out
+}
+
+func (m sentMessage) hasButton(data string) bool {
+	for _, d := range m.inlineData() {
+		if d == data {
+			return true
+		}
+	}
+	return false
+}
+
+// fakeAPI is an in-memory implementation of the api interface.
+type fakeAPI struct {
+	mu       sync.Mutex
+	msgs     []sentMessage
+	nextID   int
+	answers  []string
+	commands []*bot.SetMyCommandsParams
+	markups  []sentMessage
+}
+
+func newFakeAPI() *fakeAPI { return &fakeAPI{nextID: 100} }
+
+func (f *fakeAPI) SendMessage(_ context.Context, p *bot.SendMessageParams) (*models.Message, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nextID++
+	chat, _ := p.ChatID.(int64)
+	f.msgs = append(f.msgs, sentMessage{chatID: chat, messageID: f.nextID, text: p.Text, markup: p.ReplyMarkup})
+	return &models.Message{ID: f.nextID, Chat: models.Chat{ID: chat}, Text: p.Text}, nil
+}
+
+func (f *fakeAPI) EditMessageText(_ context.Context, p *bot.EditMessageTextParams) (*models.Message, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	chat, _ := p.ChatID.(int64)
+	f.msgs = append(f.msgs, sentMessage{chatID: chat, messageID: p.MessageID, text: p.Text, markup: p.ReplyMarkup, edit: true})
+	return &models.Message{ID: p.MessageID, Chat: models.Chat{ID: chat}, Text: p.Text}, nil
+}
+
+func (f *fakeAPI) EditMessageReplyMarkup(_ context.Context, p *bot.EditMessageReplyMarkupParams) (*models.Message, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	chat, _ := p.ChatID.(int64)
+	f.markups = append(f.markups, sentMessage{chatID: chat, messageID: p.MessageID, markup: p.ReplyMarkup, edit: true})
+	return &models.Message{ID: p.MessageID}, nil
+}
+
+func (f *fakeAPI) AnswerCallbackQuery(_ context.Context, p *bot.AnswerCallbackQueryParams) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.answers = append(f.answers, p.Text)
+	return true, nil
+}
+
+func (f *fakeAPI) SendChatAction(context.Context, *bot.SendChatActionParams) (bool, error) {
+	return true, nil
+}
+
+func (f *fakeAPI) SetMyCommands(_ context.Context, p *bot.SetMyCommandsParams) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.commands = append(f.commands, p)
+	return true, nil
+}
+
+func (f *fakeAPI) GetFile(context.Context, *bot.GetFileParams) (*models.File, error) {
+	return nil, errors.New("fake: no files")
+}
+
+func (f *fakeAPI) FileDownloadLink(*models.File) string { return "" }
+
+func (f *fakeAPI) GetMe(context.Context) (*models.User, error) {
+	return &models.User{ID: 1, Username: "home_test_bot"}, nil
+}
+
+func (f *fakeAPI) Start(ctx context.Context) { <-ctx.Done() }
+
+// last returns the most recent sent or edited message.
+func (f *fakeAPI) last() sentMessage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.msgs) == 0 {
+		return sentMessage{}
+	}
+	return f.msgs[len(f.msgs)-1]
+}
+
+// all returns a copy of every sent / edited message.
+func (f *fakeAPI) all() []sentMessage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]sentMessage(nil), f.msgs...)
+}
+
+// find returns the newest message whose text contains substr.
+func (f *fakeAPI) find(substr string) (sentMessage, bool) {
+	msgs := f.all()
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if strings.Contains(msgs[i].text, substr) {
+			return msgs[i], true
+		}
+	}
+	return sentMessage{}, false
+}
+
+// reset forgets recorded messages (not the id counter).
+func (f *fakeAPI) reset() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.msgs = nil
+	f.answers = nil
+	f.markups = nil
+}
+
+// --- fake scanner / monitor ---------------------------------------------------
+
+// fakeScanner implements domain.Scanner with canned results.
+type fakeScanner struct {
+	mu      sync.Mutex
+	devices []domain.DiscoveredDevice
+	err     error
+	// probe is called by Probe when set; otherwise the request is echoed
+	// back as an identified device with probeInfo.
+	probe     func(host string, port int, proto domain.Protocol, serial uint32) (*domain.DiscoveredDevice, error)
+	probeInfo *domain.DeviceInfo
+	scans     atomic.Int32
+	// delay makes Scan block so "still scanning" can be tested.
+	delay time.Duration
+}
+
+func (s *fakeScanner) Scan(ctx context.Context) ([]domain.DiscoveredDevice, error) {
+	s.scans.Add(1)
+	if s.delay > 0 {
+		select {
+		case <-time.After(s.delay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]domain.DiscoveredDevice(nil), s.devices...), s.err
+}
+
+func (s *fakeScanner) Probe(_ context.Context, host string, port int, proto domain.Protocol, serial uint32) (*domain.DiscoveredDevice, error) {
+	if s.probe != nil {
+		return s.probe(host, port, proto, serial)
+	}
+	d := &domain.DiscoveredDevice{Host: host, Port: port, Protocol: proto, LoggerSerial: serial}
+	if s.probeInfo != nil {
+		info := *s.probeInfo
+		d.Info = &info
+	}
+	return d, nil
+}
+
+// fakeMonitor implements the Monitor interface.
+type fakeMonitor struct {
+	mu         sync.Mutex
+	reloads    atomic.Int32
+	states     map[int64]*domain.InverterState
+	refreshErr error
+}
+
+func (m *fakeMonitor) Reload(context.Context) error { m.reloads.Add(1); return nil }
+
+func (m *fakeMonitor) State(id int64) (*domain.InverterState, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	st, ok := m.states[id]
+	return st, ok
+}
+
+func (m *fakeMonitor) Refresh(_ context.Context, id int64) (*domain.Telemetry, error) {
+	if m.refreshErr != nil {
+		return nil, m.refreshErr
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if st, ok := m.states[id]; ok && st.Last != nil {
+		return st.Last, nil
+	}
+	return nil, fmt.Errorf("refresh %d: %w", id, domain.ErrNotFound)
+}
+
+// --- test harness -------------------------------------------------------------
+
+// testBot bundles a Bot wired to fakes.
+type testBot struct {
+	*Bot
+	api     *fakeAPI
+	db      *memDB
+	scanner *fakeScanner
+	mon     *fakeMonitor
+	// counters for synthetic updates
+	nextMsg int
+}
+
+// newTestBot builds a Bot with in-memory repositories and a fake API.
+func newTestBot(t *testing.T) *testBot {
+	t.Helper()
+	tr, err := i18n.New()
+	if err != nil {
+		t.Fatalf("i18n.New: %v", err)
+	}
+	db := newMemDB()
+	repos := db.repos()
+	scanner := &fakeScanner{}
+	mon := &fakeMonitor{states: map[int64]*domain.InverterState{}}
+	cfg := &config.Config{TelegramToken: "test-token", DefaultTimezone: "Europe/Kyiv"}
+	deps := Deps{
+		Repos:      repos,
+		Translator: tr,
+		Home:       service.NewHome(repos, cfg.DefaultTimezone),
+		Rent:       service.NewRent(repos),
+		Meters:     service.NewMeters(repos),
+		Bills:      service.NewBills(repos),
+		Reports:    service.NewReports(repos),
+		Inverters:  service.NewInverters(repos, scanner, nil),
+		Monitor:    mon,
+	}
+	api := newFakeAPI()
+	b := newBot(cfg, deps, api)
+	b.now = func() time.Time { return time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC) }
+	return &testBot{Bot: b, api: api, db: db, scanner: scanner, mon: mon}
+}
+
+// Telegram ids used by the tests.
+const (
+	tgUser int64 = 4242
+	tgChat int64 = 4242
+)
+
+// text delivers a text message (or command) from the test user.
+func (tb *testBot) text(t *testing.T, text string) {
+	t.Helper()
+	tb.nextMsg++
+	tb.handleUpdate(context.Background(), &models.Update{Message: &models.Message{
+		ID:   tb.nextMsg,
+		From: &models.User{ID: tgUser, LanguageCode: "en"},
+		Chat: models.Chat{ID: tgChat},
+		Text: text,
+	}})
+}
+
+// press delivers a callback query on message msgID.
+func (tb *testBot) press(t *testing.T, msgID int, data string) {
+	t.Helper()
+	tb.nextMsg++
+	tb.handleUpdate(context.Background(), &models.Update{CallbackQuery: &models.CallbackQuery{
+		ID:   fmt.Sprintf("cb%d", tb.nextMsg),
+		From: models.User{ID: tgUser, LanguageCode: "en"},
+		Data: data,
+		Message: models.MaybeInaccessibleMessage{
+			Type:    models.MaybeInaccessibleMessageTypeMessage,
+			Message: &models.Message{ID: msgID, Chat: models.Chat{ID: tgChat}},
+		},
+	}})
+}
+
+// user returns the stored user row of the test account.
+func (tb *testBot) user(t *testing.T) *domain.User {
+	t.Helper()
+	u, err := tb.db.repos().Users.GetByTelegramID(context.Background(), tgUser)
+	if err != nil {
+		t.Fatalf("user not registered: %v", err)
+	}
+	return u
+}
+
+// state returns the current dialogue state of the test user ("" when idle).
+func (tb *testBot) state(t *testing.T) string {
+	t.Helper()
+	u := tb.user(t)
+	tb.db.mu.Lock()
+	defer tb.db.mu.Unlock()
+	if s, ok := tb.db.dialogs[u.ID]; ok {
+		return s.State
+	}
+	return ""
+}
+
+// waitFor polls cond for up to two seconds.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+// expectLast asserts that the newest message contains substr.
+func (tb *testBot) expectLast(t *testing.T, substr string) sentMessage {
+	t.Helper()
+	m := tb.api.last()
+	if !strings.Contains(m.text, substr) {
+		t.Fatalf("last message = %q, want it to contain %q", m.text, substr)
+	}
+	return m
+}
+
+// sampleDevice is an identified Modbus TCP inverter.
+func sampleDevice() domain.DiscoveredDevice {
+	return domain.DiscoveredDevice{
+		Host: "192.168.1.10", Port: 502, Protocol: domain.ProtocolModbusTCP,
+		Info: &domain.DeviceInfo{Serial: "2306012345", Model: "Deye SUN-6K-SG04LP1", RatedPowerW: 6000,
+			Protocol: domain.ProtocolModbusTCP, Host: "192.168.1.10", Port: 502},
+	}
+}

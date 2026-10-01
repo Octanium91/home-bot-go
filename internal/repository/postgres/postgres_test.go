@@ -1,0 +1,882 @@
+package postgres
+
+// Integration tests. They need a real PostgreSQL reachable through
+// TEST_DATABASE_URL, e.g.
+//
+//	TEST_DATABASE_URL=postgres://homebot:homebot@localhost:5432/homebot?sslmode=disable go test ./internal/repository/postgres/
+//
+// Every test creates its own throw-away schema, points the pool's search_path
+// at it, runs the embedded migrations and drops the schema on cleanup, so the
+// tests can run in parallel against a shared database and leave nothing
+// behind. Without the variable they are skipped.
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"os"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Octanium91/home-bot-go/internal/domain"
+)
+
+// testDB is a migrated scratch schema plus the repositories bound to it.
+type testDB struct {
+	ctx   context.Context
+	pool  *pgxpool.Pool
+	repos *domain.Repositories
+}
+
+// testDSN returns TEST_DATABASE_URL or skips the test.
+func testDSN(t *testing.T) string {
+	t.Helper()
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL is not set; skipping PostgreSQL integration test")
+	}
+	return dsn
+}
+
+// newTestDB creates a random schema, migrates it and returns repositories
+// whose connections default to that schema.
+func newTestDB(t *testing.T) *testDB {
+	t.Helper()
+	dsn := testDSN(t)
+	ctx := context.Background()
+
+	var b [6]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		t.Fatalf("random schema name: %v", err)
+	}
+	schema := "test_" + hex.EncodeToString(b[:])
+	ident := pgx.Identifier{schema}.Sanitize()
+
+	admin, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect admin: %v", err)
+	}
+	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+ident); err != nil {
+		t.Fatalf("create schema: %v", err)
+	}
+	// Registered first, so it runs last (after the pool is closed).
+	t.Cleanup(func() {
+		if _, err := admin.Exec(ctx, "DROP SCHEMA "+ident+" CASCADE"); err != nil {
+			t.Errorf("drop schema %s: %v", schema, err)
+		}
+		_ = admin.Close(ctx)
+	})
+
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("parse dsn: %v", err)
+	}
+	if cfg.ConnConfig.RuntimeParams == nil {
+		cfg.ConnConfig.RuntimeParams = map[string]string{}
+	}
+	cfg.ConnConfig.RuntimeParams["search_path"] = schema
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatalf("create pool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	if err := Migrate(ctx, pool); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	return &testDB{ctx: ctx, pool: pool, repos: NewRepositories(pool)}
+}
+
+// newUser upserts a user with the given Telegram id.
+func (db *testDB) newUser(t *testing.T, telegramID int64) *domain.User {
+	t.Helper()
+	u := &domain.User{TelegramID: telegramID, ChatID: telegramID, Language: domain.LangUK, Timezone: "Europe/Kyiv"}
+	if err := db.repos.Users.Upsert(db.ctx, u); err != nil {
+		t.Fatalf("upsert user: %v", err)
+	}
+	return u
+}
+
+// newInverter creates an enabled Modbus TCP inverter for the user.
+func (db *testDB) newInverter(t *testing.T, userID int64, host string) *domain.Inverter {
+	t.Helper()
+	inv := &domain.Inverter{UserID: userID, Host: host, Protocol: domain.ProtocolModbusTCP, Enabled: true}
+	if err := db.repos.Inverters.Create(db.ctx, inv); err != nil {
+		t.Fatalf("create inverter: %v", err)
+	}
+	return inv
+}
+
+// count returns SELECT count(*) FROM table WHERE where.
+func (db *testDB) count(t *testing.T, table, where string, args ...any) int64 {
+	t.Helper()
+	var n int64
+	if err := db.pool.QueryRow(db.ctx, "SELECT count(*) FROM "+table+" WHERE "+where, args...).Scan(&n); err != nil {
+		t.Fatalf("count %s: %v", table, err)
+	}
+	return n
+}
+
+func mustNoErr(t *testing.T, what string, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+}
+
+func mustErrIs(t *testing.T, what string, err, want error) {
+	t.Helper()
+	if !errors.Is(err, want) {
+		t.Fatalf("%s: got %v, want %v", what, err, want)
+	}
+}
+
+// micro truncates to PostgreSQL's timestamp precision.
+func micro(t time.Time) time.Time { return t.Truncate(time.Microsecond) }
+
+func period(year int, month time.Month) domain.Period {
+	return domain.Period{Year: year, Month: month}
+}
+
+func TestConnectIntegration(t *testing.T) {
+	dsn := testDSN(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	pool, err := Connect(ctx, dsn)
+	mustNoErr(t, "connect", err)
+	defer pool.Close()
+	mustNoErr(t, "ping", pool.Ping(ctx))
+}
+
+func TestMigrateIsIdempotent(t *testing.T) {
+	db := newTestDB(t)
+	mustNoErr(t, "second migrate", Migrate(db.ctx, db.pool))
+	if n := db.count(t, "goose_db_version", "version_id > 0"); n < 1 {
+		t.Errorf("goose_db_version rows = %d, want >= 1", n)
+	}
+}
+
+func TestUsers(t *testing.T) {
+	db := newTestDB(t)
+	ctx, users := db.ctx, db.repos.Users
+	// The field-specific updates are not (yet) part of domain.UserRepository.
+	pgUsers := users.(*Users)
+
+	u := &domain.User{TelegramID: 1001, ChatID: 1001}
+	mustNoErr(t, "upsert new", users.Upsert(ctx, u))
+	if u.ID == 0 || u.CreatedAt.IsZero() || u.UpdatedAt.IsZero() {
+		t.Fatalf("ids / timestamps not set: %+v", u)
+	}
+	if u.Language != domain.LangEN || u.Timezone != defaultTimezone || u.Onboarded {
+		t.Errorf("defaults not applied: %+v", u)
+	}
+
+	got, err := users.GetByTelegramID(ctx, 1001)
+	mustNoErr(t, "get by telegram id", err)
+	if got.ID != u.ID || got.ChatID != 1001 || got.Language != domain.LangEN {
+		t.Errorf("GetByTelegramID = %+v", got)
+	}
+	got, err = users.GetByID(ctx, u.ID)
+	mustNoErr(t, "get by id", err)
+	if got.TelegramID != 1001 {
+		t.Errorf("GetByID = %+v", got)
+	}
+
+	// A second Upsert only refreshes the chat id.
+	again := &domain.User{TelegramID: 1001, ChatID: 2002, Language: domain.LangRU, Timezone: "UTC", Onboarded: true}
+	mustNoErr(t, "upsert existing", users.Upsert(ctx, again))
+	if again.ID != u.ID || again.ChatID != 2002 || again.Language != domain.LangEN || again.Timezone != defaultTimezone || again.Onboarded {
+		t.Errorf("upsert of an existing user changed protected fields: %+v", again)
+	}
+
+	again.Language, again.Timezone, again.Onboarded = domain.LangUK, "Europe/Warsaw", true
+	mustNoErr(t, "update", users.Update(ctx, again))
+	got, err = users.GetByID(ctx, u.ID)
+	mustNoErr(t, "get after update", err)
+	if got.Language != domain.LangUK || got.Timezone != "Europe/Warsaw" || !got.Onboarded || got.ChatID != 2002 {
+		t.Errorf("Update not persisted: %+v", got)
+	}
+
+	// A concurrent handler writing back a snapshot taken before the wizard
+	// finished must not revert the flag: onboarded only ever moves to true,
+	// and the caller's struct is refreshed with the stored value.
+	stale := &domain.User{ID: u.ID, ChatID: 2002, Language: domain.LangRU, Timezone: "Europe/Warsaw", Onboarded: false}
+	mustNoErr(t, "update from stale snapshot", users.Update(ctx, stale))
+	got, err = users.GetByID(ctx, u.ID)
+	mustNoErr(t, "get after stale update", err)
+	if !got.Onboarded || got.Language != domain.LangRU {
+		t.Errorf("stale Update reverted onboarded or dropped the language: %+v", got)
+	}
+	if !stale.Onboarded {
+		t.Error("Update did not refresh u.Onboarded from the row")
+	}
+
+	// Field-specific updates touch only their own column.
+	mustNoErr(t, "set language", pgUsers.SetLanguage(ctx, u.ID, domain.LangEN))
+	mustNoErr(t, "set timezone", pgUsers.SetTimezone(ctx, u.ID, "UTC"))
+	got, err = users.GetByID(ctx, u.ID)
+	mustNoErr(t, "get after field updates", err)
+	if got.Language != domain.LangEN || got.Timezone != "UTC" || !got.Onboarded || got.ChatID != 2002 {
+		t.Errorf("field-specific updates = %+v", got)
+	}
+	mustErrIs(t, "set invalid language", pgUsers.SetLanguage(ctx, u.ID, domain.Language("xx")), domain.ErrValidation)
+
+	second := db.newUser(t, 1002) // not onboarded
+	list, err := users.ListOnboarded(ctx)
+	mustNoErr(t, "list onboarded", err)
+	if len(list) != 1 || list[0].ID != u.ID {
+		t.Errorf("ListOnboarded = %+v", list)
+	}
+	mustNoErr(t, "mark onboarded", pgUsers.MarkOnboarded(ctx, second.ID))
+	got, err = users.GetByID(ctx, second.ID)
+	mustNoErr(t, "get marked", err)
+	if !got.Onboarded || got.Language != domain.LangUK || got.Timezone != "Europe/Kyiv" || got.ChatID != 1002 {
+		t.Errorf("MarkOnboarded changed more than the flag: %+v", got)
+	}
+	list, err = users.ListOnboarded(ctx)
+	mustNoErr(t, "list onboarded after mark", err)
+	if len(list) != 2 {
+		t.Errorf("ListOnboarded after MarkOnboarded = %+v", list)
+	}
+
+	_, err = users.GetByID(ctx, 999999)
+	mustErrIs(t, "get unknown id", err, domain.ErrNotFound)
+	_, err = users.GetByTelegramID(ctx, 999999)
+	mustErrIs(t, "get unknown telegram id", err, domain.ErrNotFound)
+	mustErrIs(t, "update unknown", users.Update(ctx, &domain.User{ID: 999999}), domain.ErrNotFound)
+	mustErrIs(t, "set language unknown", pgUsers.SetLanguage(ctx, 999999, domain.LangEN), domain.ErrNotFound)
+	mustErrIs(t, "set timezone unknown", pgUsers.SetTimezone(ctx, 999999, "UTC"), domain.ErrNotFound)
+	mustErrIs(t, "mark onboarded unknown", pgUsers.MarkOnboarded(ctx, 999999), domain.ErrNotFound)
+	mustErrIs(t, "delete unknown", users.DeleteAllData(ctx, 999999), domain.ErrNotFound)
+
+	mustNoErr(t, "delete", users.DeleteAllData(ctx, u.ID))
+	_, err = users.GetByID(ctx, u.ID)
+	mustErrIs(t, "get deleted", err, domain.ErrNotFound)
+}
+
+func TestLocations(t *testing.T) {
+	db := newTestDB(t)
+	ctx, locs := db.ctx, db.repos.Locations
+	u := db.newUser(t, 1)
+
+	_, err := locs.Get(ctx, u.ID)
+	mustErrIs(t, "get missing", err, domain.ErrNotFound)
+
+	l := &domain.Location{UserID: u.ID, City: "Kyiv", Address: "Khreshchatyk 1"}
+	mustNoErr(t, "upsert", locs.Upsert(ctx, l))
+	if l.UpdatedAt.IsZero() {
+		t.Error("UpdatedAt not set")
+	}
+	got, err := locs.Get(ctx, u.ID)
+	mustNoErr(t, "get", err)
+	if got.City != "Kyiv" || got.Address != "Khreshchatyk 1" || got.UserID != u.ID {
+		t.Errorf("Get = %+v", got)
+	}
+
+	l.City = "Lviv"
+	mustNoErr(t, "upsert again", locs.Upsert(ctx, l))
+	got, err = locs.Get(ctx, u.ID)
+	mustNoErr(t, "get after update", err)
+	if got.City != "Lviv" {
+		t.Errorf("update not persisted: %+v", got)
+	}
+
+	mustErrIs(t, "upsert for unknown user", locs.Upsert(ctx, &domain.Location{UserID: 999999, City: "x", Address: "y"}), domain.ErrNotFound)
+}
+
+func TestHomeSettings(t *testing.T) {
+	db := newTestDB(t)
+	ctx, settings := db.ctx, db.repos.HomeSettings
+	u := db.newUser(t, 1)
+
+	_, err := settings.Get(ctx, u.ID)
+	mustErrIs(t, "get missing", err, domain.ErrNotFound)
+
+	s := domain.DefaultHomeSettings(u.ID)
+	s.RentAmount = 1_500_000
+	s.RentCurrency = ""
+	s.RentDay = 10
+	s.RentRemindDays = 5
+	s.MeterDay = 25
+	s.NotifyHour = 20
+	mustNoErr(t, "upsert", settings.Upsert(ctx, s))
+	if s.RentCurrency != domain.CurrencyUAH || s.UpdatedAt.IsZero() {
+		t.Errorf("currency default / UpdatedAt not applied: %+v", s)
+	}
+
+	got, err := settings.Get(ctx, u.ID)
+	mustNoErr(t, "get", err)
+	got.UpdatedAt = s.UpdatedAt
+	if !reflect.DeepEqual(got, s) {
+		t.Errorf("Get = %+v, want %+v", got, s)
+	}
+
+	s.RentDay = 0 // violates CHECK (rent_day BETWEEN 1 AND 31)
+	mustErrIs(t, "invalid day", settings.Upsert(ctx, s), domain.ErrValidation)
+
+	s.RentDay = 15
+	s.RentCurrency = domain.CurrencyEUR
+	mustNoErr(t, "upsert update", settings.Upsert(ctx, s))
+	got, err = settings.Get(ctx, u.ID)
+	mustNoErr(t, "get after update", err)
+	if got.RentDay != 15 || got.RentCurrency != domain.CurrencyEUR {
+		t.Errorf("update not persisted: %+v", got)
+	}
+}
+
+func TestDialogStates(t *testing.T) {
+	db := newTestDB(t)
+	ctx, states := db.ctx, db.repos.DialogStates
+	u := db.newUser(t, 1)
+
+	_, err := states.Get(ctx, u.ID)
+	mustErrIs(t, "get idle", err, domain.ErrNotFound)
+
+	s := &domain.DialogState{UserID: u.ID, State: "onb_city", Data: map[string]any{
+		"lang": "uk", "step": 2, "ok": true, "list": []int{1, 2},
+	}}
+	mustNoErr(t, "save", states.Save(ctx, s))
+	got, err := states.Get(ctx, u.ID)
+	mustNoErr(t, "get", err)
+	want := map[string]any{"lang": "uk", "step": float64(2), "ok": true, "list": []any{float64(1), float64(2)}}
+	if got.State != "onb_city" || !reflect.DeepEqual(got.Data, want) || got.UpdatedAt.IsZero() {
+		t.Errorf("Get = %+v", got)
+	}
+
+	s.State, s.Data = "onb_address", nil
+	mustNoErr(t, "save nil data", states.Save(ctx, s))
+	got, err = states.Get(ctx, u.ID)
+	mustNoErr(t, "get after update", err)
+	if got.State != "onb_address" || got.Data == nil || len(got.Data) != 0 {
+		t.Errorf("Get after update = %+v", got)
+	}
+
+	mustNoErr(t, "delete", states.Delete(ctx, u.ID))
+	_, err = states.Get(ctx, u.ID)
+	mustErrIs(t, "get after delete", err, domain.ErrNotFound)
+	mustNoErr(t, "delete again", states.Delete(ctx, u.ID))
+}
+
+func TestPayments(t *testing.T) {
+	db := newTestDB(t)
+	ctx, payments := db.ctx, db.repos.Payments
+	u := db.newUser(t, 1)
+	other := db.newUser(t, 2)
+	jan, feb, mar := period(2026, time.January), period(2026, time.February), period(2026, time.March)
+	t0 := micro(time.Date(2026, 1, 5, 12, 0, 0, 0, time.UTC))
+
+	mk := func(kind domain.PaymentKind, cat string, amount int64, cur domain.Currency, p domain.Period, paidAt time.Time) *domain.Payment {
+		t.Helper()
+		pay := &domain.Payment{UserID: u.ID, Kind: kind, Category: cat, Amount: amount, Currency: cur, Period: p, PaidAt: paidAt}
+		mustNoErr(t, "create payment", payments.Create(ctx, pay))
+		if pay.ID == 0 || pay.CreatedAt.IsZero() {
+			t.Fatalf("id / created_at not set: %+v", pay)
+		}
+		return pay
+	}
+	rentJan := mk(domain.PaymentRent, "", 50000, domain.CurrencyUSD, jan, t0)
+	mk(domain.PaymentUtility, "electricity", 1200, domain.CurrencyUAH, jan, t0.Add(time.Minute))
+	mk(domain.PaymentUtility, "gas", 800, domain.CurrencyUAH, jan, t0.Add(2*time.Minute))
+	mk(domain.PaymentUtility, "water", 300, domain.CurrencyUAH, feb, t0.Add(3*time.Minute))
+	rentMar := mk(domain.PaymentRent, "", 60000, domain.CurrencyUAH, mar, time.Time{})
+
+	if rentJan.Category != "rent" || rentJan.Source != domain.SourceManual {
+		t.Errorf("rent defaults not applied: %+v", rentJan)
+	}
+	if rentMar.PaidAt.IsZero() {
+		t.Error("zero PaidAt was not stamped")
+	}
+
+	all, err := payments.List(ctx, domain.PaymentFilter{UserID: u.ID})
+	mustNoErr(t, "list all", err)
+	if len(all) != 5 {
+		t.Fatalf("list all: %d rows", len(all))
+	}
+	for i := 1; i < len(all); i++ {
+		if all[i].PaidAt.Before(all[i-1].PaidAt) {
+			t.Errorf("list not ordered by paid_at at %d", i)
+		}
+	}
+	if all[0].ID != rentJan.ID || !all[0].PaidAt.Equal(t0) || all[0].Period != jan || all[0].Currency != domain.CurrencyUSD {
+		t.Errorf("first payment = %+v", all[0])
+	}
+
+	util, err := payments.List(ctx, domain.PaymentFilter{UserID: u.ID, From: jan, To: jan, Kind: domain.PaymentUtility})
+	mustNoErr(t, "list jan utilities", err)
+	if len(util) != 2 {
+		t.Errorf("jan utilities: %d rows", len(util))
+	}
+	fromFeb, err := payments.List(ctx, domain.PaymentFilter{UserID: u.ID, From: feb})
+	mustNoErr(t, "list from feb", err)
+	if len(fromFeb) != 2 {
+		t.Errorf("from feb: %d rows", len(fromFeb))
+	}
+	none, err := payments.List(ctx, domain.PaymentFilter{UserID: other.ID})
+	mustNoErr(t, "list other user", err)
+	if none == nil || len(none) != 0 {
+		t.Errorf("other user: %#v", none)
+	}
+
+	has, err := payments.HasRentForPeriod(ctx, u.ID, jan)
+	mustNoErr(t, "has rent jan", err)
+	if !has {
+		t.Error("HasRentForPeriod(jan) = false")
+	}
+	has, err = payments.HasRentForPeriod(ctx, u.ID, feb)
+	mustNoErr(t, "has rent feb", err)
+	if has {
+		t.Error("HasRentForPeriod(feb) = true")
+	}
+
+	totals, err := payments.Totals(ctx, u.ID, jan, mar)
+	mustNoErr(t, "totals", err)
+	want := []domain.MonthTotals{
+		// January mixes a USD rent with UAH bills: one single-currency element
+		// per currency instead of 50000 + 2000 labelled USD.
+		{Period: jan, Utilities: 2000, Total: 2000, Currency: domain.CurrencyUAH, ByCategory: map[string]int64{"electricity": 1200, "gas": 800}},
+		{Period: jan, Rent: 50000, Total: 50000, Currency: domain.CurrencyUSD, ByCategory: map[string]int64{}},
+		{Period: feb, Utilities: 300, Total: 300, Currency: domain.CurrencyUAH, ByCategory: map[string]int64{"water": 300}},
+		{Period: mar, Rent: 60000, Total: 60000, Currency: domain.CurrencyUAH, ByCategory: map[string]int64{}},
+	}
+	if !reflect.DeepEqual(totals, want) {
+		t.Errorf("Totals:\n got %+v\nwant %+v", totals, want)
+	}
+	empty, err := payments.Totals(ctx, u.ID, period(2025, time.January), period(2025, time.June))
+	mustNoErr(t, "totals empty", err)
+	if empty == nil || len(empty) != 0 {
+		t.Errorf("empty totals = %#v", empty)
+	}
+
+	mustErrIs(t, "delete foreign payment", payments.Delete(ctx, other.ID, rentJan.ID), domain.ErrNotFound)
+	mustNoErr(t, "delete", payments.Delete(ctx, u.ID, rentJan.ID))
+	mustErrIs(t, "delete twice", payments.Delete(ctx, u.ID, rentJan.ID), domain.ErrNotFound)
+	has, err = payments.HasRentForPeriod(ctx, u.ID, jan)
+	mustNoErr(t, "has rent after delete", err)
+	if has {
+		t.Error("rent still reported after delete")
+	}
+
+	mustErrIs(t, "create for unknown user",
+		payments.Create(ctx, &domain.Payment{UserID: 999999, Kind: domain.PaymentRent, Amount: 1, Currency: domain.CurrencyUAH, Period: jan}),
+		domain.ErrNotFound)
+}
+
+func TestMeterReadings(t *testing.T) {
+	db := newTestDB(t)
+	ctx, meters := db.ctx, db.repos.MeterReadings
+	u := db.newUser(t, 1)
+	jan, feb := period(2026, time.January), period(2026, time.February)
+	t1 := micro(time.Date(2026, 2, 27, 9, 0, 0, 0, time.UTC))
+
+	mk := func(m domain.MeterType, value float64, p domain.Period, takenAt time.Time) *domain.MeterReading {
+		t.Helper()
+		r := &domain.MeterReading{UserID: u.ID, Meter: m, Value: value, Period: p, TakenAt: takenAt, PhotoFileID: "photo"}
+		mustNoErr(t, "create reading", meters.Create(ctx, r))
+		if r.ID == 0 || r.CreatedAt.IsZero() || r.TakenAt.IsZero() || r.Source != domain.SourceManual {
+			t.Fatalf("defaults not applied: %+v", r)
+		}
+		return r
+	}
+	mk(domain.MeterElectricity, 12345.678, jan, time.Time{})
+	mk(domain.MeterElectricity, 12400.5, feb, t1)
+	latestFeb := mk(domain.MeterElectricity, 12401, feb, t1.Add(time.Hour))
+	mk(domain.MeterGas, 100.25, feb, t1)
+
+	// value is NUMERIC(14,3): 11 integer digits fit, a 12-digit number (a
+	// pasted meter serial, say) must be rejected as a validation error rather
+	// than surface as a generic storage failure.
+	mustNoErr(t, "create max-size value",
+		meters.Create(ctx, &domain.MeterReading{UserID: u.ID, Meter: domain.MeterHeating, Value: 99_999_999_999, Period: jan}))
+	mustErrIs(t, "create overflowing value",
+		meters.Create(ctx, &domain.MeterReading{UserID: u.ID, Meter: domain.MeterHeating, Value: 123_456_789_012, Period: jan}),
+		domain.ErrValidation)
+	if n := db.count(t, "meter_readings", "user_id = $1 AND meter_type = $2", u.ID, string(domain.MeterHeating)); n != 1 {
+		t.Errorf("heating readings stored = %d, want 1", n)
+	}
+
+	byPeriod, err := meters.ListByPeriod(ctx, u.ID, feb)
+	mustNoErr(t, "list by period", err)
+	if len(byPeriod) != 3 {
+		t.Fatalf("feb readings: %d", len(byPeriod))
+	}
+	if byPeriod[0].Value != 12400.5 || byPeriod[0].Period != feb || !byPeriod[0].TakenAt.Equal(t1) || byPeriod[0].PhotoFileID != "photo" || byPeriod[0].SubmittedAt != nil {
+		t.Errorf("first feb reading = %+v", byPeriod[0])
+	}
+
+	latest, err := meters.Latest(ctx, u.ID, domain.MeterElectricity)
+	mustNoErr(t, "latest", err)
+	if latest.ID != latestFeb.ID || latest.Value != 12401 {
+		t.Errorf("Latest = %+v", latest)
+	}
+	_, err = meters.Latest(ctx, u.ID, domain.MeterHeating)
+	mustErrIs(t, "latest missing", err, domain.ErrNotFound)
+
+	hist, err := meters.History(ctx, u.ID, domain.MeterElectricity, 10)
+	mustNoErr(t, "history", err)
+	if len(hist) != 2 || hist[0].Period != feb || hist[0].Value != 12401 || hist[1].Period != jan || hist[1].Value != 12345.678 {
+		t.Errorf("History = %+v", hist)
+	}
+	hist, err = meters.History(ctx, u.ID, domain.MeterElectricity, 1)
+	mustNoErr(t, "history limit 1", err)
+	if len(hist) != 1 || hist[0].Period != feb {
+		t.Errorf("History(1) = %+v", hist)
+	}
+
+	has, err := meters.HasSubmittedForPeriod(ctx, u.ID, feb)
+	mustNoErr(t, "has submitted before", err)
+	if has {
+		t.Error("submitted before MarkSubmitted")
+	}
+	at := micro(time.Now())
+	mustNoErr(t, "mark submitted", meters.MarkSubmitted(ctx, u.ID, feb, at))
+	has, err = meters.HasSubmittedForPeriod(ctx, u.ID, feb)
+	mustNoErr(t, "has submitted after", err)
+	if !has {
+		t.Error("not submitted after MarkSubmitted")
+	}
+	has, err = meters.HasSubmittedForPeriod(ctx, u.ID, jan)
+	mustNoErr(t, "has submitted jan", err)
+	if has {
+		t.Error("jan reported submitted")
+	}
+	byPeriod, err = meters.ListByPeriod(ctx, u.ID, feb)
+	mustNoErr(t, "list after submit", err)
+	for _, r := range byPeriod {
+		if r.SubmittedAt == nil || !r.SubmittedAt.Equal(at) {
+			t.Errorf("reading %d submitted_at = %v, want %v", r.ID, r.SubmittedAt, at)
+		}
+	}
+	mustNoErr(t, "mark submitted empty period", meters.MarkSubmitted(ctx, u.ID, period(2020, time.May), at))
+}
+
+func TestReminderLog(t *testing.T) {
+	db := newTestDB(t)
+	ctx, log := db.ctx, db.repos.ReminderLog
+	u := db.newUser(t, 1)
+	p := period(2026, time.April)
+	stage := domain.OverdueStage(time.Date(2026, 4, 12, 0, 0, 0, 0, time.UTC))
+
+	sent, err := log.WasSent(ctx, u.ID, domain.ReminderRent, p, stage)
+	mustNoErr(t, "was sent before", err)
+	if sent {
+		t.Error("reported sent before MarkSent")
+	}
+	mustNoErr(t, "mark sent", log.MarkSent(ctx, u.ID, domain.ReminderRent, p, stage))
+	mustNoErr(t, "mark sent again", log.MarkSent(ctx, u.ID, domain.ReminderRent, p, stage))
+	sent, err = log.WasSent(ctx, u.ID, domain.ReminderRent, p, stage)
+	mustNoErr(t, "was sent after", err)
+	if !sent {
+		t.Error("not reported sent after MarkSent")
+	}
+	sent, err = log.WasSent(ctx, u.ID, domain.ReminderMeter, p, domain.StageDue)
+	mustNoErr(t, "was sent other kind", err)
+	if sent {
+		t.Error("other kind reported sent")
+	}
+	if n := db.count(t, "reminder_log", "user_id = $1", u.ID); n != 1 {
+		t.Errorf("reminder_log rows = %d, want 1", n)
+	}
+	mustErrIs(t, "mark sent unknown user", log.MarkSent(ctx, 999999, domain.ReminderRent, p, stage), domain.ErrNotFound)
+}
+
+func TestInverters(t *testing.T) {
+	db := newTestDB(t)
+	ctx, invs := db.ctx, db.repos.Inverters
+	u := db.newUser(t, 1)
+	other := db.newUser(t, 2)
+
+	inv := &domain.Inverter{
+		UserID: u.ID, Host: "192.168.1.50", Protocol: domain.ProtocolSolarmanV5,
+		LoggerSerial: 2712345678, // above int32 range: exercises uint32 <-> BIGINT
+		Model:        "Deye SUN-6K-SG04LP1", Serial: "2306123456",
+		RatedPowerW: 6000, RatedPowerSource: domain.RatedPowerFromRegister, Enabled: true,
+	}
+	mustNoErr(t, "create", invs.Create(ctx, inv))
+	if inv.ID == 0 || inv.CreatedAt.IsZero() || inv.UpdatedAt.IsZero() {
+		t.Fatalf("ids / timestamps not set: %+v", inv)
+	}
+	if inv.Port != 8899 || inv.Name != "Inverter" || inv.UnitID != 1 || inv.BatteryLowPct != 30 || inv.OverheatTempC != 65 {
+		t.Errorf("defaults not applied: %+v", inv)
+	}
+
+	got, err := invs.Get(ctx, inv.ID)
+	mustNoErr(t, "get", err)
+	got.CreatedAt, got.UpdatedAt = inv.CreatedAt, inv.UpdatedAt
+	if !reflect.DeepEqual(got, inv) {
+		t.Errorf("Get = %+v, want %+v", got, inv)
+	}
+
+	alerts, err := invs.GetAlerts(ctx, inv.ID)
+	mustNoErr(t, "get alerts", err)
+	if !reflect.DeepEqual(alerts, domain.DefaultAlertSettings()) {
+		t.Errorf("alerts after create = %v", alerts)
+	}
+	if n := db.count(t, "inverter_alerts", "inverter_id = $1", inv.ID); n != int64(len(domain.AllEvents)) {
+		t.Errorf("alert rows = %d, want %d", n, len(domain.AllEvents))
+	}
+
+	inv.Name, inv.BatteryLowPct, inv.UnitID, inv.OverheatTempC, inv.Enabled = "Garage", 25, 2, 70.5, false
+	mustNoErr(t, "update", invs.Update(ctx, inv))
+	got, err = invs.Get(ctx, inv.ID)
+	mustNoErr(t, "get after update", err)
+	if got.Name != "Garage" || got.BatteryLowPct != 25 || got.UnitID != 2 || got.OverheatTempC != 70.5 || got.Enabled {
+		t.Errorf("update not persisted: %+v", got)
+	}
+
+	enabled, err := invs.ListEnabled(ctx)
+	mustNoErr(t, "list enabled (none)", err)
+	if len(enabled) != 0 {
+		t.Errorf("ListEnabled = %+v, want none", enabled)
+	}
+	inv.Enabled = true
+	mustNoErr(t, "re-enable", invs.Update(ctx, inv))
+	enabled, err = invs.ListEnabled(ctx)
+	mustNoErr(t, "list enabled", err)
+	if len(enabled) != 1 || enabled[0].ID != inv.ID {
+		t.Errorf("ListEnabled = %+v", enabled)
+	}
+
+	dup := &domain.Inverter{UserID: u.ID, Host: "192.168.1.50", Port: 8899, Protocol: domain.ProtocolSolarmanV5}
+	mustErrIs(t, "duplicate host:port", invs.Create(ctx, dup), domain.ErrValidation)
+	if dup.ID != 0 {
+		t.Errorf("failed create set ID %d", dup.ID)
+	}
+
+	second := db.newInverter(t, u.ID, "192.168.1.51")
+	if second.Port != 502 {
+		t.Errorf("modbus default port = %d", second.Port)
+	}
+	list, err := invs.ListByUser(ctx, u.ID)
+	mustNoErr(t, "list by user", err)
+	if len(list) != 2 || list[0].ID != inv.ID || list[1].ID != second.ID {
+		t.Errorf("ListByUser = %+v", list)
+	}
+	list, err = invs.ListByUser(ctx, other.ID)
+	mustNoErr(t, "list other user", err)
+	if len(list) != 0 {
+		t.Errorf("other user sees %d inverters", len(list))
+	}
+
+	seen := micro(time.Now())
+	mustNoErr(t, "touch", invs.TouchLastSeen(ctx, inv.ID, seen))
+	got, err = invs.Get(ctx, inv.ID)
+	mustNoErr(t, "get after touch", err)
+	if got.LastSeenAt == nil || !got.LastSeenAt.Equal(seen) {
+		t.Errorf("LastSeenAt = %v, want %v", got.LastSeenAt, seen)
+	}
+	mustErrIs(t, "touch unknown", invs.TouchLastSeen(ctx, 999999, seen), domain.ErrNotFound)
+
+	mustNoErr(t, "set alert", invs.SetAlert(ctx, inv.ID, domain.EventOverheat, false))
+	alerts, err = invs.GetAlerts(ctx, inv.ID)
+	mustNoErr(t, "get alerts after set", err)
+	if alerts[domain.EventOverheat] || !alerts[domain.EventGridLost] || len(alerts) != len(domain.AllEvents) {
+		t.Errorf("alerts after SetAlert = %v", alerts)
+	}
+	mustNoErr(t, "set alerts", invs.SetAlerts(ctx, inv.ID, map[domain.EventType]bool{domain.EventOverheat: true, domain.EventGridLost: false}))
+	mustNoErr(t, "set alerts empty", invs.SetAlerts(ctx, inv.ID, nil))
+	alerts, err = invs.GetAlerts(ctx, inv.ID)
+	mustNoErr(t, "get alerts after set many", err)
+	if !alerts[domain.EventOverheat] || alerts[domain.EventGridLost] || !alerts[domain.EventPVStarted] {
+		t.Errorf("alerts after SetAlerts = %v", alerts)
+	}
+	mustErrIs(t, "set alert unknown inverter", invs.SetAlert(ctx, 999999, domain.EventOverheat, true), domain.ErrNotFound)
+
+	// Missing rows default to true.
+	if _, err := db.pool.Exec(ctx, "DELETE FROM inverter_alerts WHERE inverter_id = $1", second.ID); err != nil {
+		t.Fatalf("delete alerts: %v", err)
+	}
+	alerts, err = invs.GetAlerts(ctx, second.ID)
+	mustNoErr(t, "get alerts without rows", err)
+	if !reflect.DeepEqual(alerts, domain.DefaultAlertSettings()) {
+		t.Errorf("alerts without rows = %v", alerts)
+	}
+
+	mustErrIs(t, "delete foreign", invs.Delete(ctx, other.ID, inv.ID), domain.ErrNotFound)
+	mustNoErr(t, "delete", invs.Delete(ctx, u.ID, inv.ID))
+	_, err = invs.Get(ctx, inv.ID)
+	mustErrIs(t, "get deleted", err, domain.ErrNotFound)
+	if n := db.count(t, "inverter_alerts", "inverter_id = $1", inv.ID); n != 0 {
+		t.Errorf("alert rows after delete = %d", n)
+	}
+	_, err = invs.Get(ctx, 999999)
+	mustErrIs(t, "get unknown", err, domain.ErrNotFound)
+	mustErrIs(t, "update unknown", invs.Update(ctx, &domain.Inverter{ID: 999999, Host: "h", Protocol: domain.ProtocolModbusTCP}), domain.ErrNotFound)
+	mustErrIs(t, "create for unknown user", invs.Create(ctx, &domain.Inverter{UserID: 999999, Host: "h", Protocol: domain.ProtocolModbusTCP}), domain.ErrNotFound)
+}
+
+func TestInverterState(t *testing.T) {
+	db := newTestDB(t)
+	ctx, states := db.ctx, db.repos.InverterStates
+	u := db.newUser(t, 1)
+	inv := db.newInverter(t, u.ID, "192.168.1.60")
+
+	_, err := states.Get(ctx, inv.ID)
+	mustErrIs(t, "get before save", err, domain.ErrNotFound)
+
+	now := micro(time.Now())
+	since := now.Add(-25 * time.Minute)
+	s := &domain.InverterState{
+		InverterID: inv.ID, Initialized: true, Online: true, GridPresent: true, ConsecutiveErrors: 1,
+		OverheatSince: &since, PVProducing: true,
+		Last: &domain.Telemetry{TakenAt: now, BatterySOC: 87, BatteryPowerW: -450, GridPresent: true, TempC: 41.5,
+			Raw: map[string]float64{"pv1_power": 1234}},
+		UpdatedAt: now, // microsecond-aligned so it round-trips through TIMESTAMPTZ exactly
+	}
+	mustNoErr(t, "save", states.Save(ctx, s))
+	if !s.UpdatedAt.Equal(now) {
+		t.Errorf("Save changed an explicit UpdatedAt: %v", s.UpdatedAt)
+	}
+
+	// A zero UpdatedAt is stamped by Save.
+	stamped := &domain.InverterState{InverterID: inv.ID}
+	mustNoErr(t, "save stamps", states.Save(ctx, stamped))
+	if stamped.UpdatedAt.IsZero() {
+		t.Error("Save did not stamp a zero UpdatedAt")
+	}
+	mustNoErr(t, "restore full state", states.Save(ctx, s))
+
+	got, err := states.Get(ctx, inv.ID)
+	mustNoErr(t, "get", err)
+	if got.InverterID != inv.ID || !got.Initialized || !got.Online || !got.GridPresent || got.ConsecutiveErrors != 1 || !got.PVProducing {
+		t.Errorf("flags = %+v", got)
+	}
+	if got.OverheatSince == nil || !got.OverheatSince.Equal(since) || got.FullLoadSince != nil {
+		t.Errorf("timers = %v / %v", got.OverheatSince, got.FullLoadSince)
+	}
+	if got.Last == nil || got.Last.BatterySOC != 87 || got.Last.BatteryPowerW != -450 || got.Last.TempC != 41.5 || got.Last.Raw["pv1_power"] != 1234 || !got.Last.TakenAt.Equal(now) {
+		t.Errorf("last sample = %+v", got.Last)
+	}
+	if !got.UpdatedAt.Equal(micro(s.UpdatedAt)) {
+		t.Errorf("UpdatedAt = %v, want %v", got.UpdatedAt, s.UpdatedAt)
+	}
+
+	s.Online, s.OverheatSince = false, nil
+	mustNoErr(t, "save again", states.Save(ctx, s))
+	got, err = states.Get(ctx, inv.ID)
+	mustNoErr(t, "get after update", err)
+	if got.Online || got.OverheatSince != nil {
+		t.Errorf("update not persisted: %+v", got)
+	}
+	if n := db.count(t, "inverter_state", "inverter_id = $1", inv.ID); n != 1 {
+		t.Errorf("state rows = %d, want 1", n)
+	}
+	mustErrIs(t, "save for unknown inverter", states.Save(ctx, &domain.InverterState{InverterID: 999999}), domain.ErrNotFound)
+
+	sample := &domain.Telemetry{TakenAt: now, BatterySOC: 87, BatteryPowerW: -450, GridPowerW: 0, LoadPowerW: 900,
+		PVPowerW: 0, GenPowerW: 0, TempC: 41.5, GridPresent: false}
+	mustNoErr(t, "save telemetry", states.SaveTelemetry(ctx, inv.ID, sample))
+	mustNoErr(t, "save telemetry duplicate", states.SaveTelemetry(ctx, inv.ID, sample))
+	mustNoErr(t, "save telemetry zero time", states.SaveTelemetry(ctx, inv.ID, &domain.Telemetry{BatterySOC: 88}))
+	if n := db.count(t, "inverter_telemetry", "inverter_id = $1", inv.ID); n != 2 {
+		t.Errorf("telemetry rows = %d, want 2", n)
+	}
+	var soc int
+	var tempC float64
+	var gridPresent bool
+	err = db.pool.QueryRow(ctx, "SELECT battery_soc, temp_c::float8, grid_present FROM inverter_telemetry WHERE inverter_id = $1 AND taken_at = $2", inv.ID, now).Scan(&soc, &tempC, &gridPresent)
+	mustNoErr(t, "read telemetry", err)
+	if soc != 87 || tempC != 41.5 || gridPresent {
+		t.Errorf("telemetry row = %d / %v / %v", soc, tempC, gridPresent)
+	}
+	mustErrIs(t, "telemetry for unknown inverter", states.SaveTelemetry(ctx, 999999, sample), domain.ErrNotFound)
+}
+
+func TestInverterEvents(t *testing.T) {
+	db := newTestDB(t)
+	ctx, events := db.ctx, db.repos.InverterEvents
+	u := db.newUser(t, 1)
+	inv := db.newInverter(t, u.ID, "192.168.1.70")
+	t0 := micro(time.Now().Add(-time.Hour))
+
+	e1 := &domain.InverterEvent{InverterID: inv.ID, Type: domain.EventGridLost, OccurredAt: t0,
+		Details: map[string]any{"soc": 55, "grid_voltage": 0.0}}
+	e2 := &domain.InverterEvent{InverterID: inv.ID, Type: domain.EventOnBattery, OccurredAt: t0.Add(time.Second), Notified: true}
+	e3 := &domain.InverterEvent{InverterID: inv.ID, Type: domain.EventBatteryLow}
+	for _, e := range []*domain.InverterEvent{e1, e2, e3} {
+		mustNoErr(t, "create event", events.Create(ctx, e))
+		if e.ID == 0 || e.OccurredAt.IsZero() || e.Details == nil {
+			t.Fatalf("event not initialised: %+v", e)
+		}
+	}
+
+	recent, err := events.ListRecent(ctx, inv.ID, 2)
+	mustNoErr(t, "list recent 2", err)
+	if len(recent) != 2 || recent[0].ID != e3.ID || recent[1].ID != e2.ID {
+		t.Errorf("ListRecent(2) = %+v", recent)
+	}
+	all, err := events.ListRecent(ctx, inv.ID, 0)
+	mustNoErr(t, "list recent default", err)
+	if len(all) != 3 {
+		t.Fatalf("ListRecent(0) = %d rows", len(all))
+	}
+	oldest := all[2]
+	if oldest.ID != e1.ID || oldest.Type != domain.EventGridLost || !oldest.OccurredAt.Equal(t0) || oldest.Notified {
+		t.Errorf("oldest = %+v", oldest)
+	}
+	if want := (map[string]any{"soc": float64(55), "grid_voltage": float64(0)}); !reflect.DeepEqual(oldest.Details, want) {
+		t.Errorf("details = %#v, want %#v", oldest.Details, want)
+	}
+	if !all[1].Notified || len(all[1].Details) != 0 {
+		t.Errorf("second = %+v", all[1])
+	}
+	mustErrIs(t, "create for unknown inverter", events.Create(ctx, &domain.InverterEvent{InverterID: 999999, Type: domain.EventOnline}), domain.ErrNotFound)
+}
+
+func TestCascadeDelete(t *testing.T) {
+	db := newTestDB(t)
+	ctx, repos := db.ctx, db.repos
+	u := db.newUser(t, 1)
+	keep := db.newUser(t, 2)
+	p := period(2026, time.May)
+
+	mustNoErr(t, "location", repos.Locations.Upsert(ctx, &domain.Location{UserID: u.ID, City: "Kyiv", Address: "A"}))
+	mustNoErr(t, "settings", repos.HomeSettings.Upsert(ctx, domain.DefaultHomeSettings(u.ID)))
+	mustNoErr(t, "dialog", repos.DialogStates.Save(ctx, &domain.DialogState{UserID: u.ID, State: "onb_city"}))
+	mustNoErr(t, "payment", repos.Payments.Create(ctx, &domain.Payment{UserID: u.ID, Kind: domain.PaymentRent, Amount: 1, Currency: domain.CurrencyUAH, Period: p}))
+	mustNoErr(t, "reading", repos.MeterReadings.Create(ctx, &domain.MeterReading{UserID: u.ID, Meter: domain.MeterGas, Value: 1, Period: p}))
+	mustNoErr(t, "reminder", repos.ReminderLog.MarkSent(ctx, u.ID, domain.ReminderRent, p, domain.StageDue))
+	inv := db.newInverter(t, u.ID, "192.168.1.80")
+	mustNoErr(t, "state", repos.InverterStates.Save(ctx, &domain.InverterState{InverterID: inv.ID}))
+	mustNoErr(t, "telemetry", repos.InverterStates.SaveTelemetry(ctx, inv.ID, &domain.Telemetry{}))
+	mustNoErr(t, "event", repos.InverterEvents.Create(ctx, &domain.InverterEvent{InverterID: inv.ID, Type: domain.EventOnline}))
+	keepInv := db.newInverter(t, keep.ID, "192.168.1.81")
+
+	mustNoErr(t, "delete all data", repos.Users.DeleteAllData(ctx, u.ID))
+
+	_, err := repos.Users.GetByTelegramID(ctx, 1)
+	mustErrIs(t, "user gone", err, domain.ErrNotFound)
+	for _, table := range []string{"locations", "home_settings", "dialog_states", "payments", "meter_readings", "reminder_log", "inverters"} {
+		if n := db.count(t, table, "user_id = $1", u.ID); n != 0 {
+			t.Errorf("%s still has %d rows", table, n)
+		}
+	}
+	for _, table := range []string{"inverter_alerts", "inverter_state", "inverter_events", "inverter_telemetry"} {
+		if n := db.count(t, table, "inverter_id = $1", inv.ID); n != 0 {
+			t.Errorf("%s still has %d rows", table, n)
+		}
+	}
+
+	// The other user is untouched.
+	if _, err := repos.Users.GetByID(ctx, keep.ID); err != nil {
+		t.Errorf("other user lost: %v", err)
+	}
+	if n := db.count(t, "inverter_alerts", "inverter_id = $1", keepInv.ID); n != int64(len(domain.AllEvents)) {
+		t.Errorf("other user's alerts = %d", n)
+	}
+
+	// The same Telegram account starts over as a brand-new, not onboarded user.
+	again := &domain.User{TelegramID: 1, ChatID: 1}
+	mustNoErr(t, "upsert after reset", repos.Users.Upsert(ctx, again))
+	if again.ID == u.ID || again.Onboarded {
+		t.Errorf("account did not start over: %+v", again)
+	}
+	if _, err := repos.HomeSettings.Get(ctx, again.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("settings survived the reset: %v", err)
+	}
+}

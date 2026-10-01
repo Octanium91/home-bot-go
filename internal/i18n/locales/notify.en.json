@@ -1,0 +1,33 @@
+{
+  "notify.date_format": "Jan 2, 2006",
+  "notify.month_1": "January",
+  "notify.month_2": "February",
+  "notify.month_3": "March",
+  "notify.month_4": "April",
+  "notify.month_5": "May",
+  "notify.month_6": "June",
+  "notify.month_7": "July",
+  "notify.month_8": "August",
+  "notify.month_9": "September",
+  "notify.month_10": "October",
+  "notify.month_11": "November",
+  "notify.month_12": "December",
+  "notify.rent_before": {
+    "one": "🏠 Rent reminder: the rent for {{.Period}} ({{.Amount}} {{.Currency}}) is due in {{.Count}} day, on {{.DueDate}}.",
+    "other": "🏠 Rent reminder: the rent for {{.Period}} ({{.Amount}} {{.Currency}}) is due in {{.Count}} days, on {{.DueDate}}."
+  },
+  "notify.rent_due": "🏠 Today, {{.DueDate}}, is the rent payment day for {{.Period}}: {{.Amount}} {{.Currency}}. Have you paid it?",
+  "notify.rent_overdue": {
+    "one": "⚠️ The rent for {{.Period}} ({{.Amount}} {{.Currency}}) was due on {{.DueDate}} and is {{.Count}} day overdue. Have you paid it?",
+    "other": "⚠️ The rent for {{.Period}} ({{.Amount}} {{.Currency}}) was due on {{.DueDate}} and is {{.Count}} days overdue. Have you paid it?"
+  },
+  "notify.meter_before": {
+    "one": "🔢 Meter readings for {{.Period}} must be submitted in {{.Count}} day, by {{.DueDate}}.",
+    "other": "🔢 Meter readings for {{.Period}} must be submitted in {{.Count}} days, by {{.DueDate}}."
+  },
+  "notify.meter_due": "🔢 Today, {{.DueDate}}, is the last day to submit meter readings for {{.Period}}.",
+  "notify.btn_paid": "✅ Paid",
+  "notify.btn_later": "⏰ Remind me later",
+  "notify.btn_meter_enter": "✏️ Enter readings",
+  "notify.btn_meter_submitted": "✅ Already submitted"
+}

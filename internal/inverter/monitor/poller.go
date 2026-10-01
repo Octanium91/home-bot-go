@@ -1,0 +1,327 @@
+package monitor
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/Octanium91/home-bot-go/internal/domain"
+)
+
+const (
+	// maxBackoff caps the exponential retry delay while an inverter is offline.
+	maxBackoff = time.Minute
+	// minReadTimeout / maxReadTimeout clamp the per-read deadline derived from
+	// the poll interval.
+	minReadTimeout = 2 * time.Second
+	maxReadTimeout = 30 * time.Second
+)
+
+// poller owns one inverter: it reads telemetry on a schedule, runs the
+// evaluator, persists state / events / history and hands events to the
+// Monitor for notification. Exactly one goroutine (run) touches the driver,
+// so drivers need not be safe for concurrent use; State() and Refresh()
+// reach the loop through a mutex and a request channel respectively.
+type poller struct {
+	m      *Monitor
+	inv    *domain.Inverter
+	cfg    domain.MonitorConfig
+	logger *slog.Logger
+
+	// readTimeout bounds one driver open / read.
+	readTimeout time.Duration
+
+	// mu guards state.
+	mu    sync.Mutex
+	state *domain.InverterState
+
+	// drv is only used by the run goroutine.
+	drv domain.Driver
+
+	refreshCh chan refreshRequest
+	cancel    context.CancelFunc
+	done      chan struct{}
+}
+
+// refreshRequest asks the run loop to take a sample right now.
+type refreshRequest struct {
+	ctx   context.Context
+	reply chan refreshResult
+}
+
+// refreshResult is the outcome of a forced sample.
+type refreshResult struct {
+	t   *domain.Telemetry
+	err error
+}
+
+// newPoller prepares a poller; start launches it.
+func newPoller(m *Monitor, inv *domain.Inverter) *poller {
+	rt := m.cfg.PollInterval
+	if rt < minReadTimeout {
+		rt = minReadTimeout
+	}
+	if rt > maxReadTimeout {
+		rt = maxReadTimeout
+	}
+	return &poller{
+		m:           m,
+		inv:         inv,
+		cfg:         m.cfg,
+		logger:      m.logger.With("inverter", inv.ID, "name", displayName(inv)),
+		readTimeout: rt,
+		state:       &domain.InverterState{InverterID: inv.ID},
+		refreshCh:   make(chan refreshRequest),
+		done:        make(chan struct{}),
+	}
+}
+
+// start launches the run goroutine. The poller gets its own cancellable
+// context so that Reload (which may run under a short Telegram request
+// context) never ties a long-lived worker to the request's lifetime.
+func (p *poller) start() {
+	ctx, cancel := context.WithCancel(context.Background())
+	p.cancel = cancel
+	go p.run(ctx)
+}
+
+// stop cancels the run goroutine and waits for it to exit.
+func (p *poller) stop() {
+	if p.cancel != nil {
+		p.cancel()
+	}
+	<-p.done
+}
+
+// snapshot returns a copy of the current state.
+func (p *poller) snapshot() *domain.InverterState {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return cloneState(p.state, p.inv.ID)
+}
+
+// refresh asks the run loop for an immediate sample and waits for its
+// result, bounded by ctx. The sample itself runs under the poller's own
+// context so a caller giving up never interrupts persistence.
+func (p *poller) refresh(ctx context.Context) (*domain.Telemetry, error) {
+	req := refreshRequest{ctx: ctx, reply: make(chan refreshResult, 1)}
+	select {
+	case p.refreshCh <- req:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-p.done:
+		return nil, fmt.Errorf("monitor: poller stopped: %w", domain.ErrNotFound)
+	}
+	select {
+	case res := <-req.reply:
+		return res.t, res.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-p.done:
+		return nil, fmt.Errorf("monitor: poller stopped: %w", domain.ErrNotFound)
+	}
+}
+
+// run is the poll loop. The first sample is taken immediately; afterwards
+// the delay between samples is PollInterval, growing exponentially (up to
+// maxBackoff) while the device is offline. A Refresh request is served in
+// between and restarts the regular cadence.
+func (p *poller) run(ctx context.Context) {
+	defer close(p.done)
+	defer p.closeDriver()
+
+	p.loadState(ctx)
+
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			_, _ = p.sample(ctx)
+			timer.Reset(p.nextDelay())
+		case req := <-p.refreshCh:
+			t, err := p.sample(ctx)
+			select {
+			case req.reply <- refreshResult{t: t, err: err}:
+			default: // reply is buffered; a vanished caller is fine
+			}
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(p.nextDelay())
+		}
+	}
+}
+
+// loadState restores the persisted FSM state so prolonged-condition timers
+// survive restarts. ErrNotFound (a brand-new inverter) or any other failure
+// starts from a fresh, uninitialised state, which suppresses edge events on
+// the first sample.
+func (p *poller) loadState(ctx context.Context) {
+	st, err := p.m.repos.InverterStates.Get(ctx, p.inv.ID)
+	switch {
+	case err == nil && st != nil:
+		st = cloneState(st, p.inv.ID)
+	case errors.Is(err, domain.ErrNotFound):
+		st = &domain.InverterState{InverterID: p.inv.ID}
+	default:
+		p.logger.Warn("monitor: load persisted state, starting fresh", "err", err)
+		st = &domain.InverterState{InverterID: p.inv.ID}
+	}
+	p.mu.Lock()
+	p.state = st
+	p.mu.Unlock()
+}
+
+// sample performs one read-evaluate-persist-notify cycle and returns the
+// telemetry (nil on a failed read) together with the read error.
+func (p *poller) sample(ctx context.Context) (*domain.Telemetry, error) {
+	now := time.Now()
+	t, readErr := p.read(ctx)
+
+	p.mu.Lock()
+	var events []domain.InverterEvent
+	if readErr != nil {
+		p.state, events = EvaluateFailure(p.state, p.inv, readErr, now, p.cfg)
+	} else {
+		p.state, events = Evaluate(p.state, p.inv, t, now, p.cfg)
+	}
+	p.mu.Unlock()
+
+	if ctx.Err() != nil {
+		// Shutting down: the repositories would refuse the context anyway.
+		return t, readErr
+	}
+	if readErr != nil {
+		p.logger.Debug("monitor: read failed", "err", readErr)
+	} else if err := p.m.repos.Inverters.TouchLastSeen(ctx, p.inv.ID, now); err != nil {
+		p.logger.Warn("monitor: touch last seen", "err", err)
+	}
+
+	// Deliver and store events before persisting the state: if the process
+	// dies in between, a duplicate alert after restart is preferable to a
+	// silently lost "grid lost".
+	p.handleEvents(ctx, events)
+	if readErr == nil {
+		p.maybeHistory(ctx, t, now)
+	}
+	if err := p.m.repos.InverterStates.Save(ctx, p.snapshot()); err != nil {
+		p.logger.Warn("monitor: persist state", "err", err)
+	}
+	return t, readErr
+}
+
+// read opens the driver lazily and fetches one sample. Any failure drops
+// the driver so the next attempt dials afresh: a Modbus / Solarman session
+// that errored is rarely usable in place, and reconnecting is cheap.
+func (p *poller) read(ctx context.Context) (*domain.Telemetry, error) {
+	if p.drv == nil {
+		octx, cancel := context.WithTimeout(ctx, p.readTimeout)
+		d, err := p.m.open(octx, p.inv)
+		cancel()
+		if err != nil {
+			return nil, fmt.Errorf("open driver: %w", err)
+		}
+		if d == nil {
+			return nil, errors.New("open driver: factory returned nil")
+		}
+		p.drv = d
+	}
+	rctx, cancel := context.WithTimeout(ctx, p.readTimeout)
+	defer cancel()
+	t, err := p.drv.Read(rctx)
+	if err != nil {
+		p.closeDriver()
+		return nil, fmt.Errorf("read telemetry: %w", err)
+	}
+	if t == nil {
+		p.closeDriver()
+		return nil, errors.New("read telemetry: driver returned no sample")
+	}
+	if t.TakenAt.IsZero() {
+		t.TakenAt = time.Now()
+	}
+	return t, nil
+}
+
+// closeDriver releases the connection (if any).
+func (p *poller) closeDriver() {
+	if p.drv == nil {
+		return
+	}
+	if err := p.drv.Close(); err != nil {
+		p.logger.Debug("monitor: close driver", "err", err)
+	}
+	p.drv = nil
+}
+
+// handleEvents notifies and stores each event. Notified reflects whether
+// delivery succeeded; storage failures are logged but never fatal.
+func (p *poller) handleEvents(ctx context.Context, events []domain.InverterEvent) {
+	if len(events) == 0 {
+		return
+	}
+	st := p.snapshot()
+	for i := range events {
+		ev := &events[i]
+		ev.Notified = p.m.notifyEvent(ctx, p.inv, st, ev)
+		if err := p.m.repos.InverterEvents.Create(ctx, ev); err != nil {
+			p.logger.Warn("monitor: store event", "event", ev.Type, "err", err)
+		}
+		p.logger.Info("monitor: inverter event", "event", ev.Type, "notified", ev.Notified, "details", ev.Details)
+	}
+}
+
+// maybeHistory writes a down-sampled telemetry row when HistoryInterval has
+// elapsed since the previous one, tracking the moment in state.LastHistoryAt
+// so the cadence survives restarts.
+func (p *poller) maybeHistory(ctx context.Context, t *domain.Telemetry, now time.Time) {
+	p.mu.Lock()
+	due := p.state.LastHistoryAt == nil || now.Sub(*p.state.LastHistoryAt) >= p.cfg.HistoryInterval
+	if due {
+		at := now
+		p.state.LastHistoryAt = &at
+	}
+	p.mu.Unlock()
+	if !due {
+		return
+	}
+	if err := p.m.repos.InverterStates.SaveTelemetry(ctx, p.inv.ID, cloneTelemetry(t)); err != nil {
+		p.logger.Warn("monitor: save telemetry history", "err", err)
+	}
+}
+
+// nextDelay returns the wait before the next scheduled sample. Until the
+// offline threshold is reached the normal interval is kept (so "offline" is
+// detected after OfflineAfterErrors x PollInterval); afterwards the delay
+// doubles per failure up to maxBackoff to avoid hammering a dead host.
+func (p *poller) nextDelay() time.Duration {
+	p.mu.Lock()
+	errs := p.state.ConsecutiveErrors
+	p.mu.Unlock()
+
+	base := p.cfg.PollInterval
+	if errs < p.cfg.OfflineAfterErrors {
+		return base
+	}
+	limit := maxBackoff
+	if base > limit {
+		limit = base
+	}
+	d := base
+	for i := errs - p.cfg.OfflineAfterErrors; i >= 0 && d < limit; i-- {
+		d *= 2
+	}
+	if d > limit {
+		d = limit
+	}
+	return d
+}

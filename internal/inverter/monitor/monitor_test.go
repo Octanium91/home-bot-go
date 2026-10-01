@@ -1,0 +1,519 @@
+package monitor
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Octanium91/home-bot-go/internal/domain"
+)
+
+const waitTimeout = 3 * time.Second
+
+func TestMonitor_RunPollsPersistsAndNotifies(t *testing.T) {
+	h := newHarness(t, fastConfig())
+	h.addUser(7, 4242, domain.LangUK)
+	drv := &fakeDriver{}
+	drv.script(
+		readResult{t: sample()},                       // first sample initialises, no events
+		readResult{t: sample(gridOff, battery(-800))}, // then grid drops (repeats)
+	)
+	h.addInverter(testInverter(), drv)
+
+	stop := h.run(t)
+
+	waitFor(t, waitTimeout, "two alerts", func() bool { return len(h.notifier.messages()) >= 2 })
+	msgs := h.notifier.messages()
+	if msgs[0].chatID != 4242 {
+		t.Errorf("chat = %d, want 4242", msgs[0].chatID)
+	}
+	if !strings.HasPrefix(msgs[0].text, "⚡ Зникла мережа на Garage. Батарея 80%, навантаження 800 Вт.") {
+		t.Errorf("first alert = %q", msgs[0].text)
+	}
+	if !strings.HasPrefix(msgs[1].text, "🔋 Garage перейшов на живлення від батареї. Батарея 80%, розряд 800 Вт.") {
+		t.Errorf("second alert = %q", msgs[1].text)
+	}
+	if !strings.Contains(msgs[0].text, "\n\n🔌 Garage (192.168.1.50:502)\n🟢 На зв'язку\n⚡ Мережа: відсутня") {
+		t.Errorf("alert lacks status summary:\n%s", msgs[0].text)
+	}
+	if b := msgs[0].buttons; len(b) != 1 || len(b[0]) != 1 || b[0][0].Data != "inv:status:1" || b[0][0].Text != "📊 Стан" {
+		t.Errorf("buttons = %v", b)
+	}
+
+	waitFor(t, waitTimeout, "events stored", func() bool { return len(h.events.list()) >= 2 })
+	evs := h.events.list()
+	if got := eventTypes(evs); !reflect.DeepEqual(got, []domain.EventType{domain.EventGridLost, domain.EventOnBattery}) {
+		t.Errorf("stored events = %v", got)
+	}
+	for _, ev := range evs {
+		if !ev.Notified || ev.ID == 0 || ev.InverterID != 1 {
+			t.Errorf("stored event %+v: want Notified, ID and InverterID set", ev)
+		}
+	}
+
+	st, ok := h.mon.State(1)
+	if !ok || !st.Initialized || st.GridPresent || !st.OnBattery || !st.Online {
+		t.Errorf("State(1) = %+v, %v", st, ok)
+	}
+	if _, ok := h.mon.State(99); ok {
+		t.Error("State(99) reported a poller for an unknown inverter")
+	}
+
+	waitFor(t, waitTimeout, "state persisted", func() bool {
+		p, err := h.states.Get(context.Background(), 1)
+		return err == nil && p.Initialized && !p.GridPresent
+	})
+	waitFor(t, waitTimeout, "last seen touched", func() bool { return h.invs.touches(1) >= 2 })
+	waitFor(t, waitTimeout, "history written", func() bool { return h.states.historyLen(1) >= 1 })
+
+	stop()
+	if _, closes := drv.stats(); closes < 1 {
+		t.Error("driver not closed on shutdown")
+	}
+}
+
+func TestMonitor_StateReturnsCopy(t *testing.T) {
+	h := newHarness(t, fastConfig())
+	h.addUser(7, 1, domain.LangEN)
+	drv := &fakeDriver{}
+	drv.reset(readResult{t: sample()})
+	h.addInverter(testInverter(), drv)
+	h.run(t)
+
+	waitFor(t, waitTimeout, "initialised", func() bool { s, ok := h.mon.State(1); return ok && s.Initialized })
+	st, _ := h.mon.State(1)
+	st.Last.BatterySOC = 1
+	st.GridPresent = false
+	again, _ := h.mon.State(1)
+	if again.Last.BatterySOC != 80 || !again.GridPresent {
+		t.Error("State() exposes internal state instead of a copy")
+	}
+}
+
+func TestMonitor_NoNotifierStoresEventsUnsent(t *testing.T) {
+	h := newHarness(t, fastConfig())
+	h.mon.SetNotifier(nil)
+	h.addUser(7, 4242, domain.LangEN)
+	drv := &fakeDriver{}
+	drv.script(readResult{t: sample()}, readResult{t: sample(gridOff, battery(-800))})
+	h.addInverter(testInverter(), drv)
+	h.run(t)
+
+	waitFor(t, waitTimeout, "events stored", func() bool { return len(h.events.list()) >= 2 })
+	for _, ev := range h.events.list() {
+		if ev.Notified {
+			t.Errorf("event %s marked notified without a notifier", ev.Type)
+		}
+	}
+	if n := len(h.notifier.messages()); n != 0 {
+		t.Errorf("%d messages sent without a notifier", n)
+	}
+}
+
+func TestMonitor_AlertToggleOff(t *testing.T) {
+	h := newHarness(t, fastConfig())
+	h.addUser(7, 4242, domain.LangEN)
+	inv := testInverter()
+	drv := &fakeDriver{}
+	drv.script(readResult{t: sample()}, readResult{t: sample(gridOff, battery(-800))})
+	h.addInverter(inv, drv)
+	_ = h.invs.SetAlert(context.Background(), inv.ID, domain.EventGridLost, false)
+	h.run(t)
+
+	waitFor(t, waitTimeout, "events stored", func() bool { return len(h.events.list()) >= 2 })
+	for _, ev := range h.events.list() {
+		wantNotified := ev.Type != domain.EventGridLost
+		if ev.Notified != wantNotified {
+			t.Errorf("event %s Notified = %v, want %v", ev.Type, ev.Notified, wantNotified)
+		}
+	}
+	msgs := h.notifier.messages()
+	if len(msgs) != 1 || !strings.HasPrefix(msgs[0].text, "🔋 Garage switched to battery power.") {
+		t.Errorf("messages = %+v", msgs)
+	}
+}
+
+func TestMonitor_NotifierErrorDoesNotStopPoller(t *testing.T) {
+	h := newHarness(t, fastConfig())
+	h.addUser(7, 4242, domain.LangEN)
+	h.notifier.setErr(errors.New("telegram down"))
+	drv := &fakeDriver{}
+	drv.script(readResult{t: sample()}, readResult{t: sample(gridOff, battery(-800))})
+	h.addInverter(testInverter(), drv)
+	h.run(t)
+
+	waitFor(t, waitTimeout, "events stored despite send failure", func() bool { return len(h.events.list()) >= 2 })
+	for _, ev := range h.events.list() {
+		if ev.Notified {
+			t.Errorf("event %s marked notified although Send failed", ev.Type)
+		}
+	}
+
+	// The poller must still be alive: once the channel recovers the next
+	// events are delivered.
+	h.notifier.setErr(nil)
+	drv.reset(readResult{t: sample(battery(300))})
+	waitFor(t, waitTimeout, "recovery alerts", func() bool { return len(h.notifier.messages()) >= 2 })
+	msgs := h.notifier.messages()
+	if !strings.HasPrefix(msgs[0].text, "✅ Grid restored at Garage.") || !strings.HasPrefix(msgs[1].text, "🔌 Battery charging started at Garage") {
+		t.Errorf("recovery messages = %q / %q", msgs[0].text, msgs[1].text)
+	}
+}
+
+func TestMonitor_OfflineBackoffAndReconnect(t *testing.T) {
+	h := newHarness(t, fastConfig())
+	h.addUser(7, 4242, domain.LangEN)
+	drv := &fakeDriver{}
+	drv.reset(readResult{err: errors.New("dial tcp: i/o timeout")})
+	h.addInverter(testInverter(), drv)
+	h.run(t)
+
+	waitFor(t, waitTimeout, "offline event", func() bool { return countType(h.events.list(), domain.EventOffline) == 1 })
+	waitFor(t, waitTimeout, "offline alert", func() bool { return len(h.notifier.messages()) >= 1 })
+	if msg := h.notifier.messages()[0].text; !strings.HasPrefix(msg, "🔴 Garage is not responding: read telemetry: dial tcp: i/o timeout") {
+		t.Errorf("offline alert = %q", msg)
+	}
+	st, _ := h.mon.State(1)
+	if st.Online || st.ConsecutiveErrors < 3 || st.Initialized {
+		t.Errorf("state while offline = %+v", st)
+	}
+	// Every failed read drops the connection, so the factory was asked to
+	// reopen for each attempt.
+	if opens := h.factory.openCount(1); opens < 3 {
+		t.Errorf("driver reopened %d times, want >= 3", opens)
+	}
+	if _, closes := drv.stats(); closes < 3 {
+		t.Errorf("driver closed %d times, want >= 3", closes)
+	}
+
+	drv.reset(readResult{t: sample()})
+	waitFor(t, waitTimeout, "online event", func() bool { return countType(h.events.list(), domain.EventOnline) == 1 })
+	st, _ = h.mon.State(1)
+	if !st.Online || st.ConsecutiveErrors != 0 || !st.Initialized {
+		t.Errorf("state after reconnect = %+v", st)
+	}
+	if got := countType(h.events.list(), domain.EventOffline); got != 1 {
+		t.Errorf("offline fired %d times, want exactly once", got)
+	}
+	if len(h.notifier.messages()) < 2 || !strings.HasPrefix(h.notifier.messages()[1].text, "🟢 Garage is online again.") {
+		t.Errorf("online alert missing: %+v", h.notifier.messages())
+	}
+}
+
+func TestMonitor_OpenFailureCountsAsError(t *testing.T) {
+	h := newHarness(t, fastConfig())
+	h.addUser(7, 4242, domain.LangEN)
+	h.factory.setOpenErr(errors.New("no route to host"))
+	drv := &fakeDriver{}
+	drv.reset(readResult{t: sample()})
+	h.addInverter(testInverter(), drv)
+	h.run(t)
+
+	waitFor(t, waitTimeout, "offline after open failures", func() bool { return countType(h.events.list(), domain.EventOffline) == 1 })
+	if st, _ := h.mon.State(1); !strings.Contains(st.LastError, "open driver: no route to host") {
+		t.Errorf("LastError = %q", st.LastError)
+	}
+	if reads, _ := drv.stats(); reads != 0 {
+		t.Errorf("driver read %d times although open failed", reads)
+	}
+
+	h.factory.setOpenErr(nil)
+	waitFor(t, waitTimeout, "online after open recovers", func() bool { return countType(h.events.list(), domain.EventOnline) == 1 })
+}
+
+func TestPoller_NextDelayBackoff(t *testing.T) {
+	cases := []struct {
+		name string
+		poll time.Duration
+		errs int
+		want time.Duration
+	}{
+		{"healthy", 10 * time.Second, 0, 10 * time.Second},
+		{"below threshold keeps cadence", 10 * time.Second, 2, 10 * time.Second},
+		{"at threshold doubles", 10 * time.Second, 3, 20 * time.Second},
+		{"grows", 10 * time.Second, 4, 40 * time.Second},
+		{"capped at a minute", 10 * time.Second, 5, time.Minute},
+		{"stays capped", 10 * time.Second, 50, time.Minute},
+		{"poll interval above cap wins", 2 * time.Minute, 9, 2 * time.Minute},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, domain.MonitorConfig{PollInterval: tc.poll, OfflineAfterErrors: 3})
+			p := newPoller(h.mon, testInverter())
+			p.state.ConsecutiveErrors = tc.errs
+			if got := p.nextDelay(); got != tc.want {
+				t.Errorf("nextDelay(errs=%d) = %v, want %v", tc.errs, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMonitor_ReloadAddsRemovesRestarts(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, fastConfig())
+	h.addUser(7, 4242, domain.LangEN)
+	drv1 := &fakeDriver{}
+	drv1.reset(readResult{t: sample()})
+	h.addInverter(testInverter(), drv1)
+	h.run(t)
+	waitFor(t, waitTimeout, "inverter 1 initialised", func() bool { s, ok := h.mon.State(1); return ok && s.Initialized })
+
+	// A new inverter appears.
+	inv2 := testInverter()
+	inv2.ID, inv2.Name, inv2.Host = 2, "Roof", "192.168.1.51"
+	drv2 := &fakeDriver{}
+	drv2.reset(readResult{t: sample()})
+	h.addInverter(inv2, drv2)
+	if err := h.mon.Reload(ctx); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	waitFor(t, waitTimeout, "inverter 2 initialised", func() bool { s, ok := h.mon.State(2); return ok && s.Initialized })
+
+	// Reload without changes must not restart anything.
+	opens := h.factory.openCount(1)
+	if err := h.mon.Reload(ctx); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if got := h.factory.openCount(1); got != opens {
+		t.Errorf("unchanged inverter was reopened (%d -> %d)", opens, got)
+	}
+
+	// Changing the host restarts the poller (new connection) while the
+	// persisted state is carried over.
+	row, _ := h.invs.Get(ctx, 1)
+	row.Host = "10.0.0.5"
+	_ = h.invs.Update(ctx, row)
+	if err := h.mon.Reload(ctx); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	waitFor(t, waitTimeout, "inverter 1 reopened", func() bool { return h.factory.openCount(1) > opens })
+	if _, closes := drv1.stats(); closes < 1 {
+		t.Error("old poller did not close its driver")
+	}
+	if s, ok := h.mon.State(1); !ok || !s.Initialized {
+		t.Errorf("state not restored after restart: %+v %v", s, ok)
+	}
+
+	// Disabling / deleting stops the pollers.
+	row2, _ := h.invs.Get(ctx, 2)
+	row2.Enabled = false
+	_ = h.invs.Update(ctx, row2)
+	_ = h.invs.Delete(ctx, 7, 1)
+	if err := h.mon.Reload(ctx); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	if _, ok := h.mon.State(2); ok {
+		t.Error("disabled inverter still has a poller")
+	}
+	if _, ok := h.mon.State(1); ok {
+		t.Error("deleted inverter still has a poller")
+	}
+
+	// Repository failures surface to the caller.
+	h.invs.setListErr(errors.New("db down"))
+	if err := h.mon.Reload(ctx); err == nil || !strings.Contains(err.Error(), "db down") {
+		t.Errorf("Reload error = %v", err)
+	}
+}
+
+func TestMonitor_ConcurrentReloadStateRefresh(t *testing.T) {
+	h := newHarness(t, fastConfig())
+	h.addUser(7, 4242, domain.LangEN)
+	drv := &fakeDriver{}
+	drv.reset(readResult{t: sample()})
+	h.addInverter(testInverter(), drv)
+	h.run(t)
+	waitFor(t, waitTimeout, "initialised", func() bool { s, ok := h.mon.State(1); return ok && s.Initialized })
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
+			defer cancel()
+			for j := 0; j < 5; j++ {
+				if err := h.mon.Reload(ctx); err != nil {
+					t.Errorf("Reload: %v", err)
+				}
+				h.mon.State(1)
+				if _, err := h.mon.Refresh(ctx, 1); err != nil {
+					t.Errorf("Refresh: %v", err)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func TestMonitor_Refresh(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, fastConfig())
+	h.addUser(7, 4242, domain.LangEN)
+	drv := &fakeDriver{}
+	drv.reset(readResult{t: sample()})
+	h.addInverter(testInverter(), drv)
+	h.run(t)
+	waitFor(t, waitTimeout, "initialised", func() bool { s, ok := h.mon.State(1); return ok && s.Initialized })
+
+	drv.reset(readResult{t: sample(gridOff, battery(-800))})
+	tele, err := h.mon.Refresh(ctx, 1)
+	if err != nil || tele == nil || tele.GridPresent {
+		t.Fatalf("Refresh = %+v, %v", tele, err)
+	}
+	// Events of a forced sample are handled before Refresh returns.
+	if got := countType(h.events.list(), domain.EventGridLost); got != 1 {
+		t.Errorf("grid_lost stored %d times after Refresh, want 1", got)
+	}
+	if st, _ := h.mon.State(1); st.GridPresent {
+		t.Error("State not updated by Refresh")
+	}
+
+	if _, err := h.mon.Refresh(ctx, 99); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("Refresh(unknown) error = %v, want ErrNotFound", err)
+	}
+
+	drv.reset(readResult{err: errors.New("boom")})
+	if tele, err := h.mon.Refresh(ctx, 1); err == nil || tele != nil {
+		t.Errorf("Refresh with failing driver = %+v, %v", tele, err)
+	}
+	if st, _ := h.mon.State(1); st.ConsecutiveErrors < 1 || st.LastError == "" {
+		t.Errorf("failure not recorded by Refresh: %+v", st)
+	}
+
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := h.mon.Refresh(cancelled, 1); !errors.Is(err, context.Canceled) {
+		t.Errorf("Refresh with cancelled ctx = %v", err)
+	}
+}
+
+func TestMonitor_PersistedStateRestored(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, fastConfig())
+	h.addUser(7, 4242, domain.LangEN)
+	// A state persisted by a previous run: initialised and on grid.
+	_ = h.states.Save(ctx, &domain.InverterState{InverterID: 1, Initialized: true, Online: true, GridPresent: true})
+	drv := &fakeDriver{}
+	drv.reset(readResult{t: sample(gridOff, battery(-800))})
+	h.addInverter(testInverter(), drv)
+	h.run(t)
+
+	// Because Initialized was restored, the very first sample reports the
+	// change that happened while the bot was down.
+	waitFor(t, waitTimeout, "grid_lost after restart", func() bool { return countType(h.events.list(), domain.EventGridLost) == 1 })
+}
+
+func TestMonitor_StateLoadFailureStartsFresh(t *testing.T) {
+	h := newHarness(t, fastConfig())
+	h.addUser(7, 4242, domain.LangEN)
+	h.states.setGetErr(errors.New("db hiccup"))
+	drv := &fakeDriver{}
+	drv.reset(readResult{t: sample(gridOff, battery(-800))})
+	h.addInverter(testInverter(), drv)
+	h.run(t)
+
+	waitFor(t, waitTimeout, "initialised", func() bool { s, ok := h.mon.State(1); return ok && s.Initialized })
+	time.Sleep(50 * time.Millisecond)
+	if evs := h.events.list(); len(evs) != 0 {
+		t.Errorf("fresh state must suppress first-sample edges, got %v", eventTypes(evs))
+	}
+}
+
+func TestMonitor_HistoryIsDownsampled(t *testing.T) {
+	cfg := fastConfig()
+	cfg.HistoryInterval = time.Hour
+	h := newHarness(t, cfg)
+	h.addUser(7, 4242, domain.LangEN)
+	drv := &fakeDriver{}
+	drv.reset(readResult{t: sample()})
+	h.addInverter(testInverter(), drv)
+	h.run(t)
+
+	waitFor(t, waitTimeout, "several samples", func() bool { return h.states.saveCount() >= 5 })
+	if got := h.states.historyLen(1); got != 1 {
+		t.Errorf("history rows = %d, want 1 (one per HistoryInterval)", got)
+	}
+	st, _ := h.mon.State(1)
+	if st.LastHistoryAt == nil {
+		t.Error("LastHistoryAt not tracked")
+	}
+}
+
+func TestMonitor_StopsCleanlyAndReloadAfterStopIsNoop(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, fastConfig())
+	h.addUser(7, 4242, domain.LangEN)
+	drv := &fakeDriver{}
+	drv.reset(readResult{t: sample()})
+	h.addInverter(testInverter(), drv)
+	stop := h.run(t)
+	waitFor(t, waitTimeout, "initialised", func() bool { s, ok := h.mon.State(1); return ok && s.Initialized })
+
+	stop() // asserts Run returned nil
+	if _, ok := h.mon.State(1); ok {
+		t.Error("poller still registered after Run returned")
+	}
+	if err := h.mon.Reload(ctx); err != nil {
+		t.Errorf("Reload after stop: %v", err)
+	}
+	if _, ok := h.mon.State(1); ok {
+		t.Error("Reload after stop started a poller")
+	}
+	if _, err := h.mon.Refresh(ctx, 1); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("Refresh after stop = %v", err)
+	}
+}
+
+func TestMonitor_InitialReloadFailureKeepsRunning(t *testing.T) {
+	h := newHarness(t, fastConfig())
+	h.invs.setListErr(errors.New("db down"))
+	stop := h.run(t)
+	time.Sleep(20 * time.Millisecond)
+	stop() // Run must still return nil on cancellation
+}
+
+func TestMonitor_NewAppliesDefaults(t *testing.T) {
+	h := newHarness(t, domain.MonitorConfig{})
+	if got, want := h.mon.Config(), domain.DefaultMonitorConfig(); got != want {
+		t.Errorf("Config() = %+v, want defaults %+v", got, want)
+	}
+	if m := New(nil, nil, nil, domain.MonitorConfig{}, nil); m.logger == nil {
+		t.Error("nil logger not replaced")
+	}
+}
+
+func TestInverterChanged(t *testing.T) {
+	now := base
+	same := func() *domain.Inverter { inv := testInverter(); inv.UpdatedAt = now; return inv }
+	cases := []struct {
+		name string
+		mod  func(*domain.Inverter)
+		want bool
+	}{
+		{"identical", func(*domain.Inverter) {}, false},
+		{"only UpdatedAt", func(i *domain.Inverter) { i.UpdatedAt = now.Add(time.Hour) }, false},
+		{"only LastSeenAt", func(i *domain.Inverter) { t := now; i.LastSeenAt = &t }, false},
+		{"host", func(i *domain.Inverter) { i.Host = "10.0.0.1" }, true},
+		{"port", func(i *domain.Inverter) { i.Port = 8899 }, true},
+		{"protocol", func(i *domain.Inverter) { i.Protocol = domain.ProtocolSolarmanV5 }, true},
+		{"logger serial", func(i *domain.Inverter) { i.LoggerSerial = 123 }, true},
+		{"unit id", func(i *domain.Inverter) { i.UnitID = 2 }, true},
+		{"rated power", func(i *domain.Inverter) { i.RatedPowerW = 5000 }, true},
+		{"battery threshold", func(i *domain.Inverter) { i.BatteryLowPct = 20 }, true},
+		{"overheat threshold", func(i *domain.Inverter) { i.OverheatTempC = 70 }, true},
+		{"name", func(i *domain.Inverter) { i.Name = "Roof" }, true},
+	}
+	for _, tc := range cases {
+		a, b := same(), same()
+		tc.mod(b)
+		if got := inverterChanged(a, b); got != tc.want {
+			t.Errorf("%s: inverterChanged = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

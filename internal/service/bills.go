@@ -1,0 +1,95 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/Octanium91/home-bot-go/internal/domain"
+)
+
+// Bills records utility bills (electricity, gas, water, ...) entered by hand
+// or recognised from receipt photos.
+type Bills struct {
+	repos *domain.Repositories
+	// now is overridable in tests.
+	now func() time.Time
+}
+
+// NewBills creates the Bills service.
+func NewBills(repos *domain.Repositories) *Bills {
+	return &Bills{repos: repos, now: time.Now}
+}
+
+// Add records a utility bill. paidAt zero means "now"; the period defaults
+// to the month of paidAt when zero; source "" means manual. The amount must
+// be positive and the note at most MaxTextLen characters.
+func (b *Bills) Add(ctx context.Context, userID int64, cat domain.UtilityCategory, amountMinor int64, cur domain.Currency, p domain.Period, paidAt time.Time, note string, source domain.PaymentSource) (*domain.Payment, error) {
+	if userID <= 0 {
+		return nil, invalid(ReasonUser)
+	}
+	if !cat.Valid() {
+		return nil, invalid(ReasonCategory)
+	}
+	if amountMinor <= 0 {
+		return nil, invalid(ReasonAmount)
+	}
+	if !cur.Valid() {
+		return nil, invalid(ReasonCurrency)
+	}
+	now := b.now()
+	if paidAt.IsZero() {
+		paidAt = now
+	}
+	if p.IsZero() {
+		p = domain.PeriodOf(paidAt)
+	}
+	note = strings.TrimSpace(note)
+	if utf8.RuneCountInString(note) > MaxTextLen {
+		return nil, invalid(ReasonNote)
+	}
+	source = defaultSource(source)
+	if !validSource(source) {
+		return nil, invalid(ReasonSource)
+	}
+	pay := &domain.Payment{
+		UserID:    userID,
+		Kind:      domain.PaymentUtility,
+		Category:  string(cat),
+		Amount:    amountMinor,
+		Currency:  cur,
+		Period:    p,
+		PaidAt:    paidAt,
+		Note:      note,
+		Source:    source,
+		CreatedAt: now,
+	}
+	if err := b.repos.Payments.Create(ctx, pay); err != nil {
+		return nil, fmt.Errorf("record %s bill of user %d for %s: %w", cat, userID, p, err)
+	}
+	return pay, nil
+}
+
+// List returns every payment (rent and utilities) recorded for the period,
+// ordered by payment date.
+func (b *Bills) List(ctx context.Context, userID int64, p domain.Period) ([]*domain.Payment, error) {
+	if p.IsZero() {
+		return nil, invalid(ReasonPeriod)
+	}
+	ps, err := b.repos.Payments.List(ctx, domain.PaymentFilter{UserID: userID, From: p, To: p})
+	if err != nil {
+		return nil, fmt.Errorf("list payments of user %d for %s: %w", userID, p, err)
+	}
+	return ps, nil
+}
+
+// Delete removes one payment owned by the user (domain.ErrNotFound when the
+// id does not exist or belongs to someone else).
+func (b *Bills) Delete(ctx context.Context, userID, paymentID int64) error {
+	if err := b.repos.Payments.Delete(ctx, userID, paymentID); err != nil {
+		return fmt.Errorf("delete payment %d of user %d: %w", paymentID, userID, err)
+	}
+	return nil
+}

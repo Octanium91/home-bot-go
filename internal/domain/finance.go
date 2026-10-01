@@ -1,0 +1,153 @@
+package domain
+
+import "time"
+
+// PaymentKind distinguishes rent from utility bills.
+type PaymentKind string
+
+const (
+	PaymentRent    PaymentKind = "rent"
+	PaymentUtility PaymentKind = "utility"
+)
+
+// UtilityCategory classifies utility bills.
+type UtilityCategory string
+
+const (
+	CategoryElectricity UtilityCategory = "electricity"
+	CategoryGas         UtilityCategory = "gas"
+	CategoryWater       UtilityCategory = "water"
+	CategoryHeating     UtilityCategory = "heating"
+	CategoryInternet    UtilityCategory = "internet"
+	CategoryOther       UtilityCategory = "other"
+)
+
+// UtilityCategories lists categories in menu order.
+var UtilityCategories = []UtilityCategory{
+	CategoryElectricity, CategoryGas, CategoryWater, CategoryHeating, CategoryInternet, CategoryOther,
+}
+
+// Valid reports whether c is a known category.
+func (c UtilityCategory) Valid() bool {
+	for _, x := range UtilityCategories {
+		if x == c {
+			return true
+		}
+	}
+	return false
+}
+
+// PaymentSource records how a payment entered the system.
+type PaymentSource string
+
+const (
+	SourceManual   PaymentSource = "manual"
+	SourceOCR      PaymentSource = "ocr"
+	SourceReminder PaymentSource = "reminder"
+)
+
+// Payment is a rent payment or a utility bill.
+type Payment struct {
+	ID     int64
+	UserID int64
+	Kind   PaymentKind
+	// Category is a UtilityCategory for utility payments, "rent" for rent.
+	Category string
+	// Amount in minor units of Currency.
+	Amount   int64
+	Currency Currency
+	// Period is the month the payment covers.
+	Period    Period
+	PaidAt    time.Time
+	Note      string
+	Source    PaymentSource
+	CreatedAt time.Time
+}
+
+// Money returns the payment amount as Money.
+func (p *Payment) Money() Money { return Money{Amount: p.Amount, Currency: p.Currency} }
+
+// PaymentFilter selects payments for reports. From/To are inclusive months.
+type PaymentFilter struct {
+	UserID int64
+	From   Period
+	To     Period
+	// Kind limits the result to one kind when non-empty.
+	Kind PaymentKind
+}
+
+// MeterType identifies a utility meter.
+type MeterType string
+
+const (
+	MeterElectricity MeterType = "electricity"
+	MeterGas         MeterType = "gas"
+	MeterColdWater   MeterType = "water_cold"
+	MeterHotWater    MeterType = "water_hot"
+	MeterHeating     MeterType = "heating"
+)
+
+// MeterTypes lists meters in menu order.
+var MeterTypes = []MeterType{MeterElectricity, MeterGas, MeterColdWater, MeterHotWater, MeterHeating}
+
+// Valid reports whether m is a known meter type.
+func (m MeterType) Valid() bool {
+	for _, x := range MeterTypes {
+		if x == m {
+			return true
+		}
+	}
+	return false
+}
+
+// MeterReading is one meter value for a period.
+type MeterReading struct {
+	ID      int64
+	UserID  int64
+	Meter   MeterType
+	Value   float64
+	Period  Period
+	TakenAt time.Time
+	// SubmittedAt is set once the user confirmed submission to the provider.
+	SubmittedAt *time.Time
+	Source      PaymentSource
+	PhotoFileID string
+	CreatedAt   time.Time
+}
+
+// ReminderKind is the scheduler job family.
+type ReminderKind string
+
+const (
+	ReminderRent  ReminderKind = "rent"
+	ReminderMeter ReminderKind = "meter"
+)
+
+// ReminderStage is the phase of a reminder within a period.
+//
+// Overdue reminders are sent daily; their reminder_log stage key is
+// OverdueStage(date) so each day is recorded separately.
+type ReminderStage string
+
+const (
+	StageBefore  ReminderStage = "before"
+	StageDue     ReminderStage = "due"
+	StageOverdue ReminderStage = "overdue"
+)
+
+// OverdueStage returns the per-day stage key for overdue reminders.
+func OverdueStage(day time.Time) ReminderStage {
+	return ReminderStage(string(StageOverdue) + ":" + day.Format("2006-01-02"))
+}
+
+// MonthTotals is an aggregate of payments for a single month.
+type MonthTotals struct {
+	Period Period
+	// Rent and Utilities are minor units; Total = Rent + Utilities.
+	Rent      int64
+	Utilities int64
+	Total     int64
+	// ByCategory maps utility category -> minor units.
+	ByCategory map[string]int64
+	Currency   Currency
+}

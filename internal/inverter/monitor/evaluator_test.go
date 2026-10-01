@@ -1,0 +1,695 @@
+package monitor
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/Octanium91/home-bot-go/internal/domain"
+)
+
+// base is the fake clock origin; scenario steps are offsets from it.
+var base = time.Date(2026, 9, 30, 12, 0, 0, 0, time.UTC)
+
+func testLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+func testInverter() *domain.Inverter {
+	return &domain.Inverter{
+		ID:            1,
+		UserID:        7,
+		Name:          "Garage",
+		Host:          "192.168.1.50",
+		Port:          502,
+		Protocol:      domain.ProtocolModbusTCP,
+		RatedPowerW:   6000,
+		BatteryLowPct: 30,
+		OverheatTempC: 65,
+		Enabled:       true,
+	}
+}
+
+// sample returns a healthy baseline telemetry with the given modifiers applied.
+func sample(mods ...func(*domain.Telemetry)) *domain.Telemetry {
+	t := &domain.Telemetry{TakenAt: base, GridPresent: true, BatterySOC: 80, LoadPowerW: 800, TempC: 40}
+	for _, m := range mods {
+		m(t)
+	}
+	return t
+}
+
+func gridOff(t *domain.Telemetry)           { t.GridPresent = false }
+func battery(w int) func(*domain.Telemetry) { return func(t *domain.Telemetry) { t.BatteryPowerW = w } }
+func soc(n int) func(*domain.Telemetry)     { return func(t *domain.Telemetry) { t.BatterySOC = n } }
+func pv(w int) func(*domain.Telemetry)      { return func(t *domain.Telemetry) { t.PVPowerW = w } }
+func temp(c float64) func(*domain.Telemetry) {
+	return func(t *domain.Telemetry) { t.TempC = c }
+}
+func gen(w int) func(*domain.Telemetry)   { return func(t *domain.Telemetry) { t.GenPowerW = w } }
+func load(w int) func(*domain.Telemetry)  { return func(t *domain.Telemetry) { t.LoadPowerW = w } }
+func out(w int) func(*domain.Telemetry)   { return func(t *domain.Telemetry) { t.InverterPowerW = w } }
+func rated(w int) func(*domain.Telemetry) { return func(t *domain.Telemetry) { t.RatedPowerW = w } }
+func grid(w int) func(*domain.Telemetry)  { return func(t *domain.Telemetry) { t.GridPowerW = w } }
+
+// decodedOut mimics a driver that actually read the inverter output
+// register: the value lands in InverterPowerW and, like every decoded field,
+// in Raw. out() by contrast leaves Raw empty, i.e. "register absent".
+func decodedOut(w int) func(*domain.Telemetry) {
+	return func(t *domain.Telemetry) {
+		t.InverterPowerW = w
+		if t.Raw == nil {
+			t.Raw = map[string]float64{}
+		}
+		t.Raw[rawInverterPowerKey] = float64(w)
+	}
+}
+
+// step is one tick of a scenario: a sample (or a read error) at an offset
+// from base, the events it must produce and an optional state assertion.
+type step struct {
+	name  string
+	at    time.Duration
+	t     *domain.Telemetry
+	err   error
+	want  []domain.EventType
+	check func(t *testing.T, st *domain.InverterState, evs []domain.InverterEvent)
+}
+
+// runScenario drives Evaluate / EvaluateFailure through steps with a fake
+// clock, verifying the produced event types, that prev is never mutated and
+// that every event carries the inverter id and timestamp.
+func runScenario(t *testing.T, inv *domain.Inverter, cfg domain.MonitorConfig, start *domain.InverterState, steps []step) *domain.InverterState {
+	t.Helper()
+	cfg = cfg.WithDefaults()
+	st := start
+	for _, s := range steps {
+		now := base.Add(s.at)
+		prev := st
+		var before *domain.InverterState
+		if prev != nil {
+			before = cloneState(prev, inv.ID)
+		}
+		var evs []domain.InverterEvent
+		if s.err != nil {
+			st, evs = EvaluateFailure(prev, inv, s.err, now, cfg)
+		} else {
+			st, evs = Evaluate(prev, inv, s.t, now, cfg)
+		}
+		got := eventTypes(evs)
+		want := s.want
+		if len(got) != len(want) || (len(got) > 0 && !reflect.DeepEqual(got, want)) {
+			t.Errorf("step %q (at %v): events = %v, want %v", s.name, s.at, got, want)
+		}
+		if prev != nil && !reflect.DeepEqual(prev, before) {
+			t.Errorf("step %q: Evaluate mutated prev state", s.name)
+		}
+		if st == prev {
+			t.Errorf("step %q: Evaluate returned the same pointer as prev", s.name)
+		}
+		for _, ev := range evs {
+			if ev.InverterID != inv.ID {
+				t.Errorf("step %q: event %s InverterID = %d, want %d", s.name, ev.Type, ev.InverterID, inv.ID)
+			}
+			if !ev.OccurredAt.Equal(now) {
+				t.Errorf("step %q: event %s OccurredAt = %v, want %v", s.name, ev.Type, ev.OccurredAt, now)
+			}
+		}
+		if !st.UpdatedAt.Equal(now) {
+			t.Errorf("step %q: UpdatedAt = %v, want %v", s.name, st.UpdatedAt, now)
+		}
+		if s.check != nil {
+			s.check(t, st, evs)
+		}
+	}
+	return st
+}
+
+func detail(t *testing.T, evs []domain.InverterEvent, typ domain.EventType, key string) any {
+	t.Helper()
+	for _, ev := range evs {
+		if ev.Type == typ {
+			v, ok := ev.Details[key]
+			if !ok {
+				t.Errorf("event %s has no detail %q (details: %v)", typ, key, ev.Details)
+			}
+			return v
+		}
+	}
+	t.Errorf("event %s not found in %v", typ, eventTypes(evs))
+	return nil
+}
+
+func TestEvaluate_FirstSampleSuppressesEdgesButSetsLevels(t *testing.T) {
+	runScenario(t, testInverter(), domain.MonitorConfig{}, nil, []step{{
+		name: "first sample with every condition active",
+		t:    sample(gridOff, battery(-800), pv(2000), gen(500), soc(20)),
+		want: nil,
+		check: func(t *testing.T, st *domain.InverterState, _ []domain.InverterEvent) {
+			if !st.Initialized || !st.Online {
+				t.Errorf("Initialized/Online = %v/%v, want true/true", st.Initialized, st.Online)
+			}
+			if st.GridPresent || !st.OnBattery || !st.BatteryLow || !st.PVProducing || !st.GeneratorRunning {
+				t.Errorf("level states not updated on first sample: %+v", st)
+			}
+			if st.LastSeenAt == nil || !st.LastSeenAt.Equal(base) {
+				t.Errorf("LastSeenAt = %v, want %v", st.LastSeenAt, base)
+			}
+			if st.Last == nil || st.Last.BatterySOC != 20 {
+				t.Errorf("Last sample not stored: %+v", st.Last)
+			}
+			if st.InverterID != 1 {
+				t.Errorf("InverterID = %d, want 1", st.InverterID)
+			}
+		},
+	}})
+}
+
+func TestEvaluate_GridLossAndRestore(t *testing.T) {
+	runScenario(t, testInverter(), domain.MonitorConfig{}, nil, []step{
+		{name: "init", t: sample()},
+		{
+			name: "grid drops, battery discharges",
+			at:   10 * time.Second,
+			t:    sample(gridOff, battery(-800)),
+			want: []domain.EventType{domain.EventGridLost, domain.EventOnBattery},
+			check: func(t *testing.T, st *domain.InverterState, evs []domain.InverterEvent) {
+				if got := detail(t, evs, domain.EventGridLost, detailSOC); got != 80 {
+					t.Errorf("grid_lost soc = %v, want 80", got)
+				}
+				if got := detail(t, evs, domain.EventGridLost, detailLoadW); got != 800 {
+					t.Errorf("grid_lost load_w = %v, want 800", got)
+				}
+				if got := detail(t, evs, domain.EventOnBattery, detailPowerW); got != 800 {
+					t.Errorf("on_battery power_w = %v, want 800 (positive discharge watts)", got)
+				}
+			},
+		},
+		{name: "still off", at: 20 * time.Second, t: sample(gridOff, battery(-800))},
+		{
+			name: "grid back, charging",
+			at:   30 * time.Second,
+			t:    sample(battery(300)),
+			want: []domain.EventType{domain.EventGridRestored, domain.EventChargingStarted},
+			check: func(t *testing.T, st *domain.InverterState, _ []domain.InverterEvent) {
+				if !st.GridPresent || st.OnBattery || !st.Charging {
+					t.Errorf("state after restore = %+v", st)
+				}
+			},
+		},
+		{name: "steady", at: 40 * time.Second, t: sample(battery(300))},
+		{
+			name: "grid off but battery idle: no on_battery",
+			at:   50 * time.Second,
+			t:    sample(gridOff, battery(-20)),
+			want: []domain.EventType{domain.EventGridLost},
+		},
+		{
+			name: "discharge starts while grid still off",
+			at:   60 * time.Second,
+			t:    sample(gridOff, battery(-600)),
+			want: []domain.EventType{domain.EventOnBattery},
+		},
+	})
+}
+
+func TestEvaluate_BatteryLowHysteresis(t *testing.T) {
+	cfg := domain.MonitorConfig{BatteryLowHysteresisPct: 5}
+	runScenario(t, testInverter(), cfg, nil, []step{
+		{name: "init", t: sample(soc(35))},
+		{
+			name: "drops below 30",
+			at:   time.Minute,
+			t:    sample(soc(29)),
+			want: []domain.EventType{domain.EventBatteryLow},
+			check: func(t *testing.T, _ *domain.InverterState, evs []domain.InverterEvent) {
+				if got := detail(t, evs, domain.EventBatteryLow, detailThreshold); got != 30 {
+					t.Errorf("threshold = %v, want 30", got)
+				}
+			},
+		},
+		{
+			name: "33% is inside the hysteresis band: still low, no repeat",
+			at:   2 * time.Minute,
+			t:    sample(soc(33)),
+			check: func(t *testing.T, st *domain.InverterState, _ []domain.InverterEvent) {
+				if !st.BatteryLow {
+					t.Error("BatteryLow cleared inside hysteresis band")
+				}
+			},
+		},
+		{
+			name: "35% re-arms",
+			at:   3 * time.Minute,
+			t:    sample(soc(35)),
+			check: func(t *testing.T, st *domain.InverterState, _ []domain.InverterEvent) {
+				if st.BatteryLow {
+					t.Error("BatteryLow not cleared at threshold + hysteresis")
+				}
+			},
+		},
+		{name: "low again fires again", at: 4 * time.Minute, t: sample(soc(29)), want: []domain.EventType{domain.EventBatteryLow}},
+	})
+
+	// A zero threshold disables the rule entirely.
+	inv := testInverter()
+	inv.BatteryLowPct = 0
+	runScenario(t, inv, cfg, nil, []step{
+		{name: "init", t: sample(soc(50))},
+		{name: "empty battery, rule disabled", at: time.Minute, t: sample(soc(1))},
+	})
+}
+
+func TestEvaluate_BatteryFullChargingGenerator(t *testing.T) {
+	runScenario(t, testInverter(), domain.MonitorConfig{}, nil, []step{
+		{name: "init", t: sample()},
+		{
+			name: "full and generator on",
+			at:   time.Minute,
+			t:    sample(soc(100), gen(500)),
+			want: []domain.EventType{domain.EventBatteryFull, domain.EventGeneratorStarted},
+			check: func(t *testing.T, _ *domain.InverterState, evs []domain.InverterEvent) {
+				if got := detail(t, evs, domain.EventGeneratorStarted, detailPowerW); got != 500 {
+					t.Errorf("generator power_w = %v, want 500", got)
+				}
+			},
+		},
+		{name: "steady", at: 2 * time.Minute, t: sample(soc(100), gen(500))},
+		{name: "generator noise below 100 W does not count", at: 3 * time.Minute, t: sample(soc(99), gen(50))},
+		{name: "full again", at: 4 * time.Minute, t: sample(soc(100), gen(50)), want: []domain.EventType{domain.EventBatteryFull}},
+		{name: "charging edge needs > 50 W", at: 5 * time.Minute, t: sample(soc(100), battery(50))},
+		{name: "charging", at: 6 * time.Minute, t: sample(soc(100), battery(51)), want: []domain.EventType{domain.EventChargingStarted}},
+	})
+}
+
+func TestEvaluate_OverheatProlongedOnceWithHysteresis(t *testing.T) {
+	cfg := domain.MonitorConfig{ProlongedDuration: 30 * time.Minute, OverheatHysteresisC: 5}
+	runScenario(t, testInverter(), cfg, nil, []step{
+		{
+			name: "hot on first sample: timer starts, no event",
+			t:    sample(temp(70)),
+			check: func(t *testing.T, st *domain.InverterState, _ []domain.InverterEvent) {
+				if st.OverheatSince == nil || !st.OverheatSince.Equal(base) {
+					t.Errorf("OverheatSince = %v, want %v", st.OverheatSince, base)
+				}
+			},
+		},
+		{name: "29 min: not yet", at: 29 * time.Minute, t: sample(temp(70))},
+		{
+			name: "31 min: fires once",
+			at:   31 * time.Minute,
+			t:    sample(temp(70)),
+			want: []domain.EventType{domain.EventOverheat},
+			check: func(t *testing.T, st *domain.InverterState, evs []domain.InverterEvent) {
+				if !st.OverheatAlerted {
+					t.Error("OverheatAlerted not set")
+				}
+				if got := detail(t, evs, domain.EventOverheat, detailMinutes); got != 31 {
+					t.Errorf("minutes = %v, want 31", got)
+				}
+				if got := detail(t, evs, domain.EventOverheat, detailTempC); got != 70.0 {
+					t.Errorf("temp_c = %v, want 70", got)
+				}
+				if got := detail(t, evs, domain.EventOverheat, detailThreshold); got != 65.0 {
+					t.Errorf("threshold = %v, want 65", got)
+				}
+			},
+		},
+		{name: "stays hot: no repeat", at: 45 * time.Minute, t: sample(temp(70))},
+		{
+			name: "cools into the hysteresis band: timer cleared, still armed-off",
+			at:   50 * time.Minute,
+			t:    sample(temp(62)),
+			check: func(t *testing.T, st *domain.InverterState, _ []domain.InverterEvent) {
+				if st.OverheatSince != nil {
+					t.Error("OverheatSince not cleared when temperature dropped")
+				}
+				if !st.OverheatAlerted {
+					t.Error("OverheatAlerted re-armed inside hysteresis band")
+				}
+			},
+		},
+		{
+			name: "hot again: new timer but no event (not re-armed)",
+			at:   55 * time.Minute,
+			t:    sample(temp(70)),
+			check: func(t *testing.T, st *domain.InverterState, _ []domain.InverterEvent) {
+				if st.OverheatSince == nil || !st.OverheatSince.Equal(base.Add(55*time.Minute)) {
+					t.Errorf("OverheatSince = %v, want 55m", st.OverheatSince)
+				}
+			},
+		},
+		{name: "35 min later still no repeat", at: 90 * time.Minute, t: sample(temp(70))},
+		{
+			name: "cools below threshold - hysteresis: re-arms",
+			at:   95 * time.Minute,
+			t:    sample(temp(55)),
+			check: func(t *testing.T, st *domain.InverterState, _ []domain.InverterEvent) {
+				if st.OverheatAlerted {
+					t.Error("OverheatAlerted not re-armed after cooling")
+				}
+			},
+		},
+		{name: "reheats", at: 100 * time.Minute, t: sample(temp(70))},
+		{name: "fires again after 31 min", at: 131 * time.Minute, t: sample(temp(70)), want: []domain.EventType{domain.EventOverheat}},
+	})
+
+	// Threshold 0 disables the rule.
+	inv := testInverter()
+	inv.OverheatTempC = 0
+	runScenario(t, inv, cfg, nil, []step{
+		{name: "init", t: sample(temp(120))},
+		{name: "never fires", at: time.Hour, t: sample(temp(120)), check: func(t *testing.T, st *domain.InverterState, _ []domain.InverterEvent) {
+			if st.OverheatSince != nil {
+				t.Error("timer running with disabled rule")
+			}
+		}},
+	})
+}
+
+func TestEvaluate_FullLoadRatedSources(t *testing.T) {
+	cfg := domain.MonitorConfig{ProlongedDuration: 30 * time.Minute, FullLoadRatio: 1.0}
+	cases := []struct {
+		name      string
+		invRated  int
+		mods      []func(*domain.Telemetry)
+		fires     bool
+		wantRated int
+		wantPower int
+	}{
+		{name: "rated from inverter row", invRated: 6000, mods: []func(*domain.Telemetry){out(6000)}, fires: true, wantRated: 6000, wantPower: 6000},
+		{name: "inverter row wins over registers", invRated: 6000, mods: []func(*domain.Telemetry){out(6000), rated(5000)}, fires: true, wantRated: 6000, wantPower: 6000},
+		{name: "rated from telemetry, output from load fallback", invRated: 0, mods: []func(*domain.Telemetry){rated(5000), load(5000)}, fires: true, wantRated: 5000, wantPower: 5000},
+		{name: "rated unknown: rule disabled", invRated: 0, mods: []func(*domain.Telemetry){out(9000)}, fires: false},
+		{name: "below ratio", invRated: 6000, mods: []func(*domain.Telemetry){out(5900)}, fires: false},
+		// Regression: a grid-tied hybrid in bypass reports 0 W inverter output
+		// while the grid serves the whole house; that load is not the
+		// inverter's and must not trigger the alert.
+		{name: "decoded 0 W output, grid-fed 7 kW load: idle, must not fire", invRated: 6000, mods: []func(*domain.Telemetry){decodedOut(0), load(7000), grid(7000)}, fires: false},
+		{name: "decoded reading wins over load and grid", invRated: 6000, mods: []func(*domain.Telemetry){decodedOut(6000), load(7000), grid(1000)}, fires: true, wantRated: 6000, wantPower: 6000},
+		{name: "register absent: grid import is not inverter output", invRated: 6000, mods: []func(*domain.Telemetry){load(7000), grid(7000)}, fires: false},
+		{name: "register absent: load plus export is inverter output", invRated: 6000, mods: []func(*domain.Telemetry){load(2000), grid(-4000)}, fires: true, wantRated: 6000, wantPower: 6000},
+		{name: "register absent, off grid: load is inverter output", invRated: 6000, mods: []func(*domain.Telemetry){gridOff, load(6000)}, fires: true, wantRated: 6000, wantPower: 6000},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inv := testInverter()
+			inv.RatedPowerW = tc.invRated
+			var want []domain.EventType
+			if tc.fires {
+				want = []domain.EventType{domain.EventFullLoad}
+			}
+			runScenario(t, inv, cfg, nil, []step{
+				{name: "init", t: sample(tc.mods...)},
+				{name: "29 min", at: 29 * time.Minute, t: sample(tc.mods...)},
+				{
+					name: "31 min",
+					at:   31 * time.Minute,
+					t:    sample(tc.mods...),
+					want: want,
+					check: func(t *testing.T, st *domain.InverterState, evs []domain.InverterEvent) {
+						if !tc.fires {
+							if st.FullLoadAlerted {
+								t.Error("FullLoadAlerted set although rule must not fire")
+							}
+							return
+						}
+						if got := detail(t, evs, domain.EventFullLoad, detailRatedW); got != tc.wantRated {
+							t.Errorf("rated_w = %v, want %d", got, tc.wantRated)
+						}
+						if got := detail(t, evs, domain.EventFullLoad, detailPowerW); got != tc.wantPower {
+							t.Errorf("power_w = %v, want %d", got, tc.wantPower)
+						}
+					},
+				},
+				{name: "45 min: no repeat", at: 45 * time.Minute, t: sample(tc.mods...)},
+			})
+		})
+	}
+}
+
+func TestEvaluate_FullLoadRearmsWhenLoadDrops(t *testing.T) {
+	cfg := domain.MonitorConfig{ProlongedDuration: 30 * time.Minute}
+	runScenario(t, testInverter(), cfg, nil, []step{
+		{name: "init", t: sample(out(6000))},
+		{name: "fires", at: 31 * time.Minute, t: sample(out(6000)), want: []domain.EventType{domain.EventFullLoad}},
+		{
+			name: "load drops: timer and alert reset",
+			at:   40 * time.Minute,
+			t:    sample(out(1000)),
+			check: func(t *testing.T, st *domain.InverterState, _ []domain.InverterEvent) {
+				if st.FullLoadSince != nil || st.FullLoadAlerted {
+					t.Errorf("full load not reset: since=%v alerted=%v", st.FullLoadSince, st.FullLoadAlerted)
+				}
+			},
+		},
+		{name: "full again", at: 50 * time.Minute, t: sample(out(6000))},
+		{name: "not yet", at: 79 * time.Minute, t: sample(out(6000))},
+		{name: "fires again", at: 81 * time.Minute, t: sample(out(6000)), want: []domain.EventType{domain.EventFullLoad}},
+	})
+}
+
+func TestOutputPower(t *testing.T) {
+	cases := []struct {
+		name string
+		t    domain.Telemetry
+		want int
+	}{
+		{name: "reading is authoritative", t: domain.Telemetry{InverterPowerW: 4200, LoadPowerW: 7000, GridPowerW: 7000}, want: 4200},
+		{name: "negative reading (grid charging battery) passes through", t: domain.Telemetry{InverterPowerW: -3000, LoadPowerW: 500}, want: -3000},
+		{name: "decoded zero: idle inverter, grid-fed load ignored", t: domain.Telemetry{LoadPowerW: 7000, GridPowerW: 7000, Raw: map[string]float64{rawInverterPowerKey: 0}}, want: 0},
+		{name: "decoded zero without grid data is still zero", t: domain.Telemetry{LoadPowerW: 7000, Raw: map[string]float64{rawInverterPowerKey: 0}}, want: 0},
+		{name: "register absent: load minus import", t: domain.Telemetry{LoadPowerW: 7000, GridPowerW: 1000}, want: 6000},
+		{name: "register absent: fully grid-fed", t: domain.Telemetry{LoadPowerW: 7000, GridPowerW: 7000}, want: 0},
+		{name: "register absent: export adds to output", t: domain.Telemetry{LoadPowerW: 2000, GridPowerW: -4000}, want: 6000},
+		{name: "register absent: nil Raw, off grid", t: domain.Telemetry{LoadPowerW: 6000}, want: 6000},
+		{name: "register absent: estimate floored at zero", t: domain.Telemetry{LoadPowerW: 500, GridPowerW: 900}, want: 0},
+		{name: "unrelated Raw entries do not count as a reading", t: domain.Telemetry{LoadPowerW: 6000, Raw: map[string]float64{"pv1_power": 100}}, want: 6000},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := outputPower(&tc.t); got != tc.want {
+				t.Errorf("outputPower(%+v) = %d, want %d", tc.t, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestEvaluate_PVStartAndDebouncedStop(t *testing.T) {
+	cfg := domain.MonitorConfig{PVStartWatts: 50, PVStopDebounce: 10 * time.Minute}
+	runScenario(t, testInverter(), cfg, nil, []step{
+		{name: "night", t: sample(pv(0))},
+		{name: "exactly 50 W is not producing", at: 30 * time.Second, t: sample(pv(50))},
+		{
+			name: "sunrise",
+			at:   time.Minute,
+			t:    sample(pv(300)),
+			want: []domain.EventType{domain.EventPVStarted},
+			check: func(t *testing.T, _ *domain.InverterState, evs []domain.InverterEvent) {
+				if got := detail(t, evs, domain.EventPVStarted, detailPVW); got != 300 {
+					t.Errorf("pv_w = %v, want 300", got)
+				}
+			},
+		},
+		{name: "producing", at: 2 * time.Minute, t: sample(pv(300))},
+		{
+			name: "cloud: debounce starts, still counted as producing",
+			at:   3 * time.Minute,
+			t:    sample(pv(10)),
+			check: func(t *testing.T, st *domain.InverterState, _ []domain.InverterEvent) {
+				if !st.PVProducing {
+					t.Error("PVProducing cleared before debounce elapsed")
+				}
+				if st.PVStoppedSince == nil || !st.PVStoppedSince.Equal(base.Add(3*time.Minute)) {
+					t.Errorf("PVStoppedSince = %v, want 3m", st.PVStoppedSince)
+				}
+			},
+		},
+		{
+			name: "sun back: debounce cancelled, no pv_started repeat",
+			at:   5 * time.Minute,
+			t:    sample(pv(200)),
+			check: func(t *testing.T, st *domain.InverterState, _ []domain.InverterEvent) {
+				if st.PVStoppedSince != nil {
+					t.Error("PVStoppedSince not cleared when production resumed")
+				}
+			},
+		},
+		{name: "evening begins", at: 6 * time.Minute, t: sample(pv(10))},
+		{name: "9 min low: not yet", at: 15 * time.Minute, t: sample(pv(10))},
+		{
+			name: "11 min low: stopped",
+			at:   17 * time.Minute,
+			t:    sample(pv(10)),
+			want: []domain.EventType{domain.EventPVStopped},
+			check: func(t *testing.T, st *domain.InverterState, evs []domain.InverterEvent) {
+				if st.PVProducing || st.PVStoppedSince != nil {
+					t.Errorf("state after pv_stopped: producing=%v since=%v", st.PVProducing, st.PVStoppedSince)
+				}
+				if got := detail(t, evs, domain.EventPVStopped, detailMinutes); got != 11 {
+					t.Errorf("minutes = %v, want 11", got)
+				}
+			},
+		},
+		{name: "night: no repeat", at: 18 * time.Minute, t: sample(pv(10))},
+		{name: "next morning", at: 19 * time.Minute, t: sample(pv(100)), want: []domain.EventType{domain.EventPVStarted}},
+	})
+}
+
+func TestEvaluate_OfflineAndOnlineCounting(t *testing.T) {
+	cfg := domain.MonitorConfig{OfflineAfterErrors: 3}
+	boom := errors.New("boom")
+	runScenario(t, testInverter(), cfg, nil, []step{
+		{name: "error 1", err: boom, check: func(t *testing.T, st *domain.InverterState, _ []domain.InverterEvent) {
+			if st.ConsecutiveErrors != 1 || st.Online || st.Initialized {
+				t.Errorf("after first error: %+v", st)
+			}
+		}},
+		{name: "error 2", at: 10 * time.Second, err: boom},
+		{
+			name: "error 3: offline",
+			at:   20 * time.Second,
+			err:  boom,
+			want: []domain.EventType{domain.EventOffline},
+			check: func(t *testing.T, st *domain.InverterState, evs []domain.InverterEvent) {
+				if st.Online || st.LastError != "boom" || st.ConsecutiveErrors != 3 {
+					t.Errorf("offline state = %+v", st)
+				}
+				if got := detail(t, evs, domain.EventOffline, detailError); got != "boom" {
+					t.Errorf("error detail = %v", got)
+				}
+				if got := detail(t, evs, domain.EventOffline, detailErrors); got != 3 {
+					t.Errorf("consecutive_errors detail = %v", got)
+				}
+			},
+		},
+		{name: "error 4: no repeat", at: 30 * time.Second, err: boom},
+		{
+			name: "first success: online only (first-sample suppression for edges)",
+			at:   40 * time.Second,
+			t:    sample(),
+			want: []domain.EventType{domain.EventOnline},
+			check: func(t *testing.T, st *domain.InverterState, _ []domain.InverterEvent) {
+				if !st.Online || st.ConsecutiveErrors != 0 || st.LastError != "" || !st.Initialized {
+					t.Errorf("online state = %+v", st)
+				}
+			},
+		},
+		{name: "grid drops", at: 50 * time.Second, t: sample(gridOff, battery(-800)), want: []domain.EventType{domain.EventGridLost, domain.EventOnBattery}},
+		{
+			name: "error keeps last sample and level state",
+			at:   60 * time.Second,
+			err:  boom,
+			check: func(t *testing.T, st *domain.InverterState, _ []domain.InverterEvent) {
+				if st.Last == nil || st.Last.GridPresent || !st.OnBattery || !st.Online {
+					t.Errorf("failure wiped state: %+v", st)
+				}
+			},
+		},
+		{name: "error", at: 70 * time.Second, err: boom},
+		{name: "offline again", at: 80 * time.Second, err: boom, want: []domain.EventType{domain.EventOffline}},
+		{name: "back with same levels: only online", at: 90 * time.Second, t: sample(gridOff, battery(-800)), want: []domain.EventType{domain.EventOnline}},
+		{name: "back and grid restored", at: 100 * time.Second, t: sample(battery(300)), want: []domain.EventType{domain.EventGridRestored, domain.EventChargingStarted}},
+	})
+}
+
+func TestEvaluateFailure_NilError(t *testing.T) {
+	st, evs := EvaluateFailure(nil, testInverter(), nil, base, domain.MonitorConfig{}.WithDefaults())
+	if st.LastError == "" || st.ConsecutiveErrors != 1 || len(evs) != 0 {
+		t.Errorf("state = %+v events = %v", st, evs)
+	}
+}
+
+func TestEvaluate_NilPrevStartsFresh(t *testing.T) {
+	st, evs := Evaluate(nil, testInverter(), sample(gridOff), base, domain.MonitorConfig{}.WithDefaults())
+	if len(evs) != 0 {
+		t.Errorf("events on nil prev = %v", eventTypes(evs))
+	}
+	if st.InverterID != 1 || !st.Initialized || st.GridPresent {
+		t.Errorf("state = %+v", st)
+	}
+}
+
+func TestEvaluate_TelemetryIsCopied(t *testing.T) {
+	in := sample()
+	in.Raw = map[string]float64{"x": 1}
+	st, _ := Evaluate(nil, testInverter(), in, base, domain.MonitorConfig{}.WithDefaults())
+	in.Raw["x"] = 2
+	in.BatterySOC = 1
+	if st.Last.Raw["x"] != 1 || st.Last.BatterySOC != 80 {
+		t.Error("state aliases the caller's telemetry")
+	}
+}
+
+// TestEvaluate_StatePersistenceRoundTrip checks that a state serialised the
+// way the repository stores it (JSON) restores every timer, so a restart in
+// the middle of a hot spell still fires overheat at the right moment.
+func TestEvaluate_StatePersistenceRoundTrip(t *testing.T) {
+	cfg := domain.MonitorConfig{ProlongedDuration: 30 * time.Minute}
+	inv := testInverter()
+	st := runScenario(t, inv, cfg, nil, []step{
+		{name: "hot", t: sample(temp(70), out(6000), pv(300))},
+		{name: "still hot, panels dim", at: 10 * time.Minute, t: sample(temp(70), out(6000), pv(0))},
+	})
+	if st.OverheatSince == nil || st.FullLoadSince == nil || st.PVStoppedSince == nil {
+		t.Fatalf("timers not started: %+v", st)
+	}
+
+	raw, err := json.Marshal(st)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var restored domain.InverterState
+	if err := json.Unmarshal(raw, &restored); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	again, err := json.Marshal(&restored)
+	if err != nil {
+		t.Fatalf("re-marshal: %v", err)
+	}
+	if string(raw) != string(again) {
+		t.Errorf("JSON round trip changed the state:\n%s\n%s", raw, again)
+	}
+	if !restored.OverheatSince.Equal(*st.OverheatSince) || !restored.Initialized || restored.Last == nil {
+		t.Errorf("restored state differs: %+v", restored)
+	}
+
+	// Continue after the "restart" from the restored copy: 31 minutes after
+	// the original start the prolonged conditions fire and the PV debounce
+	// (10 min default) has elapsed.
+	runScenario(t, inv, cfg, &restored, []step{{
+		name: "after restart",
+		at:   31 * time.Minute,
+		t:    sample(temp(70), out(6000), pv(0)),
+		want: []domain.EventType{domain.EventPVStopped, domain.EventOverheat, domain.EventFullLoad},
+		check: func(t *testing.T, _ *domain.InverterState, evs []domain.InverterEvent) {
+			if got := detail(t, evs, domain.EventOverheat, detailMinutes); got != 31 {
+				t.Errorf("overheat minutes after restart = %v, want 31", got)
+			}
+		},
+	}})
+}
+
+func TestCloneState_DeepCopies(t *testing.T) {
+	now := base
+	orig := &domain.InverterState{
+		InverterID:    1,
+		OverheatSince: &now,
+		LastSeenAt:    &now,
+		Last:          &domain.Telemetry{Raw: map[string]float64{"a": 1}},
+	}
+	cp := cloneState(orig, 1)
+	*cp.OverheatSince = now.Add(time.Hour)
+	cp.Last.Raw["a"] = 2
+	cp.Last.BatterySOC = 9
+	if !orig.OverheatSince.Equal(now) || orig.Last.Raw["a"] != 1 || orig.Last.BatterySOC != 0 {
+		t.Error("cloneState shares memory with the original")
+	}
+	if cloneState(nil, 5).InverterID != 5 {
+		t.Error("cloneState(nil) must return a fresh state with the id set")
+	}
+}

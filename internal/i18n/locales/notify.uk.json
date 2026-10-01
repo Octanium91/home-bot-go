@@ -1,0 +1,39 @@
+{
+  "notify.date_format": "02.01.2006",
+  "notify.month_1": "січень",
+  "notify.month_2": "лютий",
+  "notify.month_3": "березень",
+  "notify.month_4": "квітень",
+  "notify.month_5": "травень",
+  "notify.month_6": "червень",
+  "notify.month_7": "липень",
+  "notify.month_8": "серпень",
+  "notify.month_9": "вересень",
+  "notify.month_10": "жовтень",
+  "notify.month_11": "листопад",
+  "notify.month_12": "грудень",
+  "notify.rent_before": {
+    "one": "🏠 Нагадування: оренду за {{.Period}} ({{.Amount}} {{.Currency}}) потрібно сплатити через {{.Count}} день, {{.DueDate}}.",
+    "few": "🏠 Нагадування: оренду за {{.Period}} ({{.Amount}} {{.Currency}}) потрібно сплатити через {{.Count}} дні, {{.DueDate}}.",
+    "many": "🏠 Нагадування: оренду за {{.Period}} ({{.Amount}} {{.Currency}}) потрібно сплатити через {{.Count}} днів, {{.DueDate}}.",
+    "other": "🏠 Нагадування: оренду за {{.Period}} ({{.Amount}} {{.Currency}}) потрібно сплатити через {{.Count}} дня, {{.DueDate}}."
+  },
+  "notify.rent_due": "🏠 Сьогодні, {{.DueDate}}, день оплати оренди за {{.Period}}: {{.Amount}} {{.Currency}}. Ви вже сплатили?",
+  "notify.rent_overdue": {
+    "one": "⚠️ Оренду за {{.Period}} ({{.Amount}} {{.Currency}}) потрібно було сплатити {{.DueDate}}. Прострочення: {{.Count}} день. Ви вже сплатили?",
+    "few": "⚠️ Оренду за {{.Period}} ({{.Amount}} {{.Currency}}) потрібно було сплатити {{.DueDate}}. Прострочення: {{.Count}} дні. Ви вже сплатили?",
+    "many": "⚠️ Оренду за {{.Period}} ({{.Amount}} {{.Currency}}) потрібно було сплатити {{.DueDate}}. Прострочення: {{.Count}} днів. Ви вже сплатили?",
+    "other": "⚠️ Оренду за {{.Period}} ({{.Amount}} {{.Currency}}) потрібно було сплатити {{.DueDate}}. Прострочення: {{.Count}} дня. Ви вже сплатили?"
+  },
+  "notify.meter_before": {
+    "one": "🔢 Показники лічильників за {{.Period}} потрібно передати через {{.Count}} день, до {{.DueDate}}.",
+    "few": "🔢 Показники лічильників за {{.Period}} потрібно передати через {{.Count}} дні, до {{.DueDate}}.",
+    "many": "🔢 Показники лічильників за {{.Period}} потрібно передати через {{.Count}} днів, до {{.DueDate}}.",
+    "other": "🔢 Показники лічильників за {{.Period}} потрібно передати через {{.Count}} дня, до {{.DueDate}}."
+  },
+  "notify.meter_due": "🔢 Сьогодні, {{.DueDate}}, останній день передачі показників лічильників за {{.Period}}.",
+  "notify.btn_paid": "✅ Сплачено",
+  "notify.btn_later": "⏰ Нагадати пізніше",
+  "notify.btn_meter_enter": "✏️ Ввести показники",
+  "notify.btn_meter_submitted": "✅ Уже передано"
+}

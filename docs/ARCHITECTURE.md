@@ -1,0 +1,268 @@
+# Home Management Bot — Architecture
+
+Telegram bot that manages household finance routines (rent, utility meters and
+bills, reports) and monitors solar/hybrid inverters on the local network.
+
+* **Language:** Go 1.27.1 (`go.mod` pins the toolchain).
+* **Database:** PostgreSQL 18.6 (`postgres:18.6-alpine`).
+* **Containers:** Alpine images only (`golang:1.27.1-alpine` build stage,
+  `alpine:3.23` runtime, `postgres:18.6-alpine`).
+* **OCR (optional):** local Ollama vision model over its REST API.
+
+## 1. Layering
+
+```
+┌──────────────────────────────────────────────────────────────────────┐
+│ cmd/bot                       entry point, signals                    │
+│ internal/app                  dependency wiring, errgroup             │
+├──────────────────────────────────────────────────────────────────────┤
+│ HANDLERS                                                             │
+│  internal/telegram            update routing, commands, callbacks,   │
+│                               onboarding wizard (fsm), Notifier impl │
+│  internal/scheduler           cron-driven reminder jobs              │
+│  internal/inverter/monitor    telemetry pollers + event FSM          │
+├──────────────────────────────────────────────────────────────────────┤
+│ SERVICES                                                             │
+│  internal/service             Home, Rent, Meters, Bills, Reports,    │
+│                               Inverters (business rules)             │
+│  internal/ollama              OCR client                             │
+│  internal/inverter/discovery  LAN scanner (domain.Scanner)           │
+│  internal/inverter/driver     driver factory (domain.DriverFactory)  │
+│  internal/inverter/deye       Deye register profiles → Telemetry     │
+│  internal/inverter/protocol   Modbus PDU/TCP, Solarman V5 framing    │
+├──────────────────────────────────────────────────────────────────────┤
+│ REPOSITORIES                                                         │
+│  internal/repository/postgres pgx implementations, goose migrations  │
+├──────────────────────────────────────────────────────────────────────┤
+│ SHARED                                                               │
+│  internal/domain   entities, enums, repository/driver/notifier       │
+│                    interfaces, sentinel errors, callback prefixes    │
+│  internal/i18n     go-i18n wrapper + embedded JSON catalogues        │
+│  internal/fsm      persisted per-user dialogue state machine         │
+│  internal/config   environment configuration                         │
+│  migrations        embedded SQL (goose)                              │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+Dependency rule: arrows only point downwards. `domain` imports nothing from
+the project; every other package may import `domain`, `i18n`, `fsm`, `config`.
+
+## 2. Database schema (PostgreSQL 18.6)
+
+See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
+
+| Table | Purpose |
+|-------|---------|
+| `users` | Telegram user, chat id, language, time zone, `onboarded` flag |
+| `locations` | city + address (1:1 with user) |
+| `home_settings` | rent amount (minor units) / currency / due day / remind-days, meter day / remind-days, notify hour |
+| `dialog_states` | persisted FSM session (`state`, `data JSONB`) — the "onboarding params" while the wizard runs |
+| `payments` | rent payments and utility bills; `period` = first day of covered month |
+| `meter_readings` | one row per meter per period; `submitted_at` set on confirmation |
+| `reminder_log` | idempotency ledger `(user, kind, period, stage)` for the scheduler |
+| `inverters` | host/port/protocol/logger serial, rated power (+ source), thresholds, enabled |
+| `inverter_alerts` | `(inverter_id, event) → enabled` toggles |
+| `inverter_state` | serialized `domain.InverterState` (FSM state + timers) |
+| `inverter_events` | history of fired events |
+| `inverter_telemetry` | down-sampled samples (~1/min) |
+
+All child tables cascade on user delete, so `/reset` is a single
+`DELETE FROM users WHERE id = $1`.
+
+Money is stored as `BIGINT` minor units (kopecks/cents) — never floats.
+Amounts of different currencies are never added together: `Payments.Totals`
+returns one aggregate per month **and** currency, the reports are expressed in
+the household (rent) currency, and payments in any other currency are summed
+separately (`Other`) and listed below the totals.
+
+## 3. Telegram dialogue FSM (`internal/fsm`)
+
+* One `Session{State, Data}` per user, persisted in `dialog_states`.
+* `Machine.Dispatch(userID, Event)` runs the handler registered for the
+  user's current state under a per-user mutex; the handler returns the next
+  state (`StateIdle` ends the dialogue).
+* Commands are handled outside the FSM. `/cancel` clears the session and
+  `/start` abandons it (and shows the menu); any other command while a
+  dialogue is active is answered with "finish or /cancel first" **except**
+  during onboarding, where `/cancel` keeps the wizard progress (resumable)
+  and commands other than `/start`, `/cancel`, `/reset` and `/language`
+  are refused with a reminder of the current step.
+
+### Cold-start wizard states
+
+| State | Input | Next |
+|-------|-------|------|
+| `onb_language` | callback `onb:lang:<en|uk|ru>` | `onb_city` |
+| `onb_city` | text | `onb_address` |
+| `onb_address` | text | `onb_rent_amount` |
+| `onb_rent_amount` | text (amount) | `onb_rent_currency` |
+| `onb_rent_currency` | callback `onb:cur:<UAH|USD|EUR>` | `onb_rent_day` |
+| `onb_rent_day` | text 1..31 | `onb_rent_remind` |
+| `onb_rent_remind` | text 0..28 | `onb_meter_day` |
+| `onb_meter_day` | text 1..31 / callback "last day" | `onb_discovery` (scan starts in a goroutine) |
+| `onb_discovery` | callback `onb:dev:<idx>` / `onb:dev:none` / `onb:dev:manual` / `onb:dev:rescan` | `onb_inv_serial` (solarman w/o serial) → `onb_inv_power` → `onb_inv_threshold` → `onb_inv_alerts`, or straight to "done" when none |
+| `onb_inv_serial` | text logger serial (Solarman) → probe | `onb_inv_power` / `onb_inv_threshold` |
+| `onb_inv_manual_host` | text `host[:port]` | `onb_inv_manual_protocol` → probe |
+| `onb_inv_power` | text watts (skipped when read from registers) | `onb_inv_threshold` |
+| `onb_inv_threshold` | text 1..99 % | `onb_inv_alerts` |
+| `onb_inv_alerts` | callback `onb:alert:<event>` toggles, `onb:alert:done` | idle (user marked onboarded, monitor reloaded) |
+
+The wizard is started automatically for any user whose `onboarded` flag is
+false (cold start, after `/reset`, or a brand-new user). The monitor is
+reloaded as soon as an inverter row is created (`afterAdd`) and again when
+the flow ends, so polling starts even if the dialogue is abandoned midway.
+
+`/rescan` reuses the `onb_discovery` … `onb_inv_alerts` states with the
+session key `flow=rescan`; it ends with a summary instead of marking the
+user onboarded. `/reset` runs through `reset_confirm` (inline yes / no);
+"yes" deletes the user row (cascade), reloads the monitor, removes the
+reply keyboard and starts the wizard again for a freshly registered user.
+
+Other dialogues reuse the same machine: `meter_input_*`, `bill_*`,
+`settings_*`, `settings_inv_*`, `ocr_confirm`.
+
+## 4. Inverter monitoring
+
+### 4.1 Protocols (`internal/inverter/protocol`)
+
+* **Modbus TCP** (port 502): MBAP header + PDU, FC 0x03 / 0x04.
+* **Solarman V5** (port 8899): Modbus RTU frame (with CRC16) wrapped in the
+  logger's V5 envelope (`A5 len 10 45 seq serial(4) | frame-type 02 ... | rtu | checksum 15`).
+  Requires the logger serial, obtained by UDP discovery
+  (`WIFIKIT-214028-READ` → `ip,mac,serial` on port 48899) or typed by the user.
+
+### 4.2 Deye profiles (`internal/inverter/deye`)
+
+Register maps are **data** (`Profile` structs); three ship with the package:
+single-phase low-voltage hybrid (SUN-3.6/5/6/8/10/12K-SG0xLP1, AI-W5.1
+family), three-phase low-voltage (SUN-5..12K-SG04LP3: plain watts, two PV
+strings) and three-phase high-voltage (SUN-xK-SG01HP3: PV and battery power
+in 10 W units, up to four PV strings). The driver detects the profile from the
+device-type register (a stored model string naming the family, e.g. "SG01HP3",
+pins it as well) and reads the rated power from the registers (single-phase
+regs 16-17, three-phase regs 20-21, 0.1 W); a value outside the family's
+plausible window decodes as 0 and the wizard asks the user. Drivers normalise
+sign conventions to `domain.Telemetry` (battery +charging / −discharging, grid
++import / −export).
+
+### 4.3 Discovery (`internal/inverter/discovery`)
+
+1. Determine target subnets: `SCAN_SUBNETS` or the container's own IPv4
+   networks (private ranges, capped to /24).
+2. UDP broadcast Solarman discovery on 48899 (best effort).
+3. Bounded-concurrency TCP connect sweep over every host × `SCAN_PORTS`.
+4. For each open port, try to identify: Modbus TCP read of serial/rated
+   power; Solarman read when a logger serial is known.
+5. Return `[]domain.DiscoveredDevice`. The Telegram layer runs the scan in a
+   goroutine, sends "scanning…" immediately and edits the message when done.
+
+### 4.4 Telemetry FSM (`internal/inverter/monitor`)
+
+One poller goroutine per enabled inverter. Each sample goes through a pure
+`Evaluate(prev State, t Telemetry, now, cfg, inverter) (next State, []Event)`:
+
+| Event | Rule |
+|-------|------|
+| `grid_lost` / `grid_restored` | edge on `GridPresent` |
+| `on_battery` | edge: grid absent **and** battery discharging (< −50 W) |
+| `battery_low` | SOC < threshold; re-arms above threshold + hysteresis |
+| `charging_started` | edge: battery power > +50 W |
+| `battery_full` | edge: SOC == 100 |
+| `generator_started` | edge: gen power > 100 W |
+| `pv_started` | edge: PV > `PVStartWatts` |
+| `pv_stopped` | PV ≤ `PVStartWatts` continuously for `PVStopDebounce` after producing |
+| `overheat` | temp > `OverheatTempC` continuously ≥ `ProlongedDuration` (30 min); fires once until temp < threshold − hysteresis |
+| `full_load` | output ≥ `FullLoadRatio × RatedPowerW` continuously ≥ `ProlongedDuration`; nominal power from registers or user, never hard-coded |
+| `offline` / `online` | `OfflineAfterErrors` consecutive read failures / first success after offline |
+
+Edge events are suppressed on the first sample after start (`Initialized`).
+State (including the `*Since` timers) is persisted after every sample so a
+restart does not reset a 25-minute overheat timer. Events are stored, then
+sent through `domain.Notifier` if the per-inverter toggle is on.
+
+## 5. Scheduler (`internal/scheduler`)
+
+`robfig/cron` ticks every 15 minutes; `RunOnce` also runs once right after
+start-up. For each onboarded user it computes the user's local date/hour and,
+once the local hour is **≥** `notify_hour` (not "equals": a bot that was down
+at 09:00 still delivers at 11:00, and the start-up pass catches up ticks
+missed while it was down), it evaluates:
+
+* **Rent** — for the previous, current and next period (previous so an unpaid
+  rent keeps producing overdue reminders after the month rolled over, next so
+  the `before` reminder for a due date on the 1st fires at the end of the
+  preceding month): `before` when `today == due − remind_days`, `due` when
+  `today == due`, and `overdue:<date>` daily while `today > due` and no rent
+  payment exists for the period. A period whose due date lies before the day
+  the user registered with the bot (`users.created_at` in the user's zone) is
+  not tracked at all, so a tenant who onboards on the 15th is never told that
+  the previous month is overdue; `service.Rent` applies the same rule to
+  `/pay`. Each message carries "Paid" (`rent:paid:<YYYY-MM>`) and "Later"
+  (`rent:later:<YYYY-MM>`) buttons.
+* **Meters** — for the current and next period: `before` (3 days by default)
+  and `due`, until readings for the period are marked submitted. Buttons:
+  "Enter readings" (`meter:enter:<YYYY-MM>`) and "Already submitted"
+  (`meter:submit:<YYYY-MM>`).
+
+`reminder_log` guarantees at-most-once delivery per `(user, kind, period, stage)`,
+which is what makes the at-or-after rule and the repeated passes safe.
+
+## 6. OCR (`internal/ollama`)
+
+Photo → `GetFile` → download → `POST {OLLAMA_URL}/api/generate` with
+`images:[base64]`, `format: <json schema>` and a prompt asking for
+`{kind: receipt|meter, amount, currency, date, category, reading, meter_type}`.
+The bot shows the extracted values with **Save / Edit / Cancel** buttons. When
+`OLLAMA_URL` is empty the feature is disabled and photos get a hint message.
+
+## 7. Constructor contract (what `internal/app` calls)
+
+| Package | Signature |
+|---------|-----------|
+| `postgres` | `Connect(ctx, dsn) (*pgxpool.Pool, error)`; `Migrate(ctx, pool) error`; `NewRepositories(pool) *domain.Repositories` |
+| `service` | `NewHome(repos, defaultTZ) *Home`; `NewRent(repos) *Rent`; `NewMeters(repos) *Meters`; `NewBills(repos) *Bills`; `NewReports(repos) *Reports`; `NewInverters(repos, domain.Scanner, domain.DriverFactory) *Inverters` |
+| `discovery` | `New(Config{Subnets, Ports, Timeout, Concurrency, Logger}) *Scanner` (implements `domain.Scanner`) |
+| `driver` | `Open(ctx, *domain.Inverter) (domain.Driver, error)` |
+| `monitor` | `New(repos, *i18n.Translator, domain.DriverFactory, domain.MonitorConfig, *slog.Logger) *Monitor`; `SetNotifier(domain.Notifier)`; `Run(ctx) error`; `Reload(ctx) error`; `State(inverterID) (*domain.InverterState, bool)`; `Refresh(ctx, inverterID) (*domain.Telemetry, error)`; `FormatStatus(tr, lang, inv, state) string` |
+| `ollama` | `New(baseURL, model, timeout) *Client`; `Enabled() bool`; `Extract(ctx, image []byte) (*Extraction, error)` |
+| `scheduler` | `New(repos, *i18n.Translator, domain.Notifier, *slog.Logger) *Scheduler`; `Run(ctx) error`; `RunOnce(ctx, now time.Time) error` |
+| `telegram` | `New(*config.Config, Deps) (*Bot, error)`; `Run(ctx) error`; `*Bot` implements `domain.Notifier`. `Deps.Monitor` / `Deps.OCR` are small interfaces satisfied by `*monitor.Monitor` / `*ollama.Client` |
+
+Wiring order in `app.Run`: repositories → translator → scanner, driver
+factory, monitor → services → Ollama client → Telegram bot (receives the
+monitor and the OCR client) → `monitor.SetNotifier(bot)` → scheduler (with
+the bot as notifier) → `errgroup` running `bot.Run`, `monitor.Run`,
+`scheduler.Run`; each returns nil on context cancellation.
+
+## 8. i18n
+
+`internal/i18n/locales/<area>.<lang>.json`, merged per language. Ownership:
+
+| File prefix | Owner |
+|-------------|-------|
+| `core.*` | shared enums (currencies, categories, meters, event names) |
+| `bot.*` | Telegram core: commands, wizard, discovery, settings, status |
+| `finance.*` | Telegram finance dialogues: rent, bills, meters, reports, OCR |
+| `notify.*` | scheduler reminders (also month names / date format reused by the bot) |
+| `inverter.*` | monitor alert messages, status output |
+
+`go test ./internal/i18n` fails if any id is missing in any language;
+`internal/telegram` additionally checks that every `bot.*` / `finance.*`
+id referenced from Go exists and renders without `<no value>`.
+
+## 9. Configuration
+
+See [`.env.example`](../.env.example). Required: `TELEGRAM_BOT_TOKEN`,
+`DATABASE_URL`. Everything else has defaults.
+
+`config.Load` fails fast and reports every problem in one joined error:
+missing required values, unparsable or non-positive numbers and durations
+(`OLLAMA_TIMEOUT=300` without a unit is an error, not the default), bad
+entries in `ALLOWED_TELEGRAM_IDS` / `SCAN_PORTS`, an unknown
+`DEFAULT_TIMEZONE`. Only an *empty* optional variable maps to its default.
+
+An empty `ALLOWED_TELEGRAM_IDS` is valid (the owner usually learns their
+numeric Telegram id only after first contact with the bot) but is not
+silent: `Load` logs it at `WARN` through `slog.Default` and
+`Config.Warnings()` returns it, because every Telegram user can then
+trigger LAN scans, inverter probes and OCR jobs.

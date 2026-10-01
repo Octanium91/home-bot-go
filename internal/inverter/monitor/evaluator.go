@@ -1,0 +1,382 @@
+package monitor
+
+import (
+	"time"
+
+	"github.com/Octanium91/home-bot-go/internal/domain"
+)
+
+// Power thresholds used by the level rules. They filter out measurement noise
+// around zero so that a battery floating at ±10 W is neither "charging" nor
+// "discharging".
+const (
+	// dischargeThresholdW: battery power below this (negative) value counts as
+	// discharging, which together with an absent grid means "on battery".
+	dischargeThresholdW = -50
+	// chargeThresholdW: battery power above this value counts as charging.
+	chargeThresholdW = 50
+	// generatorThresholdW: generator input above this value counts as running.
+	generatorThresholdW = 100
+)
+
+// Detail keys written into domain.InverterEvent.Details. They are stable
+// because they end up in the inverter_events JSONB column and are read back
+// by the alert formatter.
+const (
+	detailSOC       = "soc"
+	detailTempC     = "temp_c"
+	detailPowerW    = "power_w"
+	detailRatedW    = "rated_w"
+	detailLoadW     = "load_w"
+	detailPVW       = "pv_w"
+	detailGrid      = "grid_present"
+	detailThreshold = "threshold"
+	detailSince     = "since"
+	detailMinutes   = "minutes"
+	detailError     = "error"
+	detailErrors    = "consecutive_errors"
+)
+
+// Evaluate feeds one successful telemetry sample through the telemetry FSM.
+//
+// It is a pure function: prev and t are never mutated, the returned state is
+// a fresh copy and no I/O happens. now is the wall-clock time of the sample
+// (the caller's clock, not t.TakenAt, so that tests can drive time).
+//
+// Level states (grid present, on battery, charging, ...) are always
+// recomputed from the sample. Edge events are only reported when
+// prev.Initialized is true: the very first sample after a fresh start would
+// otherwise produce a burst of "grid restored / charging started / PV
+// started" messages. Prolonged-condition timers (overheat, full load, PV
+// stop debounce) do start on that first sample so a restart never delays
+// them; the caller persists the state after every sample for the same reason.
+//
+// The offline / online rules live in EvaluateFailure and the connectivity
+// branch below; they are driven by the failure counter rather than by a
+// telemetry level and are therefore not subject to first-sample suppression.
+//
+// cfg must already have its defaults applied (MonitorConfig.WithDefaults).
+func Evaluate(prev *domain.InverterState, inv *domain.Inverter, t *domain.Telemetry, now time.Time, cfg domain.MonitorConfig) (*domain.InverterState, []domain.InverterEvent) {
+	next := cloneState(prev, inv.ID)
+	emit := next.Initialized
+	var events []domain.InverterEvent
+	fire := func(e domain.EventType, details map[string]any) {
+		events = append(events, domain.InverterEvent{
+			InverterID: inv.ID,
+			Type:       e,
+			OccurredAt: now,
+			Details:    details,
+		})
+	}
+
+	// --- Connectivity -----------------------------------------------------
+	// "online" fires on the first success after the failure counter reached
+	// the offline threshold. This is independent of Initialized: a device
+	// that was unreachable right after onboarding and then answers for the
+	// first time is genuinely "back online".
+	wasOffline := next.ConsecutiveErrors >= cfg.OfflineAfterErrors
+	next.Online = true
+	next.ConsecutiveErrors = 0
+	next.LastError = ""
+	seen := now
+	next.LastSeenAt = &seen
+	next.Last = cloneTelemetry(t)
+	next.Initialized = true
+	next.UpdatedAt = now
+	if wasOffline {
+		fire(domain.EventOnline, map[string]any{detailSOC: t.BatterySOC})
+	}
+
+	// --- Grid -------------------------------------------------------------
+	gridPresent := t.GridPresent
+	if emit && next.GridPresent && !gridPresent {
+		fire(domain.EventGridLost, map[string]any{
+			detailSOC:    t.BatterySOC,
+			detailLoadW:  t.LoadPowerW,
+			detailPowerW: t.BatteryPowerW,
+		})
+	}
+	if emit && !next.GridPresent && gridPresent {
+		fire(domain.EventGridRestored, map[string]any{
+			detailSOC:    t.BatterySOC,
+			detailPowerW: t.GridPowerW,
+		})
+	}
+	next.GridPresent = gridPresent
+
+	// --- On battery -------------------------------------------------------
+	onBattery := !gridPresent && t.BatteryPowerW < dischargeThresholdW
+	if emit && !next.OnBattery && onBattery {
+		fire(domain.EventOnBattery, map[string]any{
+			detailSOC:    t.BatterySOC,
+			detailPowerW: -t.BatteryPowerW, // discharge watts as a positive number
+			detailLoadW:  t.LoadPowerW,
+		})
+	}
+	next.OnBattery = onBattery
+
+	// --- Battery low (with hysteresis) --------------------------------------
+	// Once low, the state stays low until SOC climbs back above
+	// threshold + hysteresis; this stops a battery hovering around the
+	// threshold from alerting on every poll. A zero threshold disables the rule.
+	low := false
+	if inv.BatteryLowPct > 0 {
+		if next.BatteryLow {
+			low = t.BatterySOC < inv.BatteryLowPct+cfg.BatteryLowHysteresisPct
+		} else {
+			low = t.BatterySOC < inv.BatteryLowPct
+		}
+	}
+	if emit && !next.BatteryLow && low {
+		fire(domain.EventBatteryLow, map[string]any{
+			detailSOC:       t.BatterySOC,
+			detailThreshold: inv.BatteryLowPct,
+			detailPowerW:    t.BatteryPowerW,
+		})
+	}
+	next.BatteryLow = low
+
+	// --- Charging ---------------------------------------------------------
+	charging := t.BatteryPowerW > chargeThresholdW
+	if emit && !next.Charging && charging {
+		fire(domain.EventChargingStarted, map[string]any{
+			detailSOC:    t.BatterySOC,
+			detailPowerW: t.BatteryPowerW,
+			detailPVW:    t.PVPowerW,
+			detailGrid:   gridPresent,
+		})
+	}
+	next.Charging = charging
+
+	// --- Battery full -----------------------------------------------------
+	full := t.BatterySOC >= 100
+	if emit && !next.BatteryFull && full {
+		fire(domain.EventBatteryFull, map[string]any{detailSOC: t.BatterySOC})
+	}
+	next.BatteryFull = full
+
+	// --- Generator --------------------------------------------------------
+	gen := t.GenPowerW > generatorThresholdW
+	if emit && !next.GeneratorRunning && gen {
+		fire(domain.EventGeneratorStarted, map[string]any{
+			detailPowerW: t.GenPowerW,
+			detailSOC:    t.BatterySOC,
+		})
+	}
+	next.GeneratorRunning = gen
+
+	// --- PV start / debounced stop ------------------------------------------
+	producing := t.PVPowerW > cfg.PVStartWatts
+	switch {
+	case producing:
+		if emit && !next.PVProducing {
+			fire(domain.EventPVStarted, map[string]any{detailPVW: t.PVPowerW})
+		}
+		next.PVProducing = true
+		next.PVStoppedSince = nil
+	case next.PVProducing:
+		// Panels were producing and are now below the threshold: start (or
+		// continue) the debounce window. Clouds passing for a few minutes
+		// clear the timer through the "producing" branch above.
+		if next.PVStoppedSince == nil {
+			since := now
+			next.PVStoppedSince = &since
+		}
+		if now.Sub(*next.PVStoppedSince) >= cfg.PVStopDebounce {
+			if emit {
+				fire(domain.EventPVStopped, map[string]any{
+					detailPVW:     t.PVPowerW,
+					detailSince:   next.PVStoppedSince.Format(time.RFC3339),
+					detailMinutes: int(now.Sub(*next.PVStoppedSince) / time.Minute),
+				})
+			}
+			next.PVProducing = false
+			next.PVStoppedSince = nil
+		}
+	default:
+		next.PVProducing = false
+		next.PVStoppedSince = nil
+	}
+
+	// --- Overheat (prolonged, fires once, re-arms with hysteresis) ----------
+	if inv.OverheatTempC > 0 {
+		hot := t.TempC > inv.OverheatTempC
+		if hot {
+			if next.OverheatSince == nil {
+				since := now
+				next.OverheatSince = &since
+			}
+			elapsed := now.Sub(*next.OverheatSince)
+			if !next.OverheatAlerted && elapsed >= cfg.ProlongedDuration && emit {
+				next.OverheatAlerted = true
+				fire(domain.EventOverheat, map[string]any{
+					detailTempC:     t.TempC,
+					detailThreshold: inv.OverheatTempC,
+					detailSince:     next.OverheatSince.Format(time.RFC3339),
+					detailMinutes:   int(elapsed / time.Minute),
+				})
+			}
+		} else {
+			// Any dip below the threshold restarts the 30-minute window; the
+			// alert itself only re-arms once the device cooled by the
+			// hysteresis margin, so it cannot fire twice for one hot spell.
+			next.OverheatSince = nil
+			if next.OverheatAlerted && t.TempC < inv.OverheatTempC-cfg.OverheatHysteresisC {
+				next.OverheatAlerted = false
+			}
+		}
+	} else {
+		next.OverheatSince = nil
+		next.OverheatAlerted = false
+	}
+
+	// --- Full load (prolonged) ---------------------------------------------
+	rated := ratedPower(inv, t)
+	output := outputPower(t)
+	if rated > 0 {
+		loaded := float64(output) >= cfg.FullLoadRatio*float64(rated)
+		if loaded {
+			if next.FullLoadSince == nil {
+				since := now
+				next.FullLoadSince = &since
+			}
+			elapsed := now.Sub(*next.FullLoadSince)
+			if !next.FullLoadAlerted && elapsed >= cfg.ProlongedDuration && emit {
+				next.FullLoadAlerted = true
+				fire(domain.EventFullLoad, map[string]any{
+					detailPowerW:  output,
+					detailRatedW:  rated,
+					detailSince:   next.FullLoadSince.Format(time.RFC3339),
+					detailMinutes: int(elapsed / time.Minute),
+				})
+			}
+		} else {
+			next.FullLoadSince = nil
+			next.FullLoadAlerted = false
+		}
+	} else {
+		// Nominal power unknown: the rule is disabled rather than guessed.
+		next.FullLoadSince = nil
+		next.FullLoadAlerted = false
+	}
+
+	return next, events
+}
+
+// EvaluateFailure records one failed read. After cfg.OfflineAfterErrors
+// consecutive failures the inverter is marked offline and a single "offline"
+// event is produced; further failures only bump the counter. Prolonged
+// timers are deliberately left untouched: a lost connection does not mean
+// the inverter cooled down.
+//
+// Like Evaluate it never mutates prev and performs no I/O.
+func EvaluateFailure(prev *domain.InverterState, inv *domain.Inverter, err error, now time.Time, cfg domain.MonitorConfig) (*domain.InverterState, []domain.InverterEvent) {
+	next := cloneState(prev, inv.ID)
+	wasOffline := next.ConsecutiveErrors >= cfg.OfflineAfterErrors
+	next.ConsecutiveErrors++
+	if err != nil {
+		next.LastError = err.Error()
+	} else {
+		next.LastError = "read failed"
+	}
+	next.UpdatedAt = now
+
+	var events []domain.InverterEvent
+	if !wasOffline && next.ConsecutiveErrors >= cfg.OfflineAfterErrors {
+		next.Online = false
+		events = append(events, domain.InverterEvent{
+			InverterID: inv.ID,
+			Type:       domain.EventOffline,
+			OccurredAt: now,
+			Details: map[string]any{
+				detailError:  next.LastError,
+				detailErrors: next.ConsecutiveErrors,
+			},
+		})
+	}
+	return next, events
+}
+
+// ratedPower returns the nominal power to use for the full-load rule: the
+// configured value wins (it may have been typed by the user when registers
+// are unreadable), otherwise the value the device reports; 0 means unknown.
+func ratedPower(inv *domain.Inverter, t *domain.Telemetry) int {
+	if inv.RatedPowerW > 0 {
+		return inv.RatedPowerW
+	}
+	if t.RatedPowerW > 0 {
+		return t.RatedPowerW
+	}
+	return 0
+}
+
+// rawInverterPowerKey is the name under which drivers record the decoded
+// inverter output register in Telemetry.Raw. Drivers name the Raw entry that
+// feeds a Telemetry field after that field's JSON tag, so this equals the tag
+// of Telemetry.InverterPowerW. Its presence tells "the register was read and
+// the inverter is idle" apart from "the profile has no such register".
+const rawInverterPowerKey = "inverter_power_w"
+
+// outputPower returns the AC output the inverter is delivering, which is
+// what the full-load rule compares against the nominal power.
+//
+// A non-zero reading is authoritative. A zero reading is kept as zero when
+// the register was actually decoded: a grid-tied hybrid in bypass reports
+// 0 W while the whole house load is served from the grid, and that load must
+// not be mistaken for inverter output. Only when the profile does not expose
+// the register at all is the output estimated from the AC side as load minus
+// grid import (export counts as inverter output), floored at zero.
+func outputPower(t *domain.Telemetry) int {
+	if t.InverterPowerW != 0 {
+		return t.InverterPowerW
+	}
+	if _, ok := t.Raw[rawInverterPowerKey]; ok {
+		return 0
+	}
+	est := t.LoadPowerW - t.GridPowerW
+	if est < 0 {
+		est = 0
+	}
+	return est
+}
+
+// cloneState returns a deep copy of prev (or a fresh state for inverterID when
+// prev is nil) so that evaluation never aliases the caller's value.
+func cloneState(prev *domain.InverterState, inverterID int64) *domain.InverterState {
+	if prev == nil {
+		return &domain.InverterState{InverterID: inverterID}
+	}
+	cp := *prev
+	cp.InverterID = inverterID
+	cp.LastSeenAt = cloneTime(prev.LastSeenAt)
+	cp.OverheatSince = cloneTime(prev.OverheatSince)
+	cp.FullLoadSince = cloneTime(prev.FullLoadSince)
+	cp.PVStoppedSince = cloneTime(prev.PVStoppedSince)
+	cp.LastHistoryAt = cloneTime(prev.LastHistoryAt)
+	cp.Last = cloneTelemetry(prev.Last)
+	return &cp
+}
+
+// cloneTime copies an optional timestamp.
+func cloneTime(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	cp := *t
+	return &cp
+}
+
+// cloneTelemetry copies a sample including its Raw map.
+func cloneTelemetry(t *domain.Telemetry) *domain.Telemetry {
+	if t == nil {
+		return nil
+	}
+	cp := *t
+	if t.Raw != nil {
+		cp.Raw = make(map[string]float64, len(t.Raw))
+		for k, v := range t.Raw {
+			cp.Raw[k] = v
+		}
+	}
+	return &cp
+}

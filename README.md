@@ -1,1 +1,102 @@
-"# home-bot-go" 
+# home-bot-go
+
+Telegram home-management bot: rent and utility reminders, meter readings,
+bills with optional receipt OCR (local Ollama), monthly reports, and
+inverter monitoring over the local network (Deye / Solarman / Modbus TCP).
+
+* Go 1.27.1 · PostgreSQL 18.6 · Alpine-only Docker images
+* Languages: English (default), Ukrainian, Russian
+
+## Quick start
+
+```bash
+cp .env.example .env        # set TELEGRAM_BOT_TOKEN, ALLOWED_TELEGRAM_IDS, SCAN_SUBNETS, OLLAMA_URL
+docker compose up -d --build
+docker compose logs -f bot
+```
+
+* `ALLOWED_TELEGRAM_IDS` — comma-separated Telegram user ids allowed to use
+  the bot (ask `@userinfobot` for yours). Strongly recommended: while it is
+  empty anyone who finds the bot can run network scans, inverter probes and
+  OCR jobs through your installation, and the bot logs a `WARN` line at
+  startup. Malformed values anywhere in `.env` (for example a duration
+  without a unit, `INVERTER_PROLONGED_DURATION=45`) stop the bot with a
+  message naming the variable instead of silently using the default.
+* `OLLAMA_URL` — optional OCR. To disable it keep the line in `.env` with an
+  empty value (`OLLAMA_URL=`); a missing line gets the compose default
+  `http://host.docker.internal:11434`. On Linux Ollama binds `127.0.0.1`
+  only by default while the container connects through the Docker bridge IP,
+  so run it with `OLLAMA_HOST=0.0.0.0` (systemd: `systemctl edit ollama` →
+  `Environment="OLLAMA_HOST=0.0.0.0"`) or point `OLLAMA_URL` at the host's
+  LAN IP. With `network_mode: host` use `http://127.0.0.1:11434`.
+* `POSTGRES_HOST_PORT` — the database is published on
+  `127.0.0.1:<POSTGRES_HOST_PORT>` (default 5432). Change it when a local
+  PostgreSQL already uses 5432, otherwise `docker compose up` fails with
+  "port is already allocated".
+
+Open the bot in Telegram and send `/start` — the cold-start wizard walks
+through language, address, rent, meter day, inverter discovery and alerts.
+
+## Commands
+
+The command menu is published in the user's language (English, Ukrainian,
+Russian); the descriptions below are the English ones.
+
+| Command | Description |
+|---------|-------------|
+| `/start` | start / resume the setup wizard, or show the menu |
+| `/status` | live inverter status (Refresh / Settings buttons) |
+| `/pay` | record the rent or a utility bill |
+| `/meters` | enter meter readings for the current month |
+| `/current_month` | expenses for the current month |
+| `/report [3\|6\|12]` | aggregated report for the last N months (default 3) |
+| `/settings` | change language, time zone, location, rent, meters, notify hour, inverters, alerts |
+| `/rescan` | rescan the network for inverters |
+| `/language` | change the interface language |
+| `/reset` | factory reset (with confirmation) |
+| `/cancel` | abort the current dialogue |
+| `/help` | show the command overview |
+
+Sending a photo of a receipt or a meter (outside a dialogue) runs it through
+the Ollama vision model when `OLLAMA_URL` is set and offers to save the
+recognised amount / reading.
+
+## Development
+
+```bash
+go build ./...          # needs Go 1.27.1 (go.mod pins the toolchain)
+go vet ./...
+go test ./...
+go run ./cmd/bot        # reads the environment, see .env.example
+```
+
+### Testing
+
+`go test ./...` is network-free: every package uses in-memory fakes, a fake
+Telegram API, `net/httptest` servers and local Modbus / Solarman emulators.
+
+The PostgreSQL repository additionally has integration tests that run only
+when `TEST_DATABASE_URL` is set; otherwise they are skipped. Each test
+creates a throw-away schema (the role needs `CREATE SCHEMA` on the
+database), runs the migrations in it and drops it afterwards, so an
+existing database is safe to point at:
+
+```bash
+docker compose up -d db
+TEST_DATABASE_URL='postgres://homebot:homebot@127.0.0.1:5432/homebot?sslmode=disable' \
+  go test ./internal/repository/postgres/
+```
+
+The port in `TEST_DATABASE_URL` must match `POSTGRES_HOST_PORT` from `.env`
+(5432 unless you changed it). `make test-db` builds the same DSN from
+`POSTGRES_HOST_PORT` when `TEST_DATABASE_URL` is not set.
+
+A static Linux binary (what the Dockerfile produces) can be checked without
+Docker:
+
+```bash
+CGO_ENABLED=0 GOOS=linux go build -o /dev/null ./cmd/bot
+```
+
+Architecture, DB schema and the FSM designs are documented in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

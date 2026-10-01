@@ -1,0 +1,8 @@
+.git
+.idea
+.vscode
+.env
+bin
+out
+docs
+*.md

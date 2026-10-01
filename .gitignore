@@ -1,0 +1,17 @@
+# Binaries and build output
+/bin/
+/out/
+*.exe
+*.test
+*.out
+
+# Local environment
+.env
+*.local
+
+# IDE
+.idea/
+.vscode/
+
+# Go
+/vendor/

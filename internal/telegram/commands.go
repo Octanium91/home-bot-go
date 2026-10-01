@@ -1,0 +1,372 @@
+package telegram
+
+import (
+	"context"
+	"strconv"
+	"strings"
+
+	"github.com/go-telegram/bot"
+	"github.com/go-telegram/bot/models"
+
+	"github.com/Octanium91/home-bot-go/internal/domain"
+	"github.com/Octanium91/home-bot-go/internal/fsm"
+	"github.com/Octanium91/home-bot-go/internal/i18n"
+)
+
+// Bot commands (without the slash). The order is the order shown in the
+// Telegram command menu and in /help.
+const (
+	cmdStart        = "start"
+	cmdStatus       = "status"
+	cmdPay          = "pay"
+	cmdMeters       = "meters"
+	cmdCurrentMonth = "current_month"
+	cmdReport       = "report"
+	cmdSettings     = "settings"
+	cmdRescan       = "rescan"
+	cmdLanguage     = "language"
+	cmdReset        = "reset"
+	cmdCancel       = "cancel"
+	cmdHelp         = "help"
+)
+
+// commandList is every command registered with Telegram; each has a
+// "bot.cmd.<name>" description in the catalogues.
+var commandList = []string{
+	cmdStart, cmdStatus, cmdPay, cmdMeters, cmdCurrentMonth, cmdReport,
+	cmdSettings, cmdRescan, cmdLanguage, cmdReset, cmdCancel, cmdHelp,
+}
+
+// Callback data prefixes owned by the Telegram layer (the shared ones live in
+// package domain). Every payload stays well under Telegram's 64-byte limit.
+const (
+	cbLang          = "lang:"     // + language code
+	cbReport        = "report:"   // + months
+	cbSet           = "set:"      // + lang|tz|location|rent|meters|hour|inv
+	cbInv           = "inv:"      // + menu:<id> | alerts:<id> | alert:<id>:<event> | edit:<field>:<id> | ...
+	cbPay           = "pay:"      // + rent | rent:yes | cat:<category> | date:today | keep | save | cancel
+	cbMtr           = "mtr:"      // + <meter> | done | cancel
+	cbOCR           = "ocr:"      // + save | edit | cancel | meter:<meter>
+	cbReset         = "reset:"    // + yes | no
+	cbOnbLang       = "onb:lang:" // + language code
+	cbOnbCur        = "onb:cur:"  // + currency
+	cbOnbMeterLast  = "onb:mday:last"
+	cbOnbDev        = "onb:dev:"   // + <idx> | none | manual | rescan
+	cbOnbProto      = "onb:proto:" // + protocol
+	cbOnbThrDefault = "onb:thr:default"
+	cbOnbPowerSkip  = "onb:power:skip"
+	cbOnbAlert      = "onb:alert:" // + <event> | done
+)
+
+// setCommands publishes the localized command menu: the default scope gets
+// English, and every supported language gets its own list.
+func (b *Bot) setCommands(ctx context.Context) {
+	build := func(lang domain.Language) []models.BotCommand {
+		out := make([]models.BotCommand, 0, len(commandList))
+		for _, cmd := range commandList {
+			out = append(out, models.BotCommand{Command: cmd, Description: b.t(lang, "bot.cmd."+cmd)})
+		}
+		return out
+	}
+	if _, err := b.api.SetMyCommands(ctx, &bot.SetMyCommandsParams{Commands: build(domain.DefaultLanguage)}); err != nil {
+		b.log.Warn("telegram: set default commands", "err", err)
+	}
+	for _, lang := range domain.Languages {
+		if _, err := b.api.SetMyCommands(ctx, &bot.SetMyCommandsParams{
+			Commands: build(lang), LanguageCode: string(lang),
+		}); err != nil {
+			b.log.Warn("telegram: set commands", "lang", lang, "err", err)
+		}
+	}
+}
+
+// handleCommand runs a command outside the dialogue FSM. While the wizard is
+// running only /start, /cancel, /reset and /language are accepted; while any
+// other dialogue is running only /cancel, /reset and /start are (/start
+// abandons the dialogue, every other command asks the user to finish or
+// cancel it first).
+func (b *Bot) handleCommand(ctx context.Context, c *call) {
+	cmd := c.in.command
+	sess, err := b.fsm.Current(ctx, c.user.ID)
+	if err != nil {
+		b.reportError(ctx, c, err)
+		return
+	}
+	active := sess != nil && sess.State != fsm.StateIdle
+
+	if !c.user.Onboarded {
+		switch cmd {
+		case cmdStart:
+			b.startOnboarding(ctx, c)
+		case cmdCancel:
+			b.cmdCancel(ctx, c)
+		case cmdReset:
+			b.cmdReset(ctx, c)
+		case cmdLanguage:
+			b.cmdLanguage(ctx, c)
+		default:
+			// Remind the user where the wizard stopped and repeat the prompt.
+			b.replyT(ctx, c, "bot.onb.finish_first")
+			b.startOnboarding(ctx, c)
+		}
+		return
+	}
+	if active && cmd != cmdCancel && cmd != cmdReset {
+		if cmd != cmdStart {
+			b.replyT(ctx, c, "bot.dialog_active")
+			return
+		}
+		// Users press /start to "reset the conversation": drop the dialogue.
+		if err := b.abandonDialogue(ctx, c, sess); err != nil {
+			b.reportError(ctx, c, err)
+			return
+		}
+	}
+
+	switch cmd {
+	case cmdStart:
+		b.replyT(ctx, c, "bot.welcome_back")
+		b.sendMenu(ctx, c)
+	case cmdHelp:
+		b.sendMenu(ctx, c)
+	case cmdCancel:
+		b.cmdCancel(ctx, c)
+	case cmdLanguage:
+		b.cmdLanguage(ctx, c)
+	case cmdStatus:
+		b.cmdStatus(ctx, c)
+	case cmdPay:
+		b.cmdPay(ctx, c)
+	case cmdMeters:
+		b.cmdMeters(ctx, c)
+	case cmdCurrentMonth:
+		b.cmdCurrentMonth(ctx, c)
+	case cmdReport:
+		b.cmdReport(ctx, c)
+	case cmdSettings:
+		b.cmdSettings(ctx, c)
+	case cmdRescan:
+		b.cmdRescan(ctx, c)
+	case cmdReset:
+		b.cmdReset(ctx, c)
+	default:
+		b.replyT(ctx, c, "bot.unknown_command")
+		b.sendMenu(ctx, c)
+	}
+}
+
+// cmdCancel aborts the running dialogue. The onboarding wizard is the
+// exception: its progress is kept so the user can resume with /start (or
+// with any message) from the step they stopped at. That includes a wizard
+// step stashed by /reset: cancelling the confirmation puts the step back.
+func (b *Bot) cmdCancel(ctx context.Context, c *call) {
+	sess, err := b.fsm.Current(ctx, c.user.ID)
+	if err != nil {
+		b.reportError(ctx, c, err)
+		return
+	}
+	if !c.user.Onboarded {
+		if step, data, ok := wizardStep(sess); ok {
+			if sess.State != step {
+				// The /reset confirmation is declined: restore the stashed step.
+				if err := b.fsm.Start(ctx, c.user.ID, step, data); err != nil {
+					b.reportError(ctx, c, err)
+					return
+				}
+			}
+			b.replyT(ctx, c, "bot.onb.cancelled")
+			return
+		}
+	}
+	if err := b.abandonDialogue(ctx, c, sess); err != nil {
+		b.reportError(ctx, c, err)
+		return
+	}
+	b.replyT(ctx, c, "core.cancelled")
+}
+
+// cmdLanguage shows the language picker.
+func (b *Bot) cmdLanguage(ctx context.Context, c *call) {
+	b.reply(ctx, c, b.t(c.lang, "bot.lang.choose"), languageKeyboard(cbLang))
+}
+
+// languageKeyboard lists every language with its self-name.
+func languageKeyboard(prefix string) *models.InlineKeyboardMarkup {
+	row := make([]models.InlineKeyboardButton, 0, len(domain.Languages))
+	for _, l := range domain.Languages {
+		row = append(row, btn(languageName(l), prefix+string(l)))
+	}
+	return keyboard(row)
+}
+
+// languageName returns the self-name of a language (i18n.LanguageName)
+// prefixed with a flag.
+func languageName(l domain.Language) string {
+	flag := "🇬🇧"
+	switch l {
+	case domain.LangUK:
+		flag = "🇺🇦"
+	case domain.LangRU:
+		flag = "🇷🇺"
+	}
+	return flag + " " + i18n.LanguageName(l)
+}
+
+// cbLanguage handles the "lang:<code>" picker (global, works any time).
+func (b *Bot) cbLanguage(ctx context.Context, c *call, code string) {
+	lang, ok := domain.ParseLanguage(code)
+	if !ok {
+		b.answer(ctx, c, b.t(c.lang, "core.invalid_choice"), false)
+		return
+	}
+	if err := b.deps.Home.SetLanguage(ctx, c.user, lang); err != nil {
+		b.reportError(ctx, c, err)
+		return
+	}
+	c.lang = lang
+	b.answer(ctx, c, "", false)
+	// The command menu of this chat follows the chosen language regardless
+	// of the Telegram client locale.
+	b.setChatCommands(ctx, c.chatID, lang)
+	if !c.user.Onboarded {
+		b.edit(ctx, c, b.t(lang, "bot.lang.changed"), nil)
+		// Continue the wizard in the new language.
+		b.resumeOnboarding(ctx, c)
+		return
+	}
+	// Re-send the reply keyboard so its labels switch language as well.
+	b.dropKeyboard(ctx, c)
+	if _, err := b.sendMarkup(ctx, c.chatID, b.t(lang, "bot.lang.changed"), b.mainMenu(lang)); err != nil {
+		b.log.Warn("telegram: send language confirmation", "chat", c.chatID, "err", err)
+	}
+}
+
+// setChatCommands publishes the command list of one chat in lang.
+func (b *Bot) setChatCommands(ctx context.Context, chatID int64, lang domain.Language) {
+	cmds := make([]models.BotCommand, 0, len(commandList))
+	for _, cmd := range commandList {
+		cmds = append(cmds, models.BotCommand{Command: cmd, Description: b.t(lang, "bot.cmd."+cmd)})
+	}
+	if _, err := b.api.SetMyCommands(ctx, &bot.SetMyCommandsParams{
+		Commands: cmds, Scope: &models.BotCommandScopeChat{ChatID: chatID},
+	}); err != nil {
+		b.log.Debug("telegram: set chat commands", "chat", chatID, "err", err)
+	}
+}
+
+// Session keys of the reset confirmation: the wizard step (and its data)
+// that /reset interrupted, restored when the user declines.
+const (
+	keyResetPrevState = "reset_prev_state"
+	keyResetPrevData  = "reset_prev_data"
+)
+
+// wizardStep returns the wizard step a session holds together with the data
+// collected so far. A live wizard session is returned as it is; a
+// reset_confirm session that stashed an interrupted wizard step (cmdReset)
+// is unwrapped, so that every way of backing out of the confirmation (the
+// inline "No" button, /cancel, /start, /language, another command or a
+// second /reset) resumes the wizard instead of restarting it. ok is false
+// when sess holds no wizard progress.
+func wizardStep(sess *fsm.Session) (step fsm.State, data map[string]any, ok bool) {
+	switch {
+	case sess == nil:
+		return fsm.StateIdle, nil, false
+	case isOnboardingState(sess.State):
+		return sess.State, sess.Data, true
+	case sess.State == stResetConfirm:
+		prev := fsm.State(sess.String(keyResetPrevState))
+		if !isOnboardingState(prev) {
+			return fsm.StateIdle, nil, false
+		}
+		// The stashed map comes back from JSONB as map[string]any.
+		data, _ := sess.Data[keyResetPrevData].(map[string]any)
+		if data == nil {
+			data = map[string]any{keyFlow: flowOnboarding}
+		}
+		return prev, data, true
+	}
+	return fsm.StateIdle, nil, false
+}
+
+// cmdReset asks for confirmation before the factory reset. A running wizard
+// is stashed in the confirmation session so that declining resumes it (a
+// stash already held by an earlier /reset is carried over); any other
+// dialogue is abandoned.
+func (b *Bot) cmdReset(ctx context.Context, c *call) {
+	data := map[string]any{}
+	if sess, err := b.fsm.Current(ctx, c.user.ID); err == nil {
+		if step, prev, ok := wizardStep(sess); ok {
+			data[keyResetPrevState] = string(step)
+			data[keyResetPrevData] = prev
+		}
+	}
+	if err := b.fsm.Start(ctx, c.user.ID, stResetConfirm, data); err != nil {
+		b.reportError(ctx, c, err)
+		return
+	}
+	b.reply(ctx, c, b.t(c.lang, "bot.reset.confirm"), keyboard(
+		[]models.InlineKeyboardButton{btn(b.t(c.lang, "bot.reset.btn_yes"), cbReset+"yes")},
+		[]models.InlineKeyboardButton{btn(b.t(c.lang, "core.cancel"), cbReset+"no")},
+	))
+}
+
+// resetConfirm handles the confirmation buttons of /reset. On "yes" every
+// row of the user is deleted; the same Telegram account is then registered
+// again as a brand-new user and the cold-start wizard begins. On "no" an
+// interrupted wizard step is resumed.
+func (b *Bot) resetConfirm(ctx context.Context, c *call, s *fsm.Session, ev fsm.Event) (fsm.State, error) {
+	if ev.Kind != fsm.EventCallback || !strings.HasPrefix(ev.Data, cbReset) {
+		b.replyT(ctx, c, "core.invalid_choice")
+		return s.State, nil
+	}
+	if strings.TrimPrefix(ev.Data, cbReset) != "yes" {
+		b.answer(ctx, c, "", false)
+		b.edit(ctx, c, b.t(c.lang, "core.cancelled"), nil)
+		if step, data, ok := wizardStep(s); ok {
+			// Resume the wizard where /reset interrupted it.
+			s.Data = data
+			b.wizard.prompt(ctx, c, s, step)
+			return step, nil
+		}
+		return fsm.StateIdle, nil
+	}
+	oldID := c.user.ID
+	if err := b.deps.Home.Reset(ctx, oldID); err != nil {
+		return s.State, err
+	}
+	b.scans.clear(oldID)
+	if err := b.deps.Monitor.Reload(ctx); err != nil {
+		b.log.Warn("telegram: monitor reload after reset", "err", err)
+	}
+	b.answer(ctx, c, "", false)
+	b.dropKeyboard(ctx, c)
+	// A new message (not an edit) so the persistent main-menu keyboard of the
+	// old account can be removed along with it.
+	if _, err := b.sendMarkup(ctx, c.chatID, b.t(c.lang, "bot.reset.done"), removeKeyboard()); err != nil {
+		b.log.Warn("telegram: send reset confirmation", "chat", c.chatID, "err", err)
+	}
+
+	// Re-register: the user row was deleted, so the next steps need a fresh one.
+	fresh, err := b.deps.Home.RegisterOrGet(ctx, c.user.TelegramID, c.chatID)
+	if err != nil {
+		b.log.Error("telegram: re-register after reset", "telegram_id", c.user.TelegramID, "err", err)
+		return fsm.StateIdle, nil
+	}
+	c.user = fresh
+	b.startOnboarding(ctx, c)
+	return fsm.StateIdle, nil
+}
+
+// parseIntArg parses an optional integer command argument.
+func parseIntArg(args string) (int, bool) {
+	args = strings.TrimSpace(args)
+	if args == "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(args)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}

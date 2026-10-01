@@ -1,0 +1,165 @@
+package telegram
+
+import (
+	"strings"
+
+	"github.com/go-telegram/bot/models"
+
+	"github.com/Octanium91/home-bot-go/internal/domain"
+)
+
+// keyboards.go holds the inline / reply keyboard builders shared by every
+// handler: option rows, toggle rows, the currency and language pickers,
+// yes/no and back/cancel rows and the reply-keyboard main menu. The
+// low-level btn / keyboard / keyboardFrom helpers live in bot.go.
+
+// Toggle markers shown in front of on/off labels.
+const (
+	markOn  = "✅"
+	markOff = "❌"
+)
+
+// row builds one keyboard row.
+func row(buttons ...models.InlineKeyboardButton) []models.InlineKeyboardButton {
+	return buttons
+}
+
+// singleRows puts every button on its own row.
+func singleRows(buttons ...models.InlineKeyboardButton) [][]models.InlineKeyboardButton {
+	rows := make([][]models.InlineKeyboardButton, 0, len(buttons))
+	for _, bt := range buttons {
+		rows = append(rows, row(bt))
+	}
+	return rows
+}
+
+// onOff returns the marker for a toggle state.
+func onOff(on bool) string {
+	if on {
+		return markOn
+	}
+	return markOff
+}
+
+// toggleButton renders "✅ label" / "❌ label" with the given callback data.
+func toggleButton(on bool, label, data string) models.InlineKeyboardButton {
+	return btn(onOff(on)+" "+label, data)
+}
+
+// cancelRow is a single "Cancel" button.
+func (b *Bot) cancelRow(lang domain.Language, data string) []models.InlineKeyboardButton {
+	return row(btn(b.t(lang, "core.cancel"), data))
+}
+
+// backRow is a single "Back" button.
+func (b *Bot) backRow(lang domain.Language, data string) []models.InlineKeyboardButton {
+	return row(btn(b.t(lang, "core.back"), data))
+}
+
+// yesNoKeyboard renders a confirmation with "Yes" / "No" buttons.
+func (b *Bot) yesNoKeyboard(lang domain.Language, yesData, noData string) *models.InlineKeyboardMarkup {
+	return keyboard(row(
+		btn(b.t(lang, "core.yes"), yesData),
+		btn(b.t(lang, "core.no"), noData),
+	))
+}
+
+// currencyKeyboard lists domain.Currencies; the callback data is prefix +
+// currency code.
+func (b *Bot) currencyKeyboard(lang domain.Language, prefix string) *models.InlineKeyboardMarkup {
+	r := make([]models.InlineKeyboardButton, 0, len(domain.Currencies))
+	for _, cur := range domain.Currencies {
+		r = append(r, btn(b.t(lang, "currency."+string(cur)), prefix+string(cur)))
+	}
+	return keyboard(r)
+}
+
+// protocolKeyboard offers the supported inverter protocols; the callback
+// data is prefix + protocol.
+func (b *Bot) protocolKeyboard(lang domain.Language, prefix string, extra ...[]models.InlineKeyboardButton) *models.InlineKeyboardMarkup {
+	rows := [][]models.InlineKeyboardButton{
+		row(btn(b.t(lang, "bot.inv.proto.modbus_tcp"), prefix+string(domain.ProtocolModbusTCP))),
+		row(btn(b.t(lang, "bot.inv.proto.solarman_v5"), prefix+string(domain.ProtocolSolarmanV5))),
+	}
+	rows = append(rows, extra...)
+	return keyboard(rows...)
+}
+
+// alertsKeyboard renders one toggle row per domain.AllEvents entry (label
+// from the shared "event.<type>" ids) followed by a final button. The
+// callback data of a toggle is prefix + event type; the final button carries
+// doneData. It is used by the wizard ("onb:alert:") and by the per-inverter
+// settings ("inv:alert:<id>:").
+func (b *Bot) alertsKeyboard(lang domain.Language, alerts map[domain.EventType]bool, prefix, doneText, doneData string) *models.InlineKeyboardMarkup {
+	rows := make([][]models.InlineKeyboardButton, 0, len(domain.AllEvents)+1)
+	for _, e := range domain.AllEvents {
+		on, ok := alerts[e]
+		if !ok {
+			on = true // missing rows default to enabled (domain.DefaultAlertSettings)
+		}
+		rows = append(rows, row(toggleButton(on, b.t(lang, "event."+string(e)), prefix+string(e))))
+	}
+	rows = append(rows, row(btn(doneText, doneData)))
+	return keyboard(rows...)
+}
+
+// --- reply keyboard main menu ------------------------------------------------
+
+// menuEntry maps a main-menu label ("bot.menu.<key>") to the command it
+// triggers. The order is the layout order of the keyboard.
+type menuEntry struct {
+	key string
+	cmd string
+}
+
+// menuEntries is the main menu; the reply keyboard shows two per row.
+var menuEntries = []menuEntry{
+	{"status", cmdStatus},
+	{"pay", cmdPay},
+	{"meters", cmdMeters},
+	{"reports", cmdReport},
+	{"settings", cmdSettings},
+}
+
+// mainMenu builds the persistent reply keyboard with localized labels.
+func (b *Bot) mainMenu(lang domain.Language) *models.ReplyKeyboardMarkup {
+	var rows [][]models.KeyboardButton
+	var cur []models.KeyboardButton
+	for _, e := range menuEntries {
+		cur = append(cur, models.KeyboardButton{Text: b.t(lang, "bot.menu."+e.key)})
+		if len(cur) == 2 {
+			rows = append(rows, cur)
+			cur = nil
+		}
+	}
+	if len(cur) > 0 {
+		rows = append(rows, cur)
+	}
+	return &models.ReplyKeyboardMarkup{
+		Keyboard:       rows,
+		ResizeKeyboard: true,
+		IsPersistent:   true,
+	}
+}
+
+// menuCommand maps the text of a pressed main-menu button (in any supported
+// language) to its command. ok is false for ordinary text.
+func (b *Bot) menuCommand(text string) (cmd string, ok bool) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return "", false
+	}
+	for _, lang := range domain.Languages {
+		for _, e := range menuEntries {
+			if strings.EqualFold(text, b.t(lang, "bot.menu."+e.key)) {
+				return e.cmd, true
+			}
+		}
+	}
+	return "", false
+}
+
+// removeKeyboard hides the reply keyboard (used after /reset).
+func removeKeyboard() *models.ReplyKeyboardRemove {
+	return &models.ReplyKeyboardRemove{RemoveKeyboard: true}
+}
