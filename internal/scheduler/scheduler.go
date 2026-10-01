@@ -189,7 +189,8 @@ func (s *Scheduler) processUser(ctx context.Context, u *domain.User, now time.Ti
 	// period whose due date predates the user's registration is skipped: the
 	// bot knows nothing about it, so a missing payment row means nothing.
 	for _, p := range []domain.Period{current.Prev(), current, current.Next()} {
-		if !rentTracked(settings, loc, since, p) {
+		// An owned home has no rent (domain.HomeSettings.TracksRent).
+		if !settings.TracksRent() || !rentTracked(settings, loc, since, p) {
 			continue
 		}
 		if err := s.remindRent(ctx, u, settings, loc, today, p); err != nil {

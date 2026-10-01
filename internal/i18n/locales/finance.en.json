@@ -1,7 +1,9 @@
 {
   "finance.pay_title": "💸 What would you like to record?",
+  "finance.rent_off": "Your home is not rented: there is no rent to record (/settings → 💰 Rent).",
   "finance.btn_pay_rent": "🏠 Rent",
-  "finance.btn_pay_utility": "🧾 Utility bill",
+  "finance.btn_pay_total": "🧾 Utilities (total)",
+  "finance.btn_pay_utility": "📄 Separate bill",
   "finance.saved_toast": "Saved ✅",
   "finance.btn_keep": "✔️ Keep: {{.Value}}",
   "finance.btn_today": "📅 Today",

@@ -56,7 +56,7 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 |-------|---------|
 | `users` | Telegram user, chat id, language, time zone, `onboarded` flag |
 | `locations` | city + address (1:1 with user) |
-| `home_settings` | rent amount (minor units) / currency / due day / remind-days, meter day / remind-days, the meters of the home (`meters`, all five by default; empty: no readings), notify hour, history retention (`history_months`, 1..24, default 3), the photo readers (`ocr_ollama_*`, `ocr_gemini_*`: switches, address, models, the Gemini key) |
+| `home_settings` | whether the home is rented (`rent_enabled`; an own home has no rent, `rent_currency` stays the household currency), rent amount (minor units) / currency / due day / remind-days, `utilities_enabled` (the utilities line of the home status), meter day / remind-days, the meters of the home (`meters`, all five by default; empty: no readings), notify hour, history retention (`history_months`, 1..24, default 3), the photo readers (`ocr_ollama_*`, `ocr_gemini_*`: switches, address, models, the Gemini key) |
 | `dialog_states` | persisted FSM session (`state`, `data JSONB`) — the "onboarding params" while the wizard runs |
 | `payments` | rent payments and utility bills; `period` = first day of covered month |
 | `meter_readings` | one row per meter per period; `submitted_at` set on confirmation |
@@ -99,12 +99,14 @@ separately (`Other`) and listed below the totals.
 |-------|-------|------|
 | `onb_language` | callback `onb:lang:<en|uk|ru>` | `onb_city` |
 | `onb_city` | text | `onb_address` |
-| `onb_address` | text | `onb_rent_amount` |
-| `onb_rent_amount` | text (amount) | `onb_rent_currency` |
-| `onb_rent_currency` | callback `onb:cur:<UAH|USD|EUR>` | `onb_rent_day` |
+| `onb_address` | text | `onb_rent_ask` |
+| `onb_rent_ask` | callback `onb:rent:yes` (rented) / `onb:rent:no` (own home, no rent) | `onb_rent_amount` / `onb_rent_currency` |
+| `onb_rent_amount` | text (amount > 0) | `onb_rent_currency` |
+| `onb_rent_currency` | callback `onb:cur:<UAH|USD|EUR>` (for an own home: the currency of the payments) | `onb_rent_day` / `onb_meters` |
 | `onb_rent_day` | text 1..31 | `onb_rent_remind` |
-| `onb_rent_remind` | text 0..28 | `onb_meter_day` |
-| `onb_meter_day` | text 1..31 / callback "last day" | `onb_discovery` (scan starts in a goroutine) |
+| `onb_rent_remind` | text 0..28 | `onb_meters` |
+| `onb_meters` | callbacks `onb:mtr:<meter>` (toggles, all on at first), `onb:mtr:done` | `onb_meter_day`; with no meters the settings are saved and the scan starts |
+| `onb_meter_day` | text 1..31 / callback "last day" | `onb_discovery` (settings saved, scan starts in a goroutine) |
 | `onb_discovery` | callback `onb:dev:<idx>` / `onb:dev:none` / `onb:dev:manual` / `onb:dev:rescan` | `onb_inv_serial` (solarman w/o serial) → `onb_inv_power` → `onb_inv_threshold` → `onb_inv_alerts`, or straight to "done" when none |
 | `onb_inv_serial` | text logger serial (Solarman) → probe | `onb_inv_power` / `onb_inv_threshold` |
 | `onb_inv_manual_host` | text `host[:port]` | `onb_inv_manual_protocol` → probe |
@@ -195,7 +197,8 @@ once the local hour is **≥** `notify_hour` (not "equals": a bot that was down
 at 09:00 still delivers at 11:00, and the start-up pass catches up ticks
 missed while it was down), it evaluates:
 
-* **Rent** — for the previous, current and next period (previous so an unpaid
+* **Rent** — for a rented home only (`HomeSettings.TracksRent`: rented, with
+  a rent amount), for the previous, current and next period (previous so an unpaid
   rent keeps producing overdue reminders after the month rolled over, next so
   the `before` reminder for a due date on the 1st fires at the end of the
   preceding month): `before` when `today == due − remind_days`, `due` when
@@ -404,11 +407,15 @@ One message with the state of the home, refreshed in place by its button
 
 * **Internet**: always "online" (the answer would not arrive otherwise),
   with the last Telegram outage of the past 30 days from the journal.
-* **Rent** (skipped when the rent is 0): the previous month while it is
+* **Rent** (a rented home only, `TracksRent`): the previous month while it is
   overdue, otherwise the current month whether paid or not (unlike
   `Rent.Upcoming`, which moves on to the next unpaid month for `/pay`), the
   next one when the current month fell due before the user registered:
   paid / due in N days / due today / N days overdue.
+* **Utilities** (unless switched off in `/settings`): what the utility
+  payments of the current month add up to (per currency), or "nothing
+  recorded yet". `/pay` → "Utilities (total)" records one amount for all of
+  them (category `utilities`), the separate bills count too.
 * **Meter readings** (skipped for a home without meters): the period of
   `Meters.Upcoming` (the previous month while overdue, otherwise the current
   one; a month whose day lies before the user registered is not tracked):

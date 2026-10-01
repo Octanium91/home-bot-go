@@ -78,13 +78,11 @@ func TestEnglishReminderCountsAreNumberNeutral(t *testing.T) {
 		id   string
 		data map[string]any
 	}{
-		{"bot.onb.settings_saved", map[string]any{
-			"Rent": "12000.00 UAH", "RentDay": 5, "Remind": 1,
-			"MeterDay": 25, "MeterRmnd": 1, "NotifyHr": 9,
-		}},
+		{"bot.onb.saved_rent", map[string]any{"Rent": "12000.00 UAH", "RentDay": 5, "Remind": 1}},
+		{"bot.onb.saved_meters", map[string]any{"Meters": "Gas", "MeterDay": 25, "MeterRmnd": 1}},
+		{"bot.settings.rent_line", map[string]any{"Rent": "12000.00 UAH", "RentDay": 5, "RentRemind": 1}},
 		{"bot.settings.summary", map[string]any{
-			"Language": "English", "Timezone": "Europe/Kyiv", "Location": "Kyiv",
-			"Rent": "12000.00 UAH", "RentDay": 5, "RentRemind": 1,
+			"Language": "English", "Timezone": "Europe/Kyiv", "Location": "Kyiv", "RentLine": "r",
 			"MeterDay": 25, "MeterRemind": 1, "NotifyHour": 9, "Inverters": 0,
 		}},
 		{"bot.settings.rent.title", map[string]any{"Rent": "12000.00 UAH", "Day": 5, "Remind": 1}},

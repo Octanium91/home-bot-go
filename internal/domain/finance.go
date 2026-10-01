@@ -14,6 +14,9 @@ const (
 type UtilityCategory string
 
 const (
+	// CategoryUtilities is one bill (or the sum) for several utilities at
+	// once, e.g. what the landlord asks for the month.
+	CategoryUtilities   UtilityCategory = "utilities"
 	CategoryElectricity UtilityCategory = "electricity"
 	CategoryGas         UtilityCategory = "gas"
 	CategoryWater       UtilityCategory = "water"
@@ -24,7 +27,7 @@ const (
 
 // UtilityCategories lists categories in menu order.
 var UtilityCategories = []UtilityCategory{
-	CategoryElectricity, CategoryGas, CategoryWater, CategoryHeating, CategoryInternet, CategoryOther,
+	CategoryUtilities, CategoryElectricity, CategoryGas, CategoryWater, CategoryHeating, CategoryInternet, CategoryOther,
 }
 
 // Valid reports whether c is a known category.

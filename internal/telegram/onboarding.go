@@ -2,8 +2,11 @@ package telegram
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/go-telegram/bot/models"
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/fsm"
@@ -11,9 +14,11 @@ import (
 )
 
 // wizard implements the cold-start onboarding dialogue described in
-// docs/ARCHITECTURE.md section 3: language, location, rent parameters,
-// meter day and then the inverter discovery steps (discovery.go, shared
-// with /rescan). It embeds *Bot so the step handlers can use every helper.
+// docs/ARCHITECTURE.md section 3: language, location, whether the home is
+// rented (then the rent parameters; an owned home only gives the currency
+// of its payments), the meters of the home and their day, then the
+// inverter discovery steps (discovery.go, shared with /rescan). It embeds
+// *Bot so the step handlers can use every helper.
 //
 // Every step has a prompt (see prompt) that the router can re-send when the
 // user sends something unrelated, so the wizard is resumable after /cancel
@@ -33,10 +38,12 @@ const (
 	flowRescan     = "rescan"
 
 	keyCity         = "city"
+	keyRented       = "rented"        // bool: the home is rented
 	keyRentAmount   = "rent_amount"   // minor units
-	keyRentCurrency = "rent_currency" // ISO code
+	keyRentCurrency = "rent_currency" // ISO code (the household currency)
 	keyRentDay      = "rent_day"
 	keyRentRemind   = "rent_remind"
+	keyMeters       = "meters" // []string: the meters of the home
 )
 
 // startOnboarding begins the wizard for a not-yet-onboarded user, or
@@ -108,14 +115,25 @@ func (w *wizard) prompt(ctx context.Context, c *call, s *fsm.Session, state fsm.
 		w.replyT(ctx, c, "bot.onb.city")
 	case stOnbAddress:
 		w.replyT(ctx, c, "bot.onb.address", map[string]any{"City": s.String(keyCity)})
+	case stOnbRentAsk:
+		w.reply(ctx, c, w.t(lang, "bot.onb.rent_ask"), keyboard(
+			row(btn(w.t(lang, "bot.onb.btn_rented"), cbOnbRent+"yes")),
+			row(btn(w.t(lang, "bot.onb.btn_owned"), cbOnbRent+"no")),
+		))
 	case stOnbRentAmount:
 		w.replyT(ctx, c, "bot.onb.rent_amount")
 	case stOnbRentCurrency:
-		w.reply(ctx, c, w.t(lang, "bot.onb.rent_currency"), w.currencyKeyboard(lang, cbOnbCur))
+		id := "bot.onb.rent_currency"
+		if !wizardRented(s) {
+			id = "bot.onb.home_currency"
+		}
+		w.reply(ctx, c, w.t(lang, id), w.currencyKeyboard(lang, cbOnbCur))
 	case stOnbRentDay:
 		w.replyT(ctx, c, "bot.onb.rent_day")
 	case stOnbRentRemind:
 		w.replyT(ctx, c, "bot.onb.rent_remind")
+	case stOnbMeters:
+		w.reply(ctx, c, w.t(lang, "bot.onb.meters"), w.metersKeyboard(lang, s))
 	case stOnbMeterDay:
 		w.reply(ctx, c, w.t(lang, "bot.onb.meter_day"),
 			keyboard(row(btn(w.t(lang, "bot.onb.btn_last_day"), cbOnbMeterLast))))
@@ -170,7 +188,7 @@ func (w *wizard) stCity(ctx context.Context, c *call, s *fsm.Session, ev fsm.Eve
 	return w.next(ctx, c, s, stOnbAddress)
 }
 
-// stAddress saves the location and asks for the rent amount.
+// stAddress saves the location and asks whether the home is rented.
 func (w *wizard) stAddress(ctx context.Context, c *call, s *fsm.Session, ev fsm.Event) (fsm.State, error) {
 	if ev.Kind != fsm.EventText {
 		return w.repeat(ctx, c, s)
@@ -178,7 +196,30 @@ func (w *wizard) stAddress(ctx context.Context, c *call, s *fsm.Session, ev fsm.
 	if err := w.deps.Home.SaveLocation(ctx, c.user.ID, s.String(keyCity), ev.Text); err != nil {
 		return s.State, err
 	}
-	return w.next(ctx, c, s, stOnbRentAmount)
+	return w.next(ctx, c, s, stOnbRentAsk)
+}
+
+// stRentAsk handles "onb:rent:yes|no": a rented home goes through the rent
+// steps, an owned one only names the currency of its payments.
+func (w *wizard) stRentAsk(ctx context.Context, c *call, s *fsm.Session, ev fsm.Event) (fsm.State, error) {
+	if ev.Kind != fsm.EventCallback || !strings.HasPrefix(ev.Data, cbOnbRent) {
+		return w.repeat(ctx, c, s)
+	}
+	rented := strings.TrimPrefix(ev.Data, cbOnbRent) == "yes"
+	s.Set(keyRented, rented)
+	w.answer(ctx, c, "", false)
+	if rented {
+		w.edit(ctx, c, w.t(c.lang, "bot.onb.rented_set"), nil)
+		return w.next(ctx, c, s, stOnbRentAmount)
+	}
+	w.edit(ctx, c, w.t(c.lang, "bot.onb.owned_set"), nil)
+	return w.next(ctx, c, s, stOnbRentCurrency)
+}
+
+// wizardRented reports whether the wizard goes through the rent steps (a
+// session of an earlier version, which had no question, did).
+func wizardRented(s *fsm.Session) bool {
+	return !s.Has(keyRented) || s.Bool(keyRented)
 }
 
 // stRentAmount parses the monthly rent.
@@ -190,7 +231,7 @@ func (w *wizard) stRentAmount(ctx context.Context, c *call, s *fsm.Session, ev f
 	if err != nil {
 		return s.State, err
 	}
-	if amount < 0 {
+	if amount <= 0 {
 		return s.State, &service.ValidationError{Reason: service.ReasonAmount}
 	}
 	s.Set(keyRentAmount, amount)
@@ -209,6 +250,10 @@ func (w *wizard) stRentCurrency(ctx context.Context, c *call, s *fsm.Session, ev
 	}
 	s.Set(keyRentCurrency, string(cur))
 	w.answer(ctx, c, "", false)
+	if !wizardRented(s) {
+		w.edit(ctx, c, w.t(c.lang, "bot.onb.home_currency_set", map[string]any{"Currency": string(cur)}), nil)
+		return w.next(ctx, c, s, stOnbMeters)
+	}
 	w.edit(ctx, c, w.t(c.lang, "bot.onb.rent_currency_set", map[string]any{
 		"Rent": domain.Money{Amount: s.Int64(keyRentAmount), Currency: cur}.String(),
 	}), nil)
@@ -238,12 +283,90 @@ func (w *wizard) stRentRemind(ctx context.Context, c *call, s *fsm.Session, ev f
 		return s.State, &service.ValidationError{Reason: service.ReasonRentRemindDays}
 	}
 	s.Set(keyRentRemind, days)
+	return w.next(ctx, c, s, stOnbMeters)
+}
+
+// wizardMeters returns the meters picked in the wizard, in MeterTypes
+// order: every meter until the user changes the picks.
+func wizardMeters(s *fsm.Session) []domain.MeterType {
+	raw, ok := s.Data[keyMeters]
+	if !ok {
+		return append([]domain.MeterType(nil), domain.MeterTypes...)
+	}
+	picked := map[domain.MeterType]bool{}
+	switch v := raw.(type) {
+	case []string:
+		for _, m := range v {
+			picked[domain.MeterType(m)] = true
+		}
+	case []any: // back from the JSONB session
+		for _, m := range v {
+			if str, ok := m.(string); ok {
+				picked[domain.MeterType(str)] = true
+			}
+		}
+	}
+	out := []domain.MeterType{}
+	for _, m := range domain.MeterTypes {
+		if picked[m] {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// metersKeyboard is one toggle per meter type and Done.
+func (w *wizard) metersKeyboard(lang domain.Language, s *fsm.Session) *models.InlineKeyboardMarkup {
+	picked := wizardMeters(s)
+	var rows [][]models.InlineKeyboardButton
+	var cur []models.InlineKeyboardButton
+	for _, m := range domain.MeterTypes {
+		cur = append(cur, toggleButton(slices.Contains(picked, m), w.meterLabel(lang, m), cbOnbMtr+string(m)))
+		if len(cur) == 2 {
+			rows = append(rows, cur)
+			cur = nil
+		}
+	}
+	rows = append(rows, cur, row(btn(w.t(lang, "bot.onb.btn_meters_done"), cbOnbMtr+"done")))
+	return keyboard(rows...)
+}
+
+// stMeters handles "onb:mtr:<meter>" (toggles the meter in place) and
+// "onb:mtr:done": a home with meters goes on to their day, one without
+// them is saved right away.
+func (w *wizard) stMeters(ctx context.Context, c *call, s *fsm.Session, ev fsm.Event) (fsm.State, error) {
+	if ev.Kind != fsm.EventCallback || !strings.HasPrefix(ev.Data, cbOnbMtr) {
+		return w.repeat(ctx, c, s)
+	}
+	arg := strings.TrimPrefix(ev.Data, cbOnbMtr)
+	picked := wizardMeters(s)
+	if arg != "done" {
+		m := domain.MeterType(arg)
+		if !m.Valid() {
+			w.answer(ctx, c, w.t(c.lang, "core.invalid_choice"), false)
+			return s.State, nil
+		}
+		names := []string{}
+		for _, x := range domain.MeterTypes {
+			if (x == m) != slices.Contains(picked, x) {
+				names = append(names, string(x))
+			}
+		}
+		s.Set(keyMeters, names)
+		w.answer(ctx, c, "", false)
+		w.setKeyboard(ctx, c.chatID, c.in.messageID, w.metersKeyboard(c.lang, s))
+		return s.State, nil
+	}
+	w.answer(ctx, c, "", false)
+	w.edit(ctx, c, w.t(c.lang, "bot.onb.meters_set", map[string]any{"Meters": w.meterList(c.lang, picked)}), nil)
+	if len(picked) == 0 {
+		return w.saveHome(ctx, c, s, domain.DefaultHomeSettings(c.user.ID).MeterDay)
+	}
 	return w.next(ctx, c, s, stOnbMeterDay)
 }
 
 // stMeterDay parses the meter submission day (text 1..31 or the "last day
-// of month" button = 31), persists the home settings and starts the network
-// discovery, whose "scanning…" message is the prompt of the next step.
+// of month" button = 31) and saves the home.
 func (w *wizard) stMeterDay(ctx context.Context, c *call, s *fsm.Session, ev fsm.Event) (fsm.State, error) {
 	var day int
 	switch {
@@ -260,24 +383,46 @@ func (w *wizard) stMeterDay(ctx context.Context, c *call, s *fsm.Session, ev fsm
 	default:
 		return w.repeat(ctx, c, s)
 	}
+	return w.saveHome(ctx, c, s, day)
+}
 
+// saveHome persists the home settings collected by the wizard, sums them
+// up and starts the network discovery, whose "scanning…" message is the
+// prompt of the next step.
+func (w *wizard) saveHome(ctx context.Context, c *call, s *fsm.Session, meterDay int) (fsm.State, error) {
+	lang := c.lang
 	settings := domain.DefaultHomeSettings(c.user.ID)
-	settings.RentAmount = s.Int64(keyRentAmount)
+	settings.RentEnabled = wizardRented(s)
 	settings.RentCurrency = domain.Currency(s.String(keyRentCurrency))
-	settings.RentDay = s.Int(keyRentDay)
-	settings.RentRemindDays = s.Int(keyRentRemind)
-	settings.MeterDay = day
+	if settings.RentEnabled {
+		settings.RentAmount = s.Int64(keyRentAmount)
+		settings.RentDay = s.Int(keyRentDay)
+		settings.RentRemindDays = s.Int(keyRentRemind)
+	}
+	settings.Meters = wizardMeters(s)
+	settings.MeterDay = meterDay
 	if err := w.deps.Home.SaveSettings(ctx, settings); err != nil {
 		return s.State, err
 	}
-	w.replyT(ctx, c, "bot.onb.settings_saved", map[string]any{
-		"Rent":      settings.Rent().String(),
-		"RentDay":   settings.RentDay,
-		"Remind":    settings.RentRemindDays,
-		"MeterDay":  settings.MeterDay,
-		"NotifyHr":  settings.NotifyHour,
-		"MeterRmnd": settings.MeterRemindDays,
-	})
+
+	lines := []string{w.t(lang, "bot.onb.saved_title")}
+	if settings.RentEnabled {
+		lines = append(lines, w.t(lang, "bot.onb.saved_rent", map[string]any{
+			"Rent": settings.Rent().String(), "RentDay": settings.RentDay, "Remind": settings.RentRemindDays,
+		}))
+	} else {
+		lines = append(lines, w.t(lang, "bot.onb.saved_no_rent", map[string]any{"Currency": string(settings.RentCurrency)}))
+	}
+	if len(settings.Meters) > 0 {
+		lines = append(lines, w.t(lang, "bot.onb.saved_meters", map[string]any{
+			"Meters": w.meterList(lang, settings.Meters), "MeterDay": settings.MeterDay, "MeterRmnd": settings.MeterRemindDays,
+		}))
+	} else {
+		lines = append(lines, w.t(lang, "bot.onb.saved_no_meters"))
+	}
+	lines = append(lines, w.t(lang, "bot.onb.saved_ocr", map[string]any{"Readers": w.ocrSummary(lang, settings)}))
+	lines = append(lines, w.t(lang, "bot.onb.saved_footer", map[string]any{"NotifyHr": settings.NotifyHour}))
+	w.reply(ctx, c, strings.Join(lines, "\n"), nil)
 
 	// Hardware discovery: the scan runs in the background and reports back
 	// through the onb_discovery handler (see discovery.go).

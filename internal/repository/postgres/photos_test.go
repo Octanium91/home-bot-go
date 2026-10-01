@@ -164,3 +164,42 @@ func TestPhotosMigrationKeepsEveryMeter(t *testing.T) {
 		t.Errorf("migrated settings = %+v", s)
 	}
 }
+
+// TestRentOptionalMigration: a home whose rent was 0 had no rent; every
+// home keeps the utilities line.
+func TestRentOptionalMigration(t *testing.T) {
+	ctx, pool := newTestPool(t)
+	provider, err := goose.NewProvider(goose.DialectPostgres, stdlib.OpenDBFromPool(pool), migrations.FS)
+	mustNoErr(t, "provider", err)
+	t.Cleanup(func() { _ = provider.Close() })
+	_, err = provider.UpTo(ctx, 4)
+	mustNoErr(t, "migrate to 4", err)
+
+	var rented, owned int64
+	mustNoErr(t, "user 1", pool.QueryRow(ctx, `INSERT INTO users (telegram_id, chat_id) VALUES (8, 8) RETURNING id`).Scan(&rented))
+	mustNoErr(t, "user 2", pool.QueryRow(ctx, `INSERT INTO users (telegram_id, chat_id) VALUES (9, 9) RETURNING id`).Scan(&owned))
+	_, err = pool.Exec(ctx, `INSERT INTO home_settings (user_id, rent_amount) VALUES ($1, 5000000), ($2, 0)`, rented, owned)
+	mustNoErr(t, "settings before the migration", err)
+
+	_, err = provider.Up(ctx)
+	mustNoErr(t, "migrate up", err)
+	repo := NewRepositories(pool).HomeSettings
+	for id, want := range map[int64]bool{rented: true, owned: false} {
+		s, err := repo.Get(context.Background(), id)
+		mustNoErr(t, "get", err)
+		if s.RentEnabled != want || !s.UtilitiesEnabled {
+			t.Errorf("user %d: rent %v utilities %v, want rent %v", id, s.RentEnabled, s.UtilitiesEnabled, want)
+		}
+	}
+
+	// Both switches round-trip.
+	s, err := repo.Get(context.Background(), rented)
+	mustNoErr(t, "get rented", err)
+	s.RentEnabled, s.UtilitiesEnabled = false, false
+	mustNoErr(t, "upsert", repo.Upsert(context.Background(), s))
+	s, err = repo.Get(context.Background(), rented)
+	mustNoErr(t, "get again", err)
+	if s.RentEnabled || s.UtilitiesEnabled || s.RentAmount != 5000000 {
+		t.Errorf("switches = %+v", s)
+	}
+}

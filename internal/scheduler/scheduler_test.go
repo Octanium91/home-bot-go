@@ -303,6 +303,24 @@ func TestNothingSentWhenRentPaid(t *testing.T) {
 	}
 }
 
+// TestOwnedHomeNoRentReminders: an owned home (no rent) gets no rent
+// reminders, not even overdue ones.
+func TestOwnedHomeNoRentReminders(t *testing.T) {
+	s := rentOnly(1, 3, 9)
+	s.RentEnabled = false
+	f := newFixture(t, domain.LangEN, s)
+	f.onboardedOn(2026, time.September, 1)
+	for _, day := range []int{28, 30} {
+		run(t, f, at(t, "Europe/Kyiv", 2026, time.September, day, 9, 0))
+	}
+	for _, day := range []int{1, 2, 5} {
+		run(t, f, at(t, "Europe/Kyiv", 2026, time.October, day, 9, 0))
+	}
+	if msgs := f.notifier.messages(); len(msgs) != 0 {
+		t.Fatalf("sent %+v, want nothing", msgs)
+	}
+}
+
 // TestNoMetersNoReminders: a home without meters submits no readings, so
 // it gets no meter reminders.
 func TestNoMetersNoReminders(t *testing.T) {
@@ -404,7 +422,7 @@ func TestRentAndMetersOnTheSameDay(t *testing.T) {
 	// Rent due on the 30th and meters on the last day: both go out, each
 	// with its own ledger entry.
 	s := &domain.HomeSettings{
-		RentAmount: 5000, RentCurrency: domain.CurrencyEUR,
+		RentAmount: 5000, RentCurrency: domain.CurrencyEUR, RentEnabled: true,
 		RentDay: 30, RentRemindDays: 0,
 		MeterDay: 31, MeterRemindDays: 0,
 		NotifyHour: 9,

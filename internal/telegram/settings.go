@@ -43,13 +43,18 @@ func (b *Bot) settingsMenu(ctx context.Context, c *call) (string, *models.Inline
 	if invs, err := b.deps.Inverters.List(ctx, c.user.ID); err == nil {
 		inverters = len(invs)
 	}
+	rentLine := b.t(lang, "bot.settings.rent_none", map[string]any{"Currency": string(st.RentCurrency)})
+	if st.RentEnabled {
+		rentLine = b.t(lang, "bot.settings.rent_line", map[string]any{
+			"Rent": st.Rent().String(), "RentDay": st.RentDay, "RentRemind": st.RentRemindDays,
+		})
+	}
 	text := b.t(lang, "bot.settings.summary", map[string]any{
 		"Language":    languageName(lang),
 		"Timezone":    c.user.Timezone,
 		"Location":    location,
-		"Rent":        st.Rent().String(),
-		"RentDay":     st.RentDay,
-		"RentRemind":  st.RentRemindDays,
+		"RentLine":    rentLine,
+		"Utilities":   onOff(st.UtilitiesEnabled),
 		"MeterDay":    st.MeterDay,
 		"MeterRemind": st.MeterRemindDays,
 		"NotifyHour":  st.NotifyHour,
@@ -68,6 +73,7 @@ func (b *Bot) settingsMenu(ctx context.Context, c *call) (string, *models.Inline
 		row(btn(b.t(lang, "bot.settings.btn_inverters"), cbSet+"inv"),
 			btn(b.t(lang, "bot.settings.btn_history"), cbSet+"history")),
 		row(btn(b.t(lang, "bot.settings.btn_ocr"), cbSet+"ocr")),
+		row(toggleButton(st.UtilitiesEnabled, b.t(lang, "bot.settings.btn_utilities"), cbSet+"utilities")),
 		row(btn(b.t(lang, "bot.settings.btn_close"), cbSet+"close")),
 	)
 	return text, kb
@@ -86,17 +92,27 @@ func (b *Bot) meterList(lang domain.Language, meters []domain.MeterType) string 
 	return strings.Join(names, ", ")
 }
 
-// rentMenu renders the rent submenu.
+// rentMenu renders the rent submenu: whether the home is rented, then the
+// rent parameters (an owned home keeps only the currency of its payments).
 func (b *Bot) rentMenu(ctx context.Context, c *call) (string, *models.InlineKeyboardMarkup) {
 	lang := c.lang
 	st, err := b.deps.Home.Settings(ctx, c.user.ID)
 	if err != nil {
 		return b.t(lang, "core.error_generic"), nil
 	}
+	rented := row(toggleButton(st.RentEnabled, b.t(lang, "bot.settings.rent.btn_rented"), cbSet+"rent:toggle"))
+	if !st.RentEnabled {
+		return b.t(lang, "bot.settings.rent.title_off", map[string]any{"Currency": string(st.RentCurrency)}), keyboard(
+			rented,
+			row(btn(b.t(lang, "bot.settings.rent.btn_currency"), cbSet+"rent:currency")),
+			b.backRow(lang, cbSet+"menu"),
+		)
+	}
 	text := b.t(lang, "bot.settings.rent.title", map[string]any{
 		"Rent": st.Rent().String(), "Day": st.RentDay, "Remind": st.RentRemindDays,
 	})
 	kb := keyboard(
+		rented,
 		row(btn(b.t(lang, "bot.settings.rent.btn_amount"), cbSet+"rent:amount"),
 			btn(b.t(lang, "bot.settings.rent.btn_currency"), cbSet+"rent:currency")),
 		row(btn(b.t(lang, "bot.settings.rent.btn_day"), cbSet+"rent:day"),
@@ -171,6 +187,24 @@ func (b *Bot) cbSettings(ctx context.Context, c *call, arg string) {
 			return
 		}
 		switch parts[1] {
+		case "toggle":
+			st, err := b.deps.Home.Settings(ctx, c.user.ID)
+			if err != nil {
+				b.reportError(ctx, c, err)
+				return
+			}
+			if !st.RentEnabled && st.RentAmount <= 0 {
+				// A rent without an amount is no rent: ask for it first.
+				b.startInput(ctx, c, stSettingsRentAmount, map[string]any{keyEnableRent: true})
+				return
+			}
+			if err := b.updateSettings(ctx, c, func(st *domain.HomeSettings) { st.RentEnabled = !st.RentEnabled }); err != nil {
+				b.reportError(ctx, c, err)
+				return
+			}
+			b.answer(ctx, c, b.t(lang, "bot.settings.saved"), false)
+			text, kb := b.rentMenu(ctx, c)
+			b.edit(ctx, c, text, kb)
 		case "amount":
 			b.startInput(ctx, c, stSettingsRentAmount, nil)
 		case "currency":
@@ -224,6 +258,13 @@ func (b *Bot) cbSettings(ctx context.Context, c *call, arg string) {
 		}
 	case "ocr":
 		b.cbOCRSettings(ctx, c, strings.Join(parts[1:], ":"))
+	case "utilities":
+		if err := b.updateSettings(ctx, c, func(st *domain.HomeSettings) { st.UtilitiesEnabled = !st.UtilitiesEnabled }); err != nil {
+			b.reportError(ctx, c, err)
+			return
+		}
+		b.answer(ctx, c, b.t(lang, "bot.settings.saved"), false)
+		show(b.settingsMenu(ctx, c))
 	case "inv":
 		show(b.inverterList(ctx, c))
 	default:
@@ -273,7 +314,7 @@ func (b *Bot) intSetting(lo, hi int, reason string, set func(*domain.HomeSetting
 func (b *Bot) registerSettingsStates() {
 	b.registerTextInput(stSettingsRentAmount, textInput{
 		prompt: b.settingsPrompt("bot.settings.prompt.rent_amount"),
-		apply: func(ctx context.Context, c *call, _ *fsm.Session, text string) error {
+		apply: func(ctx context.Context, c *call, s *fsm.Session, text string) error {
 			amount, err := parseAmount(text)
 			if err != nil {
 				return err
@@ -281,7 +322,17 @@ func (b *Bot) registerSettingsStates() {
 			if amount < 0 {
 				return &service.ValidationError{Reason: service.ReasonAmount}
 			}
-			return b.updateSettings(ctx, c, func(st *domain.HomeSettings) { st.RentAmount = amount })
+			// A rent of 0 is no rent; an amount typed to switch the rent on
+			// switches it on.
+			return b.updateSettings(ctx, c, func(st *domain.HomeSettings) {
+				st.RentAmount = amount
+				switch {
+				case amount == 0:
+					st.RentEnabled = false
+				case s.Bool(keyEnableRent):
+					st.RentEnabled = true
+				}
+			})
 		},
 		done: b.settingsSaved,
 	})

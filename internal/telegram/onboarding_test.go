@@ -56,10 +56,15 @@ func runWizardToScan(t *testing.T, tb *testBot) {
 	tb.expectLast(t, "address in Kyiv")
 
 	tb.text(t, "Main street 1, apt 2")
-	tb.expectLast(t, "monthly rent")
+	ask := tb.expectLast(t, "Do you rent this home?")
 	if loc, err := tb.db.repos().Locations.Get(context.Background(), tb.user(t).ID); err != nil || loc.City != "Kyiv" {
 		t.Fatalf("location not saved: %v %v", loc, err)
 	}
+	if !ask.hasButton(cbOnbRent+"yes") || !ask.hasButton(cbOnbRent+"no") {
+		t.Fatalf("rent question buttons = %v", ask.inlineData())
+	}
+	tb.press(t, ask.messageID, cbOnbRent+"yes")
+	tb.expectLast(t, "monthly rent")
 
 	// Validation error keeps the state and reports the reason.
 	tb.text(t, "abc")
@@ -79,6 +84,13 @@ func runWizardToScan(t *testing.T, tb *testBot) {
 	tb.expectLast(t, "How many days before")
 
 	tb.text(t, "3")
+	meters := tb.expectLast(t, "Which meters does your home have?")
+	for _, m := range domain.MeterTypes {
+		if !meters.hasButton(cbOnbMtr + string(m)) {
+			t.Fatalf("meter toggles = %v", meters.inlineData())
+		}
+	}
+	tb.press(t, meters.messageID, cbOnbMtr+"done")
 	meter := tb.expectLast(t, "meter readings")
 	if !meter.hasButton(cbOnbMeterLast) {
 		t.Fatalf("last-day button missing: %v", meter.inlineData())
@@ -89,7 +101,8 @@ func runWizardToScan(t *testing.T, tb *testBot) {
 	if err != nil {
 		t.Fatalf("settings not saved: %v", err)
 	}
-	if st.RentAmount != 1200050 || st.RentCurrency != domain.CurrencyUAH || st.RentDay != 5 || st.RentRemindDays != 3 || st.MeterDay != 31 || st.NotifyHour != 9 {
+	if st.RentAmount != 1200050 || st.RentCurrency != domain.CurrencyUAH || st.RentDay != 5 || st.RentRemindDays != 3 ||
+		st.MeterDay != 31 || st.NotifyHour != 9 || !st.RentEnabled || len(st.Meters) != len(domain.MeterTypes) {
 		t.Fatalf("settings = %+v", st)
 	}
 	if tb.state(t) != string(stOnbDiscovery) {
@@ -439,10 +452,12 @@ func TestOnboardingSkipInverterAndStillScanning(t *testing.T) {
 	tb.press(t, welcome.messageID, cbOnbLang+"en")
 	tb.text(t, "Kyiv")
 	tb.text(t, "Street")
+	tb.press(t, tb.api.last().messageID, cbOnbRent+"yes")
 	tb.text(t, "100")
 	tb.press(t, tb.api.last().messageID, cbOnbCur+"EUR")
 	tb.text(t, "1")
 	tb.text(t, "0")
+	tb.press(t, tb.api.last().messageID, cbOnbMtr+"done")
 	tb.text(t, "28")
 	tb.expectLast(t, "Scanning")
 	// Input during the scan.

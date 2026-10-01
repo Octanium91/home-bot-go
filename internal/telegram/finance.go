@@ -76,6 +76,9 @@ const (
 	// keyPaidAmount carries the recorded rent amount from the apply step of
 	// bill_rent_amount to its confirmation.
 	keyPaidAmount = "paid_amount"
+	// keyEnableRent makes the rent amount input of /settings switch the
+	// rent on (the home was not rented).
+	keyEnableRent = "enable_rent"
 
 	keyMeter = "meter" // domain.MeterType being entered
 	// keyAutoSubmit makes the Finish step confirm the submission right away

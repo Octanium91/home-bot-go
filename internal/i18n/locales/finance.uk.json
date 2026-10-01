@@ -1,7 +1,9 @@
 {
   "finance.pay_title": "💸 Що бажаєте записати?",
+  "finance.rent_off": "Житло не орендоване: оренду записувати не треба (/settings → 💰 Оренда).",
   "finance.btn_pay_rent": "🏠 Оренда",
-  "finance.btn_pay_utility": "🧾 Комунальний платіж",
+  "finance.btn_pay_total": "🧾 Комуналка (разом)",
+  "finance.btn_pay_utility": "📄 Окремий рахунок",
   "finance.saved_toast": "Збережено ✅",
   "finance.btn_keep": "✔️ Залишити: {{.Value}}",
   "finance.btn_today": "📅 Сьогодні",

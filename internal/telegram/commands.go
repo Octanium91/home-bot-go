@@ -53,6 +53,8 @@ const (
 	cbOnbLang       = "onb:lang:" // + language code
 	cbOnbCur        = "onb:cur:"  // + currency
 	cbOnbMeterLast  = "onb:mday:last"
+	cbOnbRent       = "onb:rent:"  // + yes | no
+	cbOnbMtr        = "onb:mtr:"   // + <meter> | done
 	cbOnbDev        = "onb:dev:"   // + <idx> | none | manual | rescan
 	cbOnbProto      = "onb:proto:" // + protocol
 	cbOnbThrDefault = "onb:thr:default"

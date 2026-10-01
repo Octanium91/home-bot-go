@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -51,8 +52,9 @@ func (b *Bot) cbHome(ctx context.Context, c *call, arg string) {
 	b.edit(ctx, c, text, kb)
 }
 
-// homeStatus renders the status of the home: the connection, the rent and
-// the meter readings of the period that matters now (no line for a home
+// homeStatus renders the status of the home: the connection, the rent (a
+// rented home only), the utilities paid this month (unless switched off)
+// and the meter readings of the period that matters now (no line for a home
 // without meters), then a short block per
 // inverter (grid, sun, battery, load, temperature). With refresh every
 // enabled inverter is read first; a failed read is noted under it.
@@ -68,12 +70,19 @@ func (b *Bot) homeStatus(ctx context.Context, c *call, refresh bool) (string, *m
 	}
 
 	lines := []string{b.t(lang, "bot.home.title"), "", b.internetLine(ctx, c, now)}
-	if settings.RentAmount > 0 {
+	if settings.TracksRent() {
 		rent, err := b.homeRent(ctx, c, settings, now)
 		if err != nil {
 			return "", nil, err
 		}
 		lines = append(lines, b.rentLine(lang, rent))
+	}
+	if settings.UtilitiesEnabled {
+		line, err := b.utilitiesLine(ctx, c, settings, now)
+		if err != nil {
+			return "", nil, err
+		}
+		lines = append(lines, line)
 	}
 	if len(settings.Meters) > 0 {
 		meters, err := b.deps.Meters.Upcoming(ctx, c.user, settings, now)
@@ -160,6 +169,40 @@ func (b *Bot) homeRent(ctx context.Context, c *call, settings *domain.HomeSettin
 		return st, err
 	}
 	return b.deps.Rent.Status(ctx, c.user, settings, cur.Next(), now)
+}
+
+// utilitiesLine tells what was paid for the utilities this month (every
+// utility payment of the month, per currency), or that nothing is recorded
+// yet.
+func (b *Bot) utilitiesLine(ctx context.Context, c *call, settings *domain.HomeSettings, now time.Time) (string, error) {
+	p := domain.PeriodOf(now.In(c.user.Location()))
+	pays, err := b.deps.Bills.List(ctx, c.user.ID, p)
+	if err != nil {
+		return "", err
+	}
+	sums := map[domain.Currency]int64{}
+	var order []domain.Currency
+	for _, pay := range pays {
+		if pay.Kind != domain.PaymentUtility {
+			continue
+		}
+		if _, ok := sums[pay.Currency]; !ok {
+			order = append(order, pay.Currency)
+		}
+		sums[pay.Currency] += pay.Amount
+	}
+	data := map[string]any{"Period": b.periodName(c.lang, p)}
+	if len(order) == 0 {
+		return b.t(c.lang, "bot.home.utilities_none", data), nil
+	}
+	// The household currency first.
+	sort.SliceStable(order, func(i, j int) bool { return order[i] == settings.RentCurrency && order[j] != settings.RentCurrency })
+	amounts := make([]string, 0, len(order))
+	for _, cur := range order {
+		amounts = append(amounts, money(sums[cur], cur))
+	}
+	data["Amount"] = strings.Join(amounts, " + ")
+	return b.t(c.lang, "bot.home.utilities_paid", data), nil
 }
 
 // rentLine renders the rent of the period that matters now.

@@ -27,6 +27,7 @@
   "category.heating": "Heating",
   "category.internet": "Internet",
   "category.other": "Other",
+  "category.utilities": "Utilities (total)",
   "meter.electricity": "Electricity",
   "meter.gas": "Gas",
   "meter.water_cold": "Cold water",

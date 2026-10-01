@@ -1,7 +1,9 @@
 {
   "finance.pay_title": "💸 Что хотите записать?",
+  "finance.rent_off": "Жильё не съёмное: аренду записывать не нужно (/settings → 💰 Аренда).",
   "finance.btn_pay_rent": "🏠 Аренда",
-  "finance.btn_pay_utility": "🧾 Коммунальный платёж",
+  "finance.btn_pay_total": "🧾 Коммуналка (всего)",
+  "finance.btn_pay_utility": "📄 Отдельный счёт",
   "finance.saved_toast": "Сохранено ✅",
   "finance.btn_keep": "✔️ Оставить: {{.Value}}",
   "finance.btn_today": "📅 Сегодня",

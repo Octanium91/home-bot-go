@@ -328,7 +328,7 @@ func (f *fixture) onboardedOn(y int, m time.Month, d int) {
 // observe rent messages only.
 func rentOnly(rentDay, remind, notifyHour int) *domain.HomeSettings {
 	return &domain.HomeSettings{
-		RentAmount: 1250050, RentCurrency: domain.CurrencyUAH,
+		RentAmount: 1250050, RentCurrency: domain.CurrencyUAH, RentEnabled: true,
 		RentDay: rentDay, RentRemindDays: remind,
 		MeterDay: 15, MeterRemindDays: 0,
 		NotifyHour: notifyHour,
@@ -339,7 +339,7 @@ func rentOnly(rentDay, remind, notifyHour int) *domain.HomeSettings {
 // end of the month (rent due mid-month, no overdue at the dates tested).
 func metersOnly(meterDay, remind, notifyHour int) *domain.HomeSettings {
 	return &domain.HomeSettings{
-		RentAmount: 100, RentCurrency: domain.CurrencyUAH,
+		RentAmount: 100, RentCurrency: domain.CurrencyUAH, RentEnabled: true,
 		RentDay: 15, RentRemindDays: 0,
 		MeterDay: meterDay, MeterRemindDays: remind,
 		NotifyHour: notifyHour,

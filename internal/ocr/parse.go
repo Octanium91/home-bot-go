@@ -354,6 +354,8 @@ func normalizeCategory(s string) string {
 		return t
 	}
 	switch t {
+	case "utility", "communal", "communal_services", "housing", "комуналка", "комунальні_послуги", "комунальні", "коммуналка", "коммунальные_услуги", "коммунальные", "жкп", "жкх":
+		return string(domain.CategoryUtilities)
 	case "electric", "electrical", "power", "energy", "electricity_bill", "світло", "електроенергія", "електрика", "электроэнергия", "электричество", "свет":
 		return string(domain.CategoryElectricity)
 	case "natural_gas", "газ", "газопостачання", "газоснабжение":

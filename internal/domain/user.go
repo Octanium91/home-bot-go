@@ -60,6 +60,13 @@ type HomeSettings struct {
 	RentDay int
 	// RentRemindDays is how many days before RentDay the first reminder goes out.
 	RentRemindDays int
+	// RentEnabled tells that the home is rented. An owned home has no rent:
+	// no rent reminders, no rent in the home status or in /pay
+	// (RentCurrency stays the currency of the household). See TracksRent.
+	RentEnabled bool
+	// UtilitiesEnabled shows the utility payments of the month in the home
+	// status.
+	UtilitiesEnabled bool
 
 	// MeterDay is the day of month meter readings must be submitted
 	// (1..31; 31 means "last day of the month").
@@ -111,17 +118,25 @@ const (
 // DefaultHomeSettings returns the settings used before the wizard completes.
 func DefaultHomeSettings(userID int64) *HomeSettings {
 	return &HomeSettings{
-		UserID:          userID,
-		RentCurrency:    CurrencyUAH,
-		RentDay:         1,
-		RentRemindDays:  3,
-		MeterDay:        31,
-		MeterRemindDays: 3,
-		NotifyHour:      9,
-		HistoryMonths:   DefaultHistoryMonths,
-		Meters:          append([]MeterType(nil), MeterTypes...),
-		OCR:             OCRSettings{OllamaEnabled: true},
+		UserID:           userID,
+		RentCurrency:     CurrencyUAH,
+		RentDay:          1,
+		RentRemindDays:   3,
+		RentEnabled:      true,
+		UtilitiesEnabled: true,
+		MeterDay:         31,
+		MeterRemindDays:  3,
+		NotifyHour:       9,
+		HistoryMonths:    DefaultHistoryMonths,
+		Meters:           append([]MeterType(nil), MeterTypes...),
+		OCR:              OCRSettings{OllamaEnabled: true},
 	}
+}
+
+// TracksRent reports whether the rent is followed: the home is rented and
+// the rent is known.
+func (s *HomeSettings) TracksRent() bool {
+	return s.RentEnabled && s.RentAmount > 0
 }
 
 // HasMeter reports whether m is one of the meters of the home.

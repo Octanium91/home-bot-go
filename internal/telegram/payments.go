@@ -11,11 +11,13 @@ import (
 )
 
 // payments.go implements /pay (and the "Pay" menu button): an inline
-// choice between the rent and a utility bill. The rent branch shows the
-// status of the period the user should care about (service.Rent.Upcoming)
-// with a "Paid" button that records the configured rent like the reminder
-// button does (reminders.go) but with source "manual", and a "different
-// amount" input; the utility branch starts the bill dialogue of bills.go.
+// choice between the rent (only for a rented home), the utilities as one
+// total and a separate utility bill. The rent branch shows the status of
+// the period the user should care about (service.Rent.Upcoming) with a
+// "Paid" button that records the configured rent like the reminder button
+// does (reminders.go) but with source "manual", and a "different amount"
+// input; the utility branches start the bill dialogue of bills.go (the
+// total one at the amount, its category being domain.CategoryUtilities).
 //
 // Callback payloads ("pay:" prefix, routed by cbPay):
 //
@@ -23,6 +25,7 @@ import (
 //	pay:rent                    rent status of the upcoming period
 //	pay:rent:paid:<YYYY-MM>     record the configured rent (source manual)
 //	pay:rent:amount:<YYYY-MM>   ask for the amount actually paid
+//	pay:total                   the utilities of the month as one amount
 //	pay:utility                 start the utility bill dialogue
 //	pay:cancel                  abort the running finance dialogue
 //	pay:cat:<category> / pay:date:today / pay:note:skip / pay:keep
@@ -30,15 +33,22 @@ import (
 
 // cmdPay shows the rent / utility choice.
 func (b *Bot) cmdPay(ctx context.Context, c *call) {
-	b.reply(ctx, c, b.t(c.lang, "finance.pay_title"), b.payMenuKeyboard(c.lang))
+	b.reply(ctx, c, b.t(c.lang, "finance.pay_title"), b.payMenuKeyboard(ctx, c))
 }
 
-// payMenuKeyboard is the rent / utility bill choice.
-func (b *Bot) payMenuKeyboard(lang domain.Language) *models.InlineKeyboardMarkup {
-	return keyboard(row(
-		btn(b.t(lang, "finance.btn_pay_rent"), cbPay+"rent"),
+// payMenuKeyboard is the choice of what to record: the rent (a rented home
+// only), the utilities as one total, a separate utility bill.
+func (b *Bot) payMenuKeyboard(ctx context.Context, c *call) *models.InlineKeyboardMarkup {
+	lang := c.lang
+	var rows [][]models.InlineKeyboardButton
+	if settings, err := b.deps.Home.Settings(ctx, c.user.ID); err != nil || settings.TracksRent() {
+		rows = append(rows, row(btn(b.t(lang, "finance.btn_pay_rent"), cbPay+"rent")))
+	}
+	rows = append(rows, row(
+		btn(b.t(lang, "finance.btn_pay_total"), cbPay+"total"),
 		btn(b.t(lang, "finance.btn_pay_utility"), cbPay+"utility"),
 	))
+	return keyboard(rows...)
 }
 
 // cbPay routes "pay:<arg>" callbacks.
@@ -47,7 +57,7 @@ func (b *Bot) cbPay(ctx context.Context, c *call, arg string) {
 	switch parts[0] {
 	case "", "menu":
 		b.answer(ctx, c, "", false)
-		b.edit(ctx, c, b.t(c.lang, "finance.pay_title"), b.payMenuKeyboard(c.lang))
+		b.edit(ctx, c, b.t(c.lang, "finance.pay_title"), b.payMenuKeyboard(ctx, c))
 	case "rent":
 		switch part(parts, 1) {
 		case "amount":
@@ -65,6 +75,8 @@ func (b *Bot) cbPay(ctx context.Context, c *call, arg string) {
 		default:
 			b.showRentStatus(ctx, c)
 		}
+	case "total":
+		b.startBill(ctx, c, map[string]any{keyBillCategory: string(domain.CategoryUtilities)})
 	case "utility":
 		b.startBill(ctx, c, nil)
 	case "cancel":
@@ -75,11 +87,17 @@ func (b *Bot) cbPay(ctx context.Context, c *call, arg string) {
 }
 
 // showRentStatus edits the menu message into the status of the upcoming
-// rent period with the Paid / different-amount buttons.
+// rent period with the Paid / different-amount buttons; an owned home has
+// no rent to show.
 func (b *Bot) showRentStatus(ctx context.Context, c *call) {
 	settings, err := b.deps.Home.Settings(ctx, c.user.ID)
 	if err != nil {
 		b.reportError(ctx, c, err)
+		return
+	}
+	if !settings.TracksRent() {
+		b.answer(ctx, c, b.t(c.lang, "finance.rent_off"), true)
+		b.edit(ctx, c, b.t(c.lang, "finance.pay_title"), b.payMenuKeyboard(ctx, c))
 		return
 	}
 	st, err := b.deps.Rent.Upcoming(ctx, c.user, settings, b.now())

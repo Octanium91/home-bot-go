@@ -50,7 +50,8 @@ docker compose logs -f bot
   "port is already allocated".
 
 Open the bot in Telegram and send `/start` — the cold-start wizard walks
-through language, address, rent, meter day, inverter discovery and alerts.
+through language, address, whether the home is rented (and the rent), the
+meters of the home and their day, inverter discovery and alerts.
 
 ## Commands
 
@@ -60,12 +61,12 @@ Russian); the descriptions below are the English ones.
 | Command | Description |
 |---------|-------------|
 | `/start` | start / resume the setup wizard, or show the menu |
-| `/status` | home status: internet, rent, meter readings and every inverter (grid, sun, battery, load, temperature), with a Refresh button |
-| `/pay` | record the rent or a utility bill |
+| `/status` | home status: internet, rent, utilities paid this month, meter readings and every inverter (grid, sun, battery, load, temperature), with a Refresh button |
+| `/pay` | record the rent (a rented home only), the utilities of the month as one total, or a separate utility bill |
 | `/meters` | enter meter readings for the current month (or, one button away, the previous one); photos work here too |
 | `/current_month` | expenses for the current month |
 | `/report [3\|6\|12]` | aggregated report for the last N months (default 3) |
-| `/settings` | change language, time zone, location, rent, the meters of the home and their day, photo recognition (Ollama / Gemini), notify hour, inverters, alerts, event history retention |
+| `/settings` | change language, time zone, location, rent (or none: an own home), the utilities line of the home status, the meters of the home and their day, photo recognition (Ollama / Gemini), notify hour, inverters, alerts, event history retention |
 | `/rescan` | rescan the network for inverters |
 | `/language` | change the interface language |
 | `/reset` | factory reset (with confirmation) |

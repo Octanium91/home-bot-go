@@ -39,7 +39,7 @@ Answer with a single JSON object and nothing else. Fields:
 - "amount": for a receipt, the total amount to pay or paid (look for "Всього до сплати", "До сплати", "Сума", "Итого", "К оплате", "Total") as a number; null otherwise.
 - "currency": "UAH", "USD" or "EUR". The symbols "₴", "грн", "грн." and the word "гривня" mean UAH. null when not visible.
 - "date": the payment or document date as "YYYY-MM-DD"; null when not visible.
-- "category": for a receipt, the utility type: "electricity", "gas", "water", "heating", "internet" or "other"; null for a meter.
+- "category": for a receipt, the utility type: "utilities" for one bill that covers several utilities at once, otherwise "electricity", "gas", "water", "heating", "internet" or "other"; null for a meter.
 - "reading": for a meter, the value shown on the main register as a number. Digits printed in red, in a differently coloured frame or after a comma are decimals: write them after a dot (e.g. 12345.678). null for a receipt.
 - "meter_type": for a meter: "electricity", "gas", "water_cold" (blue), "water_hot" (red), or "heating"; null for a receipt.
 - "confidence": a number from 0 to 1 describing how sure you are about the extracted values.

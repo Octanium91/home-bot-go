@@ -111,7 +111,7 @@ func TestResetDeclinedResumesWizard(t *testing.T) {
 		t.Fatalf("state after declined reset = %q, want onb_address", tb.state(t))
 	}
 	tb.text(t, "Main street 1")
-	tb.expectLast(t, "monthly rent")
+	tb.expectLast(t, "Do you rent this home?")
 	loc, err := tb.db.repos().Locations.Get(context.Background(), tb.user(t).ID)
 	if err != nil || loc.City != "Kyiv" || loc.Address != "Main street 1" {
 		t.Fatalf("location = %+v, %v", loc, err)
@@ -202,7 +202,7 @@ func TestResetDeclinedByCommandsKeepsWizard(t *testing.T) {
 
 	// The city collected before all of this is still there.
 	tb.text(t, "Main street 1")
-	tb.expectLast(t, "monthly rent")
+	tb.expectLast(t, "Do you rent this home?")
 	loc, err := tb.db.repos().Locations.Get(context.Background(), tb.user(t).ID)
 	if err != nil || loc.City != "Kyiv" || loc.Address != "Main street 1" {
 		t.Fatalf("location = %+v, %v", loc, err)

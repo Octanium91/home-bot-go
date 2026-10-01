@@ -17,10 +17,12 @@ const (
 	stOnbLanguage     fsm.State = "onb_language"
 	stOnbCity         fsm.State = "onb_city"
 	stOnbAddress      fsm.State = "onb_address"
+	stOnbRentAsk      fsm.State = "onb_rent_ask"
 	stOnbRentAmount   fsm.State = "onb_rent_amount"
 	stOnbRentCurrency fsm.State = "onb_rent_currency"
 	stOnbRentDay      fsm.State = "onb_rent_day"
 	stOnbRentRemind   fsm.State = "onb_rent_remind"
+	stOnbMeters       fsm.State = "onb_meters"
 	stOnbMeterDay     fsm.State = "onb_meter_day"
 
 	// --- inverter discovery / setup (discovery.go), shared by the wizard
@@ -64,9 +66,9 @@ const (
 // wizard is resumable) and the router re-sends their prompt when a
 // not-yet-onboarded user sends something unrelated.
 var onboardingStates = map[fsm.State]bool{
-	stOnbLanguage: true, stOnbCity: true, stOnbAddress: true,
+	stOnbLanguage: true, stOnbCity: true, stOnbAddress: true, stOnbRentAsk: true,
 	stOnbRentAmount: true, stOnbRentCurrency: true, stOnbRentDay: true,
-	stOnbRentRemind: true, stOnbMeterDay: true, stOnbDiscovery: true,
+	stOnbRentRemind: true, stOnbMeters: true, stOnbMeterDay: true, stOnbDiscovery: true,
 	stOnbInvSerial: true, stOnbInvManualHost: true, stOnbInvManualProtocol: true,
 	stOnbInvPower: true, stOnbInvThreshold: true, stOnbInvAlerts: true,
 }
@@ -172,10 +174,12 @@ func (b *Bot) registerStates() {
 	b.fsm.Register(stOnbLanguage, b.withCall(w.stLanguage))
 	b.fsm.Register(stOnbCity, b.withCall(w.stCity))
 	b.fsm.Register(stOnbAddress, b.withCall(w.stAddress))
+	b.fsm.Register(stOnbRentAsk, b.withCall(w.stRentAsk))
 	b.fsm.Register(stOnbRentAmount, b.withCall(w.stRentAmount))
 	b.fsm.Register(stOnbRentCurrency, b.withCall(w.stRentCurrency))
 	b.fsm.Register(stOnbRentDay, b.withCall(w.stRentDay))
 	b.fsm.Register(stOnbRentRemind, b.withCall(w.stRentRemind))
+	b.fsm.Register(stOnbMeters, b.withCall(w.stMeters))
 	b.fsm.Register(stOnbMeterDay, b.withCall(w.stMeterDay))
 
 	// Inverter discovery and setup (discovery.go), shared with /rescan.

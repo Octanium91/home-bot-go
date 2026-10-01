@@ -111,7 +111,8 @@ func (b *Bot) billNotePrompt(c *call, _ *fsm.Session) (string, *models.InlineKey
 
 // startBill begins the bill dialogue from a command or global callback (no
 // FSM lock held). data may carry recognised values (ocr.go); the currency
-// defaults to the household currency.
+// defaults to the household currency. A category given in data (the
+// utilities total of /pay) skips the category step.
 func (b *Bot) startBill(ctx context.Context, c *call, data map[string]any) {
 	if data == nil {
 		data = map[string]any{}
@@ -119,14 +120,24 @@ func (b *Bot) startBill(ctx context.Context, c *call, data map[string]any) {
 	if cur, _ := data[keyBillCurrency].(string); !domain.Currency(cur).Valid() {
 		data[keyBillCurrency] = string(b.homeCurrency(ctx, c))
 	}
-	if err := b.fsm.Start(ctx, c.user.ID, stBillCategory, data); err != nil {
+	state := stBillCategory
+	if cat, _ := data[keyBillCategory].(string); domain.UtilityCategory(cat).Valid() && !truthy(data[keyBillPrefilled]) {
+		state = stBillAmount
+	}
+	if err := b.fsm.Start(ctx, c.user.ID, state, data); err != nil {
 		b.reportError(ctx, c, err)
 		return
 	}
-	s := &fsm.Session{UserID: c.user.ID, State: stBillCategory, Data: data}
-	text, kb := b.billCategoryPrompt(ctx, c, s)
+	s := &fsm.Session{UserID: c.user.ID, State: state, Data: data}
+	text, kb := b.billPrompt(ctx, c, s, state)
 	b.answer(ctx, c, "", false)
 	b.edit(ctx, c, text, kb)
+}
+
+// truthy reports whether a session value is the boolean true.
+func truthy(v any) bool {
+	t, _ := v.(bool)
+	return t
 }
 
 // billRepeat answers an unexpected input by repeating the current prompt.

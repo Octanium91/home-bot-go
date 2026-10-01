@@ -16,7 +16,7 @@ type HomeSettings struct {
 
 const (
 	sqlSettingsGet = `
-SELECT user_id, rent_amount, rent_currency, rent_day, rent_remind_days,
+SELECT user_id, rent_amount, rent_currency, rent_day, rent_remind_days, rent_enabled, utilities_enabled,
        meter_day, meter_remind_days, notify_hour, history_months, meters,
        ocr_ollama_enabled, ocr_ollama_url, ocr_ollama_model,
        ocr_gemini_enabled, ocr_gemini_key, ocr_gemini_model, updated_at
@@ -27,13 +27,16 @@ SELECT user_id, rent_amount, rent_currency, rent_day, rent_remind_days,
 INSERT INTO home_settings (user_id, rent_amount, rent_currency, rent_day, rent_remind_days,
                            meter_day, meter_remind_days, notify_hour, history_months, meters,
                            ocr_ollama_enabled, ocr_ollama_url, ocr_ollama_model,
-                           ocr_gemini_enabled, ocr_gemini_key, ocr_gemini_model)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+                           ocr_gemini_enabled, ocr_gemini_key, ocr_gemini_model,
+                           rent_enabled, utilities_enabled)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
 ON CONFLICT (user_id) DO UPDATE
    SET rent_amount        = EXCLUDED.rent_amount,
        rent_currency      = EXCLUDED.rent_currency,
        rent_day           = EXCLUDED.rent_day,
        rent_remind_days   = EXCLUDED.rent_remind_days,
+       rent_enabled       = EXCLUDED.rent_enabled,
+       utilities_enabled  = EXCLUDED.utilities_enabled,
        meter_day          = EXCLUDED.meter_day,
        meter_remind_days  = EXCLUDED.meter_remind_days,
        notify_hour        = EXCLUDED.notify_hour,
@@ -58,7 +61,7 @@ func (r *HomeSettings) Get(ctx context.Context, userID int64) (*domain.HomeSetti
 	)
 	o := &s.OCR
 	err := r.pool.QueryRow(ctx, sqlSettingsGet, userID).Scan(
-		&s.UserID, &s.RentAmount, &s.RentCurrency, &s.RentDay, &s.RentRemindDays,
+		&s.UserID, &s.RentAmount, &s.RentCurrency, &s.RentDay, &s.RentRemindDays, &s.RentEnabled, &s.UtilitiesEnabled,
 		&s.MeterDay, &s.MeterRemindDays, &s.NotifyHour, &s.HistoryMonths, &meters,
 		&o.OllamaEnabled, &o.OllamaURL, &o.OllamaModel,
 		&o.GeminiEnabled, &o.GeminiKey, &o.GeminiModel, &s.UpdatedAt,
@@ -96,6 +99,7 @@ func (r *HomeSettings) Upsert(ctx context.Context, s *domain.HomeSettings) error
 		s.MeterDay, s.MeterRemindDays, s.NotifyHour, history, meters,
 		o.OllamaEnabled, o.OllamaURL, o.OllamaModel,
 		o.GeminiEnabled, o.GeminiKey, o.GeminiModel,
+		s.RentEnabled, s.UtilitiesEnabled,
 	).Scan(&s.UpdatedAt)
 	if err != nil {
 		return wrapErr("upsert home settings", err)
