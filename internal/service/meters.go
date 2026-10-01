@@ -172,6 +172,72 @@ func (m *Meters) IsSubmitted(ctx context.Context, userID int64, p domain.Period)
 	return ok, nil
 }
 
+// MeterStatus describes the submission of the readings of one period.
+type MeterStatus struct {
+	// Period is the month the readings belong to.
+	Period domain.Period
+	// DueDate is local midnight of the submission day.
+	DueDate time.Time
+	// Submitted is true once the readings were confirmed as submitted.
+	Submitted bool
+	// DaysOverdue counts the days since DueDate while the readings are not
+	// submitted (0 otherwise); DaysUntilDue the days until DueDate (0 on the
+	// day and after).
+	DaysOverdue  int
+	DaysUntilDue int
+}
+
+// DueToday reports whether the readings are due today and not submitted.
+func (s *MeterStatus) DueToday() bool {
+	return !s.Submitted && s.DaysOverdue == 0 && s.DaysUntilDue == 0
+}
+
+// Upcoming returns the readings the user should care about now: the previous
+// month while its readings are overdue, otherwise the current month. Like the
+// rent (Rent.Applicable) a period whose submission day lies before the day
+// the user registered is not tracked: it is never overdue, and when that is
+// the current month the next one is shown instead.
+func (m *Meters) Upcoming(ctx context.Context, user *domain.User, settings *domain.HomeSettings, now time.Time) (*MeterStatus, error) {
+	if user == nil || settings == nil {
+		return nil, invalid(ReasonUser)
+	}
+	loc := user.Location()
+	today := startOfDay(now, loc)
+	tracked := func(due time.Time) bool {
+		if user.CreatedAt.IsZero() {
+			return true
+		}
+		registered := startOfDay(user.CreatedAt, loc)
+		return registered.After(today) || daysBetween(registered, due) >= 0
+	}
+	status := func(p domain.Period) (*MeterStatus, error) {
+		submitted, err := m.IsSubmitted(ctx, user.ID, p)
+		if err != nil {
+			return nil, err
+		}
+		st := &MeterStatus{Period: p, DueDate: settings.MeterDueDate(p, loc), Submitted: submitted}
+		switch d := daysBetween(today, st.DueDate); {
+		case d > 0:
+			st.DaysUntilDue = d
+		case d < 0 && !submitted && tracked(st.DueDate):
+			st.DaysOverdue = -d
+		}
+		return st, nil
+	}
+
+	cur := domain.PeriodOf(now.In(loc))
+	if prev := cur.Prev(); tracked(settings.MeterDueDate(prev, loc)) {
+		st, err := status(prev)
+		if err != nil || st.DaysOverdue > 0 {
+			return st, err
+		}
+	}
+	if tracked(settings.MeterDueDate(cur, loc)) {
+		return status(cur)
+	}
+	return status(cur.Next())
+}
+
 // DueDate returns local midnight of the meter submission day of p in loc
 // (settings.MeterDay clamped into the month; 31 means the last day).
 func (m *Meters) DueDate(settings *domain.HomeSettings, p domain.Period, loc *time.Location) time.Time {

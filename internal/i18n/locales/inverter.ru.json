@@ -24,6 +24,7 @@
   "inverter.alert.online": "🟢 {{.Name}} снова на связи. Батарея {{.SOC}}%.",
 
   "inverter.status.title": "🔌 {{.Name}} ({{.Address}})",
+  "inverter.status.name": "🔌 {{.Name}}",
   "inverter.status.no_data": "Телеметрии пока нет.",
   "inverter.status.online": "🟢 На связи",
   "inverter.status.offline": "🔴 Не отвечает",

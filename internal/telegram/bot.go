@@ -233,6 +233,7 @@ func newBot(cfg *config.Config, deps Deps, a api) *Bot {
 // returns nil on cancellation.
 func (b *Bot) Run(ctx context.Context) error {
 	b.setCommands(ctx)
+	b.refreshChatCommands(ctx)
 	if me, err := b.api.GetMe(ctx); err != nil {
 		b.log.Warn("telegram: getMe failed (token or network problem?)", "err", err)
 	} else {

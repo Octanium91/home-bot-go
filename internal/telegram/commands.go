@@ -48,6 +48,7 @@ const (
 	cbMtr           = "mtr:"      // + <meter> | done | cancel
 	cbOCR           = "ocr:"      // + save | edit | cancel | meter:<meter>
 	cbReset         = "reset:"    // + yes | no
+	cbHomePrefix    = "home:"     // + refresh (the /status home status)
 	cbOnbLang       = "onb:lang:" // + language code
 	cbOnbCur        = "onb:cur:"  // + currency
 	cbOnbMeterLast  = "onb:mday:last"
@@ -238,6 +239,23 @@ func (b *Bot) cbLanguage(ctx context.Context, c *call, code string) {
 	b.dropKeyboard(ctx, c)
 	if _, err := b.sendMarkup(ctx, c.chatID, b.t(lang, "bot.lang.changed"), b.mainMenu(lang)); err != nil {
 		b.log.Warn("telegram: send language confirmation", "chat", c.chatID, "err", err)
+	}
+}
+
+// refreshChatCommands publishes again the chat-scoped command list of every
+// onboarded user (set when they chose their language, and preferred by
+// Telegram over the per-language lists), so that new command descriptions
+// reach them after an update.
+func (b *Bot) refreshChatCommands(ctx context.Context) {
+	users, err := b.deps.Repos.Users.ListOnboarded(ctx)
+	if err != nil {
+		b.log.Warn("telegram: list users for the command menu", "err", err)
+		return
+	}
+	for _, u := range users {
+		if u.ChatID != 0 {
+			b.setChatCommands(ctx, u.ChatID, u.Lang())
+		}
 	}
 }
 

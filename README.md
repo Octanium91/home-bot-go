@@ -56,7 +56,7 @@ Russian); the descriptions below are the English ones.
 | Command | Description |
 |---------|-------------|
 | `/start` | start / resume the setup wizard, or show the menu |
-| `/status` | live inverter status (Refresh / Settings buttons) |
+| `/status` | home status: internet, rent, meter readings and every inverter (grid, sun, battery, load, temperature), with a Refresh button |
 | `/pay` | record the rent or a utility bill |
 | `/meters` | enter meter readings for the current month |
 | `/current_month` | expenses for the current month |

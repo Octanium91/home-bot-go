@@ -176,3 +176,62 @@ func TestMetersDueDates(t *testing.T) {
 		t.Fatalf("RemindDate crossing month = %v", rd)
 	}
 }
+
+func TestMetersUpcoming(t *testing.T) {
+	kyiv, _ := time.LoadLocation("Europe/Kyiv")
+	at := func(month time.Month, day int) time.Time { return time.Date(2026, month, day, 14, 0, 0, 0, kyiv) }
+	jan1 := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name       string
+		registered time.Time
+		meterDay   int
+		now        time.Time
+		submitted  []time.Month
+		want       MeterStatus // DueDate checked through its day only
+		dueDay     int
+	}{
+		{name: "previous month overdue", registered: jan1, meterDay: 31, now: at(time.March, 10),
+			want: MeterStatus{Period: domain.Period{Year: 2026, Month: time.February}, DaysOverdue: 10}, dueDay: 28},
+		{name: "previous submitted: current due", registered: jan1, meterDay: 31, now: at(time.March, 10), submitted: []time.Month{time.February},
+			want: MeterStatus{Period: domain.Period{Year: 2026, Month: time.March}, DaysUntilDue: 21}, dueDay: 31},
+		{name: "current overdue", registered: jan1, meterDay: 20, now: at(time.March, 25), submitted: []time.Month{time.February},
+			want: MeterStatus{Period: domain.Period{Year: 2026, Month: time.March}, DaysOverdue: 5}, dueDay: 20},
+		{name: "current submitted", registered: jan1, meterDay: 20, now: at(time.March, 25), submitted: []time.Month{time.February, time.March},
+			want: MeterStatus{Period: domain.Period{Year: 2026, Month: time.March}, Submitted: true}, dueDay: 20},
+		{name: "due today", registered: jan1, meterDay: 10, now: at(time.March, 10), submitted: []time.Month{time.February},
+			want: MeterStatus{Period: domain.Period{Year: 2026, Month: time.March}}, dueDay: 10},
+		// Registered after this month's day: it is not tracked, next month shows.
+		{name: "registered after the day", registered: at(time.March, 22), meterDay: 20, now: at(time.March, 25),
+			want: MeterStatus{Period: domain.Period{Year: 2026, Month: time.April}, DaysUntilDue: 26}, dueDay: 20},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			repos := newRepos()
+			user := seedUserRegistered(t, repos, "Europe/Kyiv", tc.registered)
+			meters := NewMeters(repos)
+			for _, m := range tc.submitted {
+				p := domain.Period{Year: 2026, Month: m}
+				if _, err := meters.Record(ctx, user.ID, p, domain.MeterGas, 1, "", ""); err != nil {
+					t.Fatal(err)
+				}
+				if err := meters.ConfirmSubmitted(ctx, user.ID, p, tc.now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			settings := domain.DefaultHomeSettings(user.ID)
+			settings.MeterDay = tc.meterDay
+			st, err := meters.Upcoming(ctx, user, settings, tc.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st.Period != tc.want.Period || st.Submitted != tc.want.Submitted || st.DaysOverdue != tc.want.DaysOverdue ||
+				st.DaysUntilDue != tc.want.DaysUntilDue || st.DueDate.Day() != tc.dueDay {
+				t.Errorf("Upcoming = %+v, want %+v (due day %d)", st, tc.want, tc.dueDay)
+			}
+			if wantToday := tc.name == "due today"; st.DueToday() != wantToday {
+				t.Errorf("DueToday = %v, want %v", st.DueToday(), wantToday)
+			}
+		})
+	}
+}

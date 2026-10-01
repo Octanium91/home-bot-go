@@ -192,8 +192,17 @@ func (r *memJournal) Add(_ context.Context, e *domain.JournalEntry) error {
 	return nil
 }
 
-func (r *memJournal) List(context.Context, int64, time.Time, time.Time) ([]*domain.JournalEntry, error) {
-	return nil, nil
+func (r *memJournal) List(_ context.Context, userID int64, from, to time.Time) ([]*domain.JournalEntry, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []*domain.JournalEntry
+	for _, e := range r.entries {
+		if (e.UserID == userID || e.UserID == 0) && !e.OccurredAt.Before(from) && e.OccurredAt.Before(to) {
+			cp := e
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
 }
 
 func (r *memJournal) Prune(context.Context, time.Time) (int64, error) { return 0, nil }

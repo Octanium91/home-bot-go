@@ -121,6 +121,53 @@ func formatStatusAt(tr *i18n.Translator, lang domain.Language, inv *domain.Inver
 	return strings.TrimRight(b.String(), "\n")
 }
 
+// FormatBrief renders the short block of an inverter in the home status:
+// its name, then grid, sun, battery, house load and temperature, or why
+// there is nothing to show (no sample yet, not answering). It reuses the
+// "inverter.status." lines of FormatStatus; now is the moment "last seen N
+// ago" counts from.
+func FormatBrief(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, st *domain.InverterState, now time.Time) string {
+	lines := []string{tr.T(lang, "inverter.status.name", map[string]any{"Name": displayName(inv)})}
+	add := func(id string, data map[string]any) { lines = append(lines, tr.T(lang, id, data)) }
+	switch {
+	case st == nil || (st.Last == nil && st.ConsecutiveErrors == 0):
+		// Not polled yet (just added, or the bot just started).
+		add("inverter.status.no_data", nil)
+		return strings.Join(lines, "\n")
+	case !st.Online || st.Last == nil:
+		add("inverter.status.offline", nil)
+		if st.LastSeenAt == nil {
+			add("inverter.status.never_seen", nil)
+		} else {
+			add("inverter.status.last_seen", map[string]any{"Ago": HumanDuration(tr, lang, now.Sub(*st.LastSeenAt))})
+		}
+		return strings.Join(lines, "\n")
+	}
+	t := st.Last
+	switch {
+	case !t.GridPresent:
+		add("inverter.status.grid_off", nil)
+	case t.GridPowerW > 0:
+		add("inverter.status.grid_import", map[string]any{"Power": t.GridPowerW})
+	case t.GridPowerW < 0:
+		add("inverter.status.grid_export", map[string]any{"Power": -t.GridPowerW})
+	default:
+		add("inverter.status.grid_on", nil)
+	}
+	add("inverter.status.pv", map[string]any{"Power": t.PVPowerW})
+	switch {
+	case t.BatteryPowerW > chargeThresholdW:
+		add("inverter.status.battery_charging", map[string]any{"SOC": t.BatterySOC, "Power": t.BatteryPowerW})
+	case t.BatteryPowerW < dischargeThresholdW:
+		add("inverter.status.battery_discharging", map[string]any{"SOC": t.BatterySOC, "Power": -t.BatteryPowerW})
+	default:
+		add("inverter.status.battery_idle", map[string]any{"SOC": t.BatterySOC})
+	}
+	add("inverter.status.load", map[string]any{"Power": t.LoadPowerW})
+	add("inverter.status.temp", map[string]any{"Temp": formatFloat(t.TempC)})
+	return strings.Join(lines, "\n")
+}
+
 // displayName returns the label used for an inverter in messages: the user
 // facing name, or the model / address when the name is empty.
 func displayName(inv *domain.Inverter) string {

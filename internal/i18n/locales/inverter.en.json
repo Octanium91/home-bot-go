@@ -24,6 +24,7 @@
   "inverter.alert.online": "🟢 {{.Name}} is online again. Battery {{.SOC}}%.",
 
   "inverter.status.title": "🔌 {{.Name}} ({{.Address}})",
+  "inverter.status.name": "🔌 {{.Name}}",
   "inverter.status.no_data": "No telemetry yet.",
   "inverter.status.online": "🟢 Online",
   "inverter.status.offline": "🔴 Offline",

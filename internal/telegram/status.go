@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -11,30 +12,202 @@ import (
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/inverter/monitor"
+	"github.com/Octanium91/home-bot-go/internal/service"
 )
 
 // refreshTimeout bounds one on-demand inverter read triggered by the
 // "Refresh" button (the monitor serialises it through the poller).
 const refreshTimeout = 30 * time.Second
 
-// cmdStatus lists every inverter with its current monitor state. Each
-// message carries a "Refresh" button (domain.CBInverterStatus + id, the same
-// button alerts use) and a shortcut to the inverter settings.
+// lastOutageWindow is how far back the home status looks for the last
+// connection outage in the journal.
+const lastOutageWindow = 30 * 24 * time.Hour
+
+// cmdStatus shows the home status (homeStatus).
 func (b *Bot) cmdStatus(ctx context.Context, c *call) {
-	invs, err := b.deps.Inverters.List(ctx, c.user.ID)
+	text, kb, err := b.homeStatus(ctx, c, false)
 	if err != nil {
 		b.reportError(ctx, c, err)
 		return
 	}
-	if len(invs) == 0 {
-		b.reply(ctx, c, b.t(c.lang, "bot.status.no_inverters"),
-			keyboard(row(btn(b.t(c.lang, "bot.invset.btn_rescan"), cbInv+"rescan"))))
+	b.reply(ctx, c, text, kb)
+}
+
+// cbHome handles "home:refresh": every inverter is read afresh, then the home
+// status replaces the message.
+func (b *Bot) cbHome(ctx context.Context, c *call, arg string) {
+	if arg != "refresh" {
+		b.answer(ctx, c, b.t(c.lang, "core.invalid_choice"), false)
 		return
 	}
-	for _, inv := range invs {
-		st, _ := b.deps.Monitor.State(inv.ID)
-		b.reply(ctx, c, b.statusText(c, inv, st, ""), b.statusKeyboard(c.lang, inv.ID))
+	// Answer right away: the reads may take up to refreshTimeout each.
+	b.answer(ctx, c, "", false)
+	b.typing(ctx, c.chatID)
+	text, kb, err := b.homeStatus(ctx, c, true)
+	if err != nil {
+		b.reportError(ctx, c, err)
+		return
 	}
+	b.edit(ctx, c, text, kb)
+}
+
+// homeStatus renders the status of the home: the connection, the rent and
+// the meter readings of the period that matters now, then a short block per
+// inverter (grid, sun, battery, load, temperature). With refresh every
+// enabled inverter is read first; a failed read is noted under it.
+func (b *Bot) homeStatus(ctx context.Context, c *call, refresh bool) (string, *models.InlineKeyboardMarkup, error) {
+	lang, now := c.lang, b.now()
+	settings, err := b.deps.Home.Settings(ctx, c.user.ID)
+	if err != nil {
+		return "", nil, err
+	}
+	invs, err := b.deps.Inverters.List(ctx, c.user.ID)
+	if err != nil {
+		return "", nil, err
+	}
+
+	lines := []string{b.t(lang, "bot.home.title"), "", b.internetLine(ctx, c, now)}
+	if settings.RentAmount > 0 {
+		rent, err := b.homeRent(ctx, c, settings, now)
+		if err != nil {
+			return "", nil, err
+		}
+		lines = append(lines, b.rentLine(lang, rent))
+	}
+	meters, err := b.deps.Meters.Upcoming(ctx, c.user, settings, now)
+	if err != nil {
+		return "", nil, err
+	}
+	lines = append(lines, b.metersLine(lang, meters))
+
+	if len(invs) == 0 {
+		lines = append(lines, "", b.t(lang, "bot.status.no_inverters"))
+	}
+	for _, inv := range invs {
+		note := ""
+		if refresh && inv.Enabled {
+			rctx, cancel := context.WithTimeout(ctx, refreshTimeout)
+			_, rerr := b.deps.Monitor.Refresh(rctx, inv.ID)
+			cancel()
+			if rerr != nil && !errors.Is(rerr, domain.ErrNotFound) {
+				b.log.Debug("telegram: inverter refresh failed", "inverter", inv.ID, "err", rerr)
+				note = b.t(lang, "bot.status.refresh_failed", map[string]any{"Error": b.errorMessage(lang, rerr)})
+			}
+		}
+		st, _ := b.deps.Monitor.State(inv.ID)
+		lines = append(lines, "", monitor.FormatBrief(b.tr, lang, inv, st, now))
+		if !inv.Enabled {
+			lines = append(lines, b.t(lang, "bot.home.paused"))
+		}
+		if note != "" {
+			lines = append(lines, note)
+		}
+	}
+	lines = append(lines, "", b.t(lang, "bot.status.updated_at", map[string]any{
+		"Time": now.In(c.user.Location()).Format("15:04:05"),
+	}))
+
+	rows := [][]models.InlineKeyboardButton{row(btn(b.t(lang, "bot.status.btn_refresh"), cbHomePrefix+"refresh"))}
+	if len(invs) == 0 {
+		rows = append(rows, row(btn(b.t(lang, "bot.invset.btn_rescan"), cbInv+"rescan")))
+	}
+	return strings.Join(lines, "\n"), keyboard(rows...), nil
+}
+
+// internetLine says that the bot is online (otherwise the status would not
+// arrive) and, from the journal, when the connection to Telegram last
+// dropped within lastOutageWindow.
+func (b *Bot) internetLine(ctx context.Context, c *call, now time.Time) string {
+	if j := b.deps.Repos.Journal; j != nil {
+		entries, err := j.List(ctx, c.user.ID, now.Add(-lastOutageWindow), now.Add(time.Second))
+		if err != nil {
+			b.log.Warn("telegram: read the journal for the home status", "err", err)
+		}
+		for i := len(entries) - 1; i >= 0; i-- {
+			e := entries[i]
+			if e.Type != domain.EntryTelegramOnline {
+				continue
+			}
+			minutes := detailInt(e.Details["minutes"])
+			since, perr := time.Parse(time.RFC3339, fmt.Sprint(e.Details["since"]))
+			if perr != nil {
+				since = e.OccurredAt.Add(-time.Duration(minutes) * time.Minute)
+			}
+			return b.t(c.lang, "bot.home.internet_last", map[string]any{
+				"When":     b.clock(c.lang, c.user.Location(), since),
+				"Duration": monitor.HumanDuration(b.tr, c.lang, time.Duration(minutes)*time.Minute),
+			})
+		}
+	}
+	return b.t(c.lang, "bot.home.internet")
+}
+
+// homeRent picks the rent period of the home status: the previous month while
+// it is overdue, otherwise the current month, paid or not (unlike
+// Rent.Upcoming, which moves on to the next unpaid month for /pay), or the
+// next one when the current month fell due before the user registered.
+func (b *Bot) homeRent(ctx context.Context, c *call, settings *domain.HomeSettings, now time.Time) (*service.Status, error) {
+	cur := domain.PeriodOf(now.In(c.user.Location()))
+	prev, err := b.deps.Rent.Status(ctx, c.user, settings, cur.Prev(), now)
+	if err != nil || prev.Overdue() {
+		return prev, err
+	}
+	st, err := b.deps.Rent.Status(ctx, c.user, settings, cur, now)
+	if err != nil || !st.NotApplicable {
+		return st, err
+	}
+	return b.deps.Rent.Status(ctx, c.user, settings, cur.Next(), now)
+}
+
+// rentLine renders the rent of the period that matters now.
+func (b *Bot) rentLine(lang domain.Language, st *service.Status) string {
+	data := map[string]any{
+		"Period": b.periodName(lang, st.Period),
+		"Date":   b.formatDate(lang, st.DueDate),
+		"Amount": st.Amount.String(),
+	}
+	switch {
+	case st.Paid:
+		return b.t(lang, "bot.home.rent_paid", data)
+	case st.Overdue():
+		return b.n(lang, "bot.home.rent_overdue", st.DaysOverdue, data)
+	case st.DaysUntilDue > 0:
+		return b.n(lang, "bot.home.rent_due", st.DaysUntilDue, data)
+	default:
+		return b.t(lang, "bot.home.rent_today", data)
+	}
+}
+
+// metersLine renders the meter readings of the period that matters now.
+func (b *Bot) metersLine(lang domain.Language, st *service.MeterStatus) string {
+	data := map[string]any{
+		"Period": b.periodName(lang, st.Period),
+		"Date":   b.formatDate(lang, st.DueDate),
+	}
+	switch {
+	case st.Submitted:
+		return b.t(lang, "bot.home.meters_submitted", data)
+	case st.DaysOverdue > 0:
+		return b.n(lang, "bot.home.meters_overdue", st.DaysOverdue, data)
+	case st.DaysUntilDue > 0:
+		return b.n(lang, "bot.home.meters_due", st.DaysUntilDue, data)
+	default:
+		return b.t(lang, "bot.home.meters_today", data)
+	}
+}
+
+// detailInt reads a whole number from journal details, which hold float64
+// after a round trip through JSONB.
+func detailInt(v any) int {
+	switch n := v.(type) {
+	case int:
+		return n
+	case int64:
+		return int(n)
+	case float64:
+		return int(n)
+	}
+	return 0
 }
 
 // statusText renders the monitor summary plus an "updated at" line, which

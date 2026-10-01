@@ -92,6 +92,7 @@ func (b *Bot) registerCallbacks() {
 	b.callbacks.add(cbSet, b.cbSettings, false)
 	b.callbacks.add(cbInv, b.cbInverter, false)
 	b.callbacks.add(cbReport, b.cbReport, false)
+	b.callbacks.add(cbHomePrefix, b.cbHome, false)
 
 	// Registration point for the finance handlers (pay:, mtr:, ocr:, ...).
 	b.registerFinanceCallbacks()

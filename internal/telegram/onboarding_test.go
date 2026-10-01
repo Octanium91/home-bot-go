@@ -569,7 +569,7 @@ func TestStatusAndRescan(t *testing.T) {
 	tb.text(t, "/cancel")
 	tb.expectLast(t, "Cancelled")
 
-	// /status renders the monitor state with Refresh + Settings buttons.
+	// /status shows the home status with the inverter block and Refresh.
 	now := tb.now()
 	tb.mon.states[invs[0].ID] = &domain.InverterState{
 		InverterID: invs[0].ID, Initialized: true, Online: true, LastSeenAt: &now,
@@ -578,23 +578,23 @@ func TestStatusAndRescan(t *testing.T) {
 	tb.api.reset()
 	tb.text(t, "/status")
 	status := tb.expectLast(t, "Updated 14:00:00") // 12:00 UTC in Europe/Kyiv (UTC+2 in March)
-	if !status.hasButton(domain.CBInverterStatus+"1") || !status.hasButton(cbInv+"menu:1") {
-		t.Fatalf("status buttons = %v", status.inlineData())
+	if got := status.inlineData(); len(got) != 1 || got[0] != cbHomePrefix+"refresh" {
+		t.Fatalf("status buttons = %v", got)
 	}
-	if !strings.Contains(status.text, "78") {
-		t.Errorf("status text should include the SOC: %q", status.text)
+	if !strings.Contains(status.text, "🔋 Battery: 78%, charging 1500 W") {
+		t.Errorf("status text should include the battery: %q", status.text)
 	}
-	// Refresh button edits the message.
-	tb.press(t, status.messageID, domain.CBInverterStatus+"1")
+	// Refresh reads the inverters again and edits the message.
+	tb.press(t, status.messageID, cbHomePrefix+"refresh")
 	refreshed := tb.api.last()
 	if !refreshed.edit || !strings.Contains(refreshed.text, "Updated") {
 		t.Errorf("refresh should edit the status message: %+v", refreshed)
 	}
-	// Refresh failure is reported inline.
+	// A failed read is noted under the inverter.
 	tb.mon.refreshErr = domain.ErrDeviceUnreachable
-	tb.press(t, status.messageID, domain.CBInverterStatus+"1")
+	tb.press(t, status.messageID, cbHomePrefix+"refresh")
 	tb.expectLast(t, "Could not read the device")
-	// Unknown inverter id.
+	// The per-inverter Status button of the alerts still refuses unknown ids.
 	tb.press(t, status.messageID, domain.CBInverterStatus+"999")
 	if got := tb.api.answers[len(tb.api.answers)-1]; !strings.Contains(got, "Not found") {
 		t.Errorf("unknown inverter answered %q", got)

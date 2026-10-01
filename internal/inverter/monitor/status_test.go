@@ -195,3 +195,28 @@ func TestDisplayName(t *testing.T) {
 		t.Errorf("nil = %q", got)
 	}
 }
+
+func TestFormatBrief(t *testing.T) {
+	tr := newTestTranslator(t)
+	now := time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)
+	seen := now.Add(-5 * time.Minute)
+	cases := []struct {
+		name string
+		st   *domain.InverterState
+		want string
+	}{
+		{"no state", nil, "🔌 Garage\nNo telemetry yet."},
+		{"not polled yet", &domain.InverterState{}, "🔌 Garage\nNo telemetry yet."},
+		{"live", &domain.InverterState{Online: true, LastSeenAt: &now, Last: &domain.Telemetry{
+			GridPresent: true, GridPowerW: -1200, PVPowerW: 4000, BatterySOC: 90, BatteryPowerW: -600, LoadPowerW: 2200, TempC: 47.5}},
+			"🔌 Garage\n⚡ Grid: on, exporting 1200 W\n☀️ Solar: 4000 W\n🔋 Battery: 90%, discharging 600 W\n🏠 Load: 2200 W\n🌡 Temperature: 47.5 °C"},
+		// Offline: the old sample is not shown as if it were current.
+		{"offline", &domain.InverterState{Online: false, ConsecutiveErrors: 3, LastSeenAt: &seen, Last: &domain.Telemetry{BatterySOC: 50}},
+			"🔌 Garage\n🔴 Offline\nLast seen 5 min ago."},
+	}
+	for _, tc := range cases {
+		if got := FormatBrief(tr, domain.LangEN, testInverter(), tc.st, now); got != tc.want {
+			t.Errorf("%s:\n%s\nwant\n%s", tc.name, got, tc.want)
+		}
+	}
+}

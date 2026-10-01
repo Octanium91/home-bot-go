@@ -339,3 +339,26 @@ than the longest retention of any user. Payments and meter readings are
 records, not history, and are never pruned. An entry outlives its inverter
 (`inverter_id` becomes NULL); deleting the user (`/reset`) deletes their
 entries.
+
+## 12. Home status (`/status`, `internal/telegram/status.go`)
+
+One message with the state of the home, refreshed in place by its button
+(`home:refresh`, which first reads every enabled inverter through
+`Monitor.Refresh`):
+
+* **Internet**: always "online" (the answer would not arrive otherwise),
+  with the last Telegram outage of the past 30 days from the journal.
+* **Rent** (skipped when the rent is 0): the previous month while it is
+  overdue, otherwise the current month whether paid or not (unlike
+  `Rent.Upcoming`, which moves on to the next unpaid month for `/pay`), the
+  next one when the current month fell due before the user registered:
+  paid / due in N days / due today / N days overdue.
+* **Meter readings**: the period of `Meters.Upcoming` (the previous month
+  while overdue, otherwise the current one; a month whose day lies before
+  the user registered is not tracked): submitted / due / overdue.
+* **Inverters**: one `monitor.FormatBrief` block each (name, grid, sun,
+  battery, load, temperature; "offline, last seen" instead of stale values),
+  "paused" for disabled ones, a note when the refresh read failed.
+
+The detailed card of one inverter (`monitor.FormatStatus`) stays behind the
+Status button of the alerts (`inv:status:<id>`) and in the inverter menu.
