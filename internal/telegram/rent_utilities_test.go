@@ -11,6 +11,7 @@ import (
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/fsm"
+	"github.com/Octanium91/home-bot-go/internal/ocr"
 )
 
 // finishScanWithoutInverter waits for the onboarding scan and skips the
@@ -143,8 +144,8 @@ func TestOnboardingMeterPicks(t *testing.T) {
 	tb.text(t, "Kyiv")
 	tb.text(t, "Main street 1")
 	tb.press(t, tb.api.last().messageID, cbOnbRent+"yes")
-	tb.text(t, "0")
-	tb.expectLast(t, "valid amount")
+	tb.text(t, "twelve")
+	tb.expectLast(t, "valid number")
 	tb.text(t, "12000")
 	tb.press(t, tb.api.last().messageID, cbOnbCur+"UAH")
 	tb.text(t, "5")
@@ -197,7 +198,7 @@ func TestPayUtilitiesTotal(t *testing.T) {
 		t.Fatalf("pay menu = %v", menu.inlineData())
 	}
 	tb.press(t, menu.messageID, cbPay+"total")
-	tb.expectLast(t, "amount of the Utilities (total) bill for February 2026 in UAH")
+	tb.expectLast(t, "Utilities (total) for February 2026: enter the amount in UAH")
 	if tb.state(t) != string(stBillAmount) {
 		t.Fatalf("state = %q, want the amount right away", tb.state(t))
 	}
@@ -269,19 +270,61 @@ func TestRentSwitch(t *testing.T) {
 		t.Fatalf("settings = %+v", st)
 	}
 
-	// An owned home without an amount is asked for it.
+	// An owned home without an amount is asked for it, its due day and the
+	// reminder, and switched on with them.
 	tb.setSettings(t, func(s *domain.HomeSettings) { s.RentEnabled, s.RentAmount = false, 0 })
 	tb.press(t, off.messageID, cbSet+"rent:toggle")
-	tb.expectLast(t, "Enter the new monthly rent amount")
+	tb.expectLast(t, "The home is rented: enter the monthly rent in UAH")
+	tb.text(t, "0")
+	tb.expectLast(t, "valid amount")
 	tb.text(t, "9000")
-	if st, _ = tb.deps.Home.Settings(context.Background(), tb.user(t).ID); !st.RentEnabled || st.RentAmount != 900000 {
-		t.Fatalf("settings after the amount = %+v", st)
+	tb.expectLast(t, "Enter the rent due day")
+	if st, _ = tb.deps.Home.Settings(context.Background(), tb.user(t).ID); st.RentEnabled {
+		t.Fatal("the rent is switched on once everything is known")
+	}
+	tb.text(t, "7")
+	tb.expectLast(t, "How many days before the due date")
+	tb.text(t, "2")
+	tb.expectLast(t, "💰 Rent: 9000.00 UAH")
+	st, _ = tb.deps.Home.Settings(context.Background(), tb.user(t).ID)
+	if !st.RentEnabled || st.RentAmount != 900000 || st.RentDay != 7 || st.RentRemindDays != 2 || tb.state(t) != "" {
+		t.Fatalf("settings after the rent was switched on = %+v (state %q)", st, tb.state(t))
 	}
 	// A rent of 0 is no rent.
 	tb.press(t, off.messageID, cbSet+"rent:amount")
 	tb.text(t, "0")
 	if st, _ = tb.deps.Home.Settings(context.Background(), tb.user(t).ID); st.RentEnabled {
 		t.Fatalf("a rent of 0 must switch the rent off: %+v", st)
+	}
+}
+
+// TestOnboardingRentStepOwned: the rent step of the wizard can still say
+// that the home is not rented, by its button or with a rent of 0.
+func TestOnboardingRentStepOwned(t *testing.T) {
+	for _, viaButton := range []bool{true, false} {
+		tb := newTestBot(t)
+		tb.text(t, "/start")
+		tb.press(t, tb.api.last().messageID, cbOnbLang+"en")
+		tb.text(t, "Kyiv")
+		tb.text(t, "Main street 1")
+		tb.press(t, tb.api.last().messageID, cbOnbRent+"yes")
+		amount := tb.expectLast(t, "How much is your monthly rent")
+		if !amount.hasButton(cbOnbRent + "no") {
+			t.Fatalf("rent step buttons = %v", amount.inlineData())
+		}
+		if viaButton {
+			tb.press(t, amount.messageID, cbOnbRent+"no")
+		} else {
+			tb.text(t, "0")
+		}
+		cur := tb.expectLast(t, "In which currency do you pay the utilities")
+		tb.press(t, cur.messageID, cbOnbCur+"UAH")
+		tb.press(t, tb.api.last().messageID, cbOnbMtr+"done")
+		tb.press(t, tb.api.last().messageID, cbOnbMeterLast)
+		st, err := tb.deps.Home.Settings(context.Background(), tb.user(t).ID)
+		if err != nil || st.RentEnabled || st.RentAmount != 0 {
+			t.Errorf("button %v: settings = %+v, %v", viaButton, st, err)
+		}
 	}
 }
 
@@ -314,5 +357,18 @@ func TestWizardSessionDefaults(t *testing.T) {
 	s.Data[keyMeters] = []any{}
 	if m := wizardMeters(s); m == nil || len(m) != 0 {
 		t.Errorf("no meters = %#v", m)
+	}
+}
+
+// utilityBill is a bill for February that lists four services.
+func utilityBill(total float64) *ocr.Extraction {
+	return &ocr.Extraction{
+		Kind: ocr.KindReceipt, Amount: f64(total), Currency: "UAH", Period: "2026-02", Confidence: 0.9,
+		Items: []ocr.Item{
+			{Name: "Електроенергія", Category: "electricity", Amount: 512.4},
+			{Name: "Водопостачання", Category: "water", Amount: 230.1},
+			{Name: "Газ", Category: "gas", Amount: 180},
+			{Name: "Вивіз сміття", Category: "other", Amount: 120},
+		},
 	}
 }

@@ -39,16 +39,20 @@ const (
 	stResetConfirm fsm.State = "reset_confirm"
 
 	// --- /settings text inputs (settings.go) ------------------------------
-	stSettingsCity        fsm.State = "settings_city"
-	stSettingsAddress     fsm.State = "settings_address"
-	stSettingsRentAmount  fsm.State = "settings_rent_amount"
-	stSettingsRentDay     fsm.State = "settings_rent_day"
-	stSettingsRentRemind  fsm.State = "settings_rent_remind"
-	stSettingsMeterDay    fsm.State = "settings_meter_day"
-	stSettingsMeterRemind fsm.State = "settings_meter_remind"
-	stSettingsNotifyHour  fsm.State = "settings_notify_hour"
-	stSettingsTimezone    fsm.State = "settings_timezone"
-	stSettingsHistory     fsm.State = "settings_history"
+	stSettingsCity       fsm.State = "settings_city"
+	stSettingsAddress    fsm.State = "settings_address"
+	stSettingsRentAmount fsm.State = "settings_rent_amount"
+	stSettingsRentDay    fsm.State = "settings_rent_day"
+	stSettingsRentRemind fsm.State = "settings_rent_remind"
+	// the rent switched on: amount, due day, reminder in turn
+	stSettingsRentOnAmount fsm.State = "settings_rent_on_amount"
+	stSettingsRentOnDay    fsm.State = "settings_rent_on_day"
+	stSettingsRentOnRemind fsm.State = "settings_rent_on_remind"
+	stSettingsMeterDay     fsm.State = "settings_meter_day"
+	stSettingsMeterRemind  fsm.State = "settings_meter_remind"
+	stSettingsNotifyHour   fsm.State = "settings_notify_hour"
+	stSettingsTimezone     fsm.State = "settings_timezone"
+	stSettingsHistory      fsm.State = "settings_history"
 	// photo readers (settings_ocr.go)
 	stSettingsOllamaURL   fsm.State = "settings_ollama_url"
 	stSettingsOllamaModel fsm.State = "settings_ollama_model"
@@ -85,8 +89,15 @@ type stateHandler func(ctx context.Context, c *call, s *fsm.Session, ev fsm.Even
 // context (a programming error: every dispatch goes through call.event).
 var errNoCall = errors.New("telegram: fsm event without call context")
 
+// photoStates are the dialogue states that take photos themselves: the
+// meter dialogue stores them as its meter photos (meters.go).
+var photoStates = map[fsm.State]bool{stMeterPick: true, stMeterValue: true}
+
 // withCall adapts a stateHandler to fsm.Handler by extracting the call that
-// call.event stored in Event.Raw.
+// call.event stored in Event.Raw. A photo sent in a dialogue that does not
+// take photos is stored like one sent outside any (its card shows up) and
+// the dialogue goes on; the wizard of a user not onboarded yet keeps its
+// own way with it.
 func (b *Bot) withCall(h stateHandler) fsm.Handler {
 	return func(ctx context.Context, s *fsm.Session, ev fsm.Event) (fsm.State, error) {
 		c := callOf(ev)
@@ -96,6 +107,10 @@ func (b *Bot) withCall(h stateHandler) fsm.Handler {
 		if ev.Kind == fsm.EventCallback && ev.Data == cbScanDone && s.State != stOnbDiscovery {
 			// A network scan finished after the dialogue moved on: the
 			// synthetic event is ignored and runScan edits the placeholder.
+			return s.State, nil
+		}
+		if ev.Kind == fsm.EventPhoto && c.user.Onboarded && !photoStates[s.State] {
+			b.handlePhoto(ctx, c)
 			return s.State, nil
 		}
 		return h(ctx, c, s, ev)
@@ -199,6 +214,6 @@ func (b *Bot) registerStates() {
 	b.registerInverterStates()
 
 	// Registration point for the finance dialogues (meter_input_*, bill_*,
-	// ocr_confirm): finance.go implements registerFinanceStates.
+	// photo_value): finance.go implements registerFinanceStates.
 	b.registerFinanceStates()
 }

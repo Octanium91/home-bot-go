@@ -23,6 +23,7 @@ type rawExtraction struct {
 	Currency   flexString `json:"currency"`
 	Date       flexString `json:"date"`
 	Period     flexString `json:"period"`
+	Items      flexItems  `json:"items"`
 	Category   flexString `json:"category"`
 	Reading    flexNumber `json:"reading"`
 	MeterType  flexString `json:"meter_type"`
@@ -53,6 +54,33 @@ func (f *flexString) UnmarshalJSON(b []byte) error {
 
 // String returns the trimmed value.
 func (f flexString) String() string { return strings.TrimSpace(string(f)) }
+
+// rawItem is one service of a bill as the model writes it.
+type rawItem struct {
+	Name     flexString `json:"name"`
+	Category flexString `json:"category"`
+	Amount   flexNumber `json:"amount"`
+}
+
+// flexItems decodes the items array, skipping entries that are not
+// objects; anything but an array counts as no items.
+type flexItems []rawItem
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (f *flexItems) UnmarshalJSON(b []byte) error {
+	*f = nil
+	var arr []json.RawMessage
+	if err := json.Unmarshal(bytes.TrimSpace(b), &arr); err != nil {
+		return nil
+	}
+	for _, raw := range arr {
+		var it rawItem
+		if err := json.Unmarshal(raw, &it); err == nil {
+			*f = append(*f, it)
+		}
+	}
+	return nil
+}
 
 // flexNumber decodes a JSON number, a numeric string ("1 234,56", "12.5 kWh")
 // or null. Valid is false when no number could be recovered.
@@ -151,47 +179,88 @@ func normalizeSeparators(tok string) string {
 	return tok
 }
 
-// Date layouts recognised by normalizeDate. The (?:^|\D) / (?:\D|$) guards
-// make sure the groups are not cut out of a longer digit run while still
-// allowing a trailing time part ("2024-03-05T10:20:30Z").
-var (
-	// isoDateRe matches YYYY-MM-DD (also with "." or "/" separators).
-	isoDateRe = regexp.MustCompile(`(?:^|\D)(\d{4})[-./](\d{1,2})[-./](\d{1,2})(?:\D|$)`)
-	// dmyDateRe matches DD.MM.YYYY, DD/MM/YYYY, DD-MM-YYYY and two-digit years.
-	dmyDateRe = regexp.MustCompile(`(?:^|\D)(\d{1,2})[-./](\d{1,2})[-./](\d{4}|\d{2})(?:\D|$)`)
-)
+// dateLayouts are the date shapes normalizeDate looks for, one regexp per
+// separator so that both separators of a date are the same: a range such as
+// "01.09.2026-05.09.2026" must not yield "2026-05-09". The guards keep the
+// groups from being cut out of longer digit runs or of a neighbouring date
+// while allowing a trailing time part ("2024-03-05T10:20:30Z").
+// dateLayout is one date shape; ymd tells the order of its groups.
+type dateLayout struct {
+	re  *regexp.Regexp
+	ymd bool
+}
+
+var dateLayouts = func() []dateLayout {
+	var out []dateLayout
+	for _, sep := range []string{`-`, `\.`, `/`} {
+		out = append(out,
+			dateLayout{regexp.MustCompile(`(?:^|[^\d./-])(\d{4})` + sep + `(\d{1,2})` + sep + `(\d{1,2})(?:[^\d./-]|$|T|-\d{4})`), true},
+			dateLayout{regexp.MustCompile(`(?:^|[^\d./-])(\d{1,2})` + sep + `(\d{1,2})` + sep + `(\d{4}|\d{2})(?:[^\d./]|$|-\d)`), false},
+		)
+	}
+	return out
+}()
 
 // normalizeDate converts the many ways a model writes a date into
-// "YYYY-MM-DD". It returns "" when no valid calendar date is found.
-// Day/month order defaults to the European DD.MM.YYYY; an obviously
+// "YYYY-MM-DD": the first valid calendar date of the text, "" when there is
+// none. Day/month order defaults to the European DD.MM.YYYY; an obviously
 // American MM/DD/YYYY (month > 12) is swapped.
 func normalizeDate(s string) string {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return ""
 	}
-	if m := isoDateRe.FindStringSubmatch(s); m != nil {
-		return formatDate(atoi(m[1]), atoi(m[2]), atoi(m[3]))
-	}
-	if m := dmyDateRe.FindStringSubmatch(s); m != nil {
-		day, month, year := atoi(m[1]), atoi(m[2]), atoi(m[3])
-		if len(m[3]) == 2 {
-			year += 2000
+	best, bestAt := "", len(s)+1
+	for _, l := range dateLayouts {
+		for _, m := range l.re.FindAllStringSubmatchIndex(s, -1) {
+			if m[0] >= bestAt {
+				break
+			}
+			g := func(i int) string { return s[m[2*i]:m[2*i+1]] }
+			var date string
+			if l.ymd {
+				date = formatDate(atoi(g(1)), atoi(g(2)), atoi(g(3)))
+			} else {
+				day, month, year := atoi(g(1)), atoi(g(2)), atoi(g(3))
+				if len(g(3)) == 2 {
+					year += 2000
+				}
+				if month > 12 && day <= 12 {
+					day, month = month, day
+				}
+				date = formatDate(year, month, day)
+			}
+			if date != "" {
+				best, bestAt = date, m[0]
+				break
+			}
 		}
-		if month > 12 && day <= 12 {
-			day, month = month, day
-		}
-		return formatDate(year, month, day)
 	}
-	return ""
+	return best
 }
 
-// Period layouts recognised by normalizePeriod: YYYY-MM, MM.YYYY (also with
-// "/" or "-") and a full date, whose month is taken.
+// Period layouts recognised by normalizePeriod anywhere in the text:
+// YYYY-MM, MM.YYYY (also with "/" or "-"), a full date (its month is taken)
+// and a month name followed by the year ("вересень 2026", "сентября 2026",
+// "September 2026").
 var (
-	periodYMRe = regexp.MustCompile(`^(\d{4})[-./](\d{1,2})(?:[-./]\d{1,2})?(?:\D|$)`)
-	periodMYRe = regexp.MustCompile(`^(?:\d{1,2}[-./])?(\d{1,2})[-./](\d{4})(?:\D|$)`)
+	periodYMRe   = regexp.MustCompile(`(?:^|[^\d./-])(\d{4})[-./](\d{1,2})(?:[-./]\d{1,2})?(?:[^\d]|$)`)
+	periodMYRe   = regexp.MustCompile(`(?:^|[^\d./-])(?:\d{1,2}[-./])?(\d{1,2})[-./](\d{4})(?:[^\d]|$)`)
+	periodNameRe = regexp.MustCompile(`(?i)(\pL+)\s+(\d{4})`)
 )
+
+// monthNames maps month names (Ukrainian, Russian, English; nominative and
+// genitive) to their numbers.
+var monthNames = map[string]int{
+	"січень": 1, "січня": 1, "лютий": 2, "лютого": 2, "березень": 3, "березня": 3, "квітень": 4, "квітня": 4,
+	"травень": 5, "травня": 5, "червень": 6, "червня": 6, "липень": 7, "липня": 7, "серпень": 8, "серпня": 8,
+	"вересень": 9, "вересня": 9, "жовтень": 10, "жовтня": 10, "листопад": 11, "листопада": 11, "грудень": 12, "грудня": 12,
+	"январь": 1, "января": 1, "февраль": 2, "февраля": 2, "март": 3, "марта": 3, "апрель": 4, "апреля": 4,
+	"май": 5, "мая": 5, "июнь": 6, "июня": 6, "июль": 7, "июля": 7, "август": 8, "августа": 8,
+	"сентябрь": 9, "сентября": 9, "октябрь": 10, "октября": 10, "ноябрь": 11, "ноября": 11, "декабрь": 12, "декабря": 12,
+	"january": 1, "february": 2, "march": 3, "april": 4, "may": 5, "june": 6, "july": 7, "august": 8,
+	"september": 9, "october": 10, "november": 11, "december": 12,
+}
 
 // normalizePeriod converts the month a bill is for into "YYYY-MM"; "" when
 // none is recognised.
@@ -203,7 +272,12 @@ func normalizePeriod(s string) string {
 	} else if m := periodMYRe.FindStringSubmatch(s); m != nil {
 		year, month = atoi(m[2]), atoi(m[1])
 	} else {
-		return ""
+		for _, m := range periodNameRe.FindAllStringSubmatch(s, -1) {
+			if n, ok := monthNames[strings.ToLower(m[1])]; ok {
+				year, month = atoi(m[2]), n
+				break
+			}
+		}
 	}
 	if year < 2000 || year > 2100 || month < 1 || month > 12 {
 		return ""
@@ -303,6 +377,7 @@ func Parse(reply string) (*Extraction, error) {
 		v := raw.Reading.Value
 		ext.Reading = &v
 	}
+	ext.Items = parseItems(raw.Items, ext.Amount)
 	// A missing / unrecognised kind is inferred from what was extracted. An
 	// explicit "unknown" from the model is respected.
 	if ext.Kind == "" {
@@ -311,9 +386,100 @@ func Parse(reply string) (*Extraction, error) {
 	return ext, nil
 }
 
+// parseItems keeps the services of a bill that have a positive amount, at
+// most maxItems of them. A line that is the total itself ("Всього до
+// сплати"), or that equals the printed total while the others add up to it,
+// is not a service.
+func parseItems(raw []rawItem, total *float64) []Item {
+	var items []Item
+	for _, it := range raw {
+		name := strings.TrimSpace(it.Name.String())
+		if !it.Amount.Valid || it.Amount.Value <= 0 || isTotalLine(name) {
+			continue
+		}
+		// The category, else what the name says ("Водопостачання").
+		cat := normalizeCategory(it.Category.String())
+		if cat == "" || cat == string(domain.CategoryOther) {
+			if byName := categoryOfService(name); byName != "" {
+				cat = byName
+			}
+		}
+		if cat == "" || cat == string(domain.CategoryUtilities) {
+			cat = string(domain.CategoryOther)
+		}
+		items = append(items, Item{Name: truncateRunes(name, maxItemNameRunes), Category: cat, Amount: it.Amount.Value})
+		if len(items) == maxItems {
+			break
+		}
+	}
+	if total != nil && len(items) >= 2 {
+		for i, it := range items {
+			var rest float64
+			for j, other := range items {
+				if j != i {
+					rest += other.Amount
+				}
+			}
+			if math.Abs(it.Amount-*total) < 0.005 && math.Abs(rest-*total) < 0.005 {
+				return append(items[:i:i], items[i+1:]...)
+			}
+		}
+	}
+	return items
+}
+
+// totalWords mark the line of a bill that is the total, not a service.
+var totalWords = []string{"всього", "разом", "до сплати", "до оплати", "итого", "всего", "к оплате", "total", "sum due"}
+
+// isTotalLine reports whether a service name is the total line of the bill.
+func isTotalLine(name string) bool {
+	n := strings.ToLower(name)
+	for _, w := range totalWords {
+		if strings.Contains(n, w) {
+			return true
+		}
+	}
+	return false
+}
+
+// serviceStems map words found in the names of services to their category,
+// in the order they are tried: heat before energy ("теплова енергія").
+var serviceStems = []struct {
+	stem string
+	cat  domain.UtilityCategory
+}{
+	{"тепл", domain.CategoryHeating}, {"опал", domain.CategoryHeating}, {"отопл", domain.CategoryHeating}, {"heat", domain.CategoryHeating},
+	{"газ", domain.CategoryGas}, {"gas", domain.CategoryGas},
+	{"електр", domain.CategoryElectricity}, {"электр", domain.CategoryElectricity}, {"енерг", domain.CategoryElectricity},
+	{"энерг", domain.CategoryElectricity}, {"світло", domain.CategoryElectricity}, {"свет", domain.CategoryElectricity}, {"electr", domain.CategoryElectricity},
+	{"вод", domain.CategoryWater}, {"water", domain.CategoryWater}, {"каналіз", domain.CategoryWater}, {"канализ", domain.CategoryWater},
+	{"інтернет", domain.CategoryInternet}, {"интернет", domain.CategoryInternet}, {"internet", domain.CategoryInternet},
+}
+
+// categoryOfService guesses the category of a service from its name: a
+// known category name, else a word stem; "other" for anything else, ""
+// for no name.
+func categoryOfService(name string) string {
+	if strings.TrimSpace(name) == "" {
+		return ""
+	}
+	if cat := normalizeCategory(name); cat != string(domain.CategoryOther) {
+		return cat
+	}
+	n := strings.ToLower(name)
+	for _, s := range serviceStems {
+		if strings.Contains(n, s.stem) {
+			return string(s.cat)
+		}
+	}
+	return string(domain.CategoryOther)
+}
+
 // inferKind guesses the photo kind from the populated fields.
 func inferKind(e *Extraction) string {
 	switch {
+	case len(e.Items) > 0 && e.Reading == nil:
+		return KindReceipt
 	case e.Amount != nil && e.Reading == nil:
 		return KindReceipt
 	case e.Reading != nil && e.Amount == nil:
@@ -383,13 +549,15 @@ func normalizeCategory(s string) string {
 	switch t {
 	case "utility", "communal", "communal_services", "housing", "комуналка", "комунальні_послуги", "комунальні", "коммуналка", "коммунальные_услуги", "коммунальные", "жкп", "жкх":
 		return string(domain.CategoryUtilities)
-	case "electric", "electrical", "power", "energy", "electricity_bill", "світло", "електроенергія", "електрика", "электроэнергия", "электричество", "свет":
+	case "electric", "electrical", "power", "energy", "electricity_bill", "світло", "електроенергія", "електрика", "электроэнергия", "электричество", "свет",
+		"електропостачання", "розподіл_електроенергії", "электроснабжение":
 		return string(domain.CategoryElectricity)
-	case "natural_gas", "газ", "газопостачання", "газоснабжение":
+	case "natural_gas", "газ", "газопостачання", "газоснабжение", "розподіл_газу", "доставка_газу", "распределение_газа":
 		return string(domain.CategoryGas)
-	case "water_cold", "water_hot", "cold_water", "hot_water", "water_supply", "вода", "водопостачання", "водоснабжение":
+	case "water_cold", "water_hot", "cold_water", "hot_water", "water_supply", "sewage", "вода", "водопостачання", "водоснабжение",
+		"водовідведення", "водоотведение", "гаряча_вода", "холодна_вода", "горячая_вода", "холодная_вода":
 		return string(domain.CategoryWater)
-	case "heat", "heating_bill", "опалення", "отопление", "тепло", "теплопостачання":
+	case "heat", "heating_bill", "опалення", "отопление", "тепло", "теплопостачання", "теплоснабжение":
 		return string(domain.CategoryHeating)
 	case "wifi", "broadband", "isp", "інтернет", "интернет":
 		return string(domain.CategoryInternet)

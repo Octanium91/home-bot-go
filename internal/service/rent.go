@@ -68,7 +68,10 @@ func (r *Rent) Applicable(user *domain.User, settings *domain.HomeSettings, p do
 		return true
 	}
 	loc := user.Location()
-	registered := startOfDay(user.CreatedAt, loc)
+	// Tracked from the later of the registration and the moment the rent
+	// was switched on: an owned home that is rented now owes nothing for
+	// the months before.
+	registered := startOfDay(settings.RentTrackedSince(user.CreatedAt), loc)
 	if registered.After(startOfDay(now, loc)) {
 		return true
 	}
@@ -177,10 +180,14 @@ func (r *Rent) Upcoming(ctx context.Context, user *domain.User, settings *domain
 // MarkPaid records a rent payment for the period. amountMinor == 0 means
 // "the configured rent"; source "" means manual. A second payment for the
 // same period is refused with ReasonAlreadyPaid so that pressing "Paid"
-// twice on a reminder cannot create duplicates.
+// twice on a reminder cannot create duplicates, and a home that is not
+// rented (an old reminder button) with ReasonRentOff.
 func (r *Rent) MarkPaid(ctx context.Context, user *domain.User, settings *domain.HomeSettings, p domain.Period, amountMinor int64, source domain.PaymentSource) (*domain.Payment, error) {
 	if user == nil || settings == nil {
 		return nil, invalid(ReasonUser)
+	}
+	if !settings.TracksRent() {
+		return nil, invalid(ReasonRentOff)
 	}
 	if p.IsZero() {
 		return nil, invalid(ReasonPeriod)
@@ -188,7 +195,7 @@ func (r *Rent) MarkPaid(ctx context.Context, user *domain.User, settings *domain
 	if amountMinor == 0 {
 		amountMinor = settings.RentAmount
 	}
-	if amountMinor < 0 {
+	if amountMinor <= 0 {
 		return nil, invalid(ReasonAmount)
 	}
 	if !settings.RentCurrency.Valid() {

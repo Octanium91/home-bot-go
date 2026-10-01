@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"time"
 
@@ -74,7 +75,7 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	bills := service.NewBills(repos)
 	reports := service.NewReports(repos)
 	inverters := service.NewInverters(repos, scanner, open)
-	photos := service.NewPhotos(repos, meters)
+	photos := service.NewPhotos(repos, meters, bills)
 
 	// --- Telegram ----------------------------------------------------------
 	bot, err := telegram.New(cfg, telegram.Deps{
@@ -112,11 +113,20 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	g.Go(func() error { return journal.NewPruner(repos.Journal, logger).Run(gctx) })
 
 	logger.Info("home bot started",
-		"ollama_url", cfg.OllamaURL,
+		"ollama_url", redactURL(cfg.OllamaURL),
 		"scan_subnets", cfg.ScanSubnets,
 		"poll_interval", cfg.InverterPollInterval,
 	)
 	return g.Wait()
+}
+
+// redactURL hides a password in a URL before it is logged.
+func redactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "<invalid URL>"
+	}
+	return u.Redacted()
 }
 
 // readerFactory creates the photo readers: a local Ollama server and the

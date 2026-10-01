@@ -104,8 +104,11 @@ func New(key, model string, timeout time.Duration) *Client {
 		baseURL: DefaultBaseURL,
 		timeout: timeout,
 		// The deadline is applied through the context so that it surfaces
-		// as context.DeadlineExceeded.
-		http: &http.Client{},
+		// as context.DeadlineExceeded. Redirects are refused: Go would
+		// forward the x-goog-api-key header to wherever they point.
+		http: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}},
 	}
 }
 
@@ -171,14 +174,17 @@ func (c *Client) Read(ctx context.Context, r ocr.Request) (*ocr.Extraction, erro
 	if c.key == "" {
 		return nil, fmt.Errorf("gemini: no API key: %w", ocr.ErrAuth)
 	}
-	if len(r.Image) == 0 {
+	if !r.HasImages() {
 		return nil, fmt.Errorf("%w: empty image", domain.ErrValidation)
 	}
+	// The photos first, in order, then the instructions.
+	parts := make([]part, 0, len(r.Images)+1)
+	for _, img := range r.Images {
+		parts = append(parts, part{InlineData: &inlineData{MimeType: imageType(img), Data: base64.StdEncoding.EncodeToString(img)}})
+	}
+	parts = append(parts, part{Text: ocr.Prompt(r)})
 	body := generateRequest{
-		Contents: []content{{Role: "user", Parts: []part{
-			{InlineData: &inlineData{MimeType: imageType(r.Image), Data: base64.StdEncoding.EncodeToString(r.Image)}},
-			{Text: ocr.Prompt(r)},
-		}}},
+		Contents:         []content{{Role: "user", Parts: parts}},
 		GenerationConfig: generationConfig{ResponseMimeType: "application/json"},
 	}
 	start := time.Now()

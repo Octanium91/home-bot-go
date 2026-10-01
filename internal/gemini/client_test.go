@@ -75,7 +75,7 @@ func TestReadMeter(t *testing.T) {
 		map[string]any{"text": "```json\n{\"kind\":\"meter\",\"reading\":\"12345,6\",\"meter_type\":\"electricity\",\"confidence\":0.9,\"text\":\"kWh\"}\n```"},
 	), &req, &body)
 
-	ext, err := c.Read(context.Background(), ocr.Request{Image: testImage, Meter: true, Meters: []domain.MeterType{domain.MeterElectricity, domain.MeterGas}})
+	ext, err := c.Read(context.Background(), ocr.Request{Images: [][]byte{testImage}, Meter: true, Meters: []domain.MeterType{domain.MeterElectricity, domain.MeterGas}})
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
@@ -130,7 +130,7 @@ func TestReadErrors(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			c := server(t, tc.status, tc.body, nil, nil)
-			_, err := c.Read(context.Background(), ocr.Request{Image: testImage})
+			_, err := c.Read(context.Background(), ocr.Request{Images: [][]byte{testImage}})
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("err = %v, want %v", err, tc.want)
 			}
@@ -142,7 +142,7 @@ func TestReadErrors(t *testing.T) {
 
 	// A plain 400 is no key problem.
 	c := server(t, http.StatusBadRequest, map[string]any{"error": map[string]any{"code": 400, "message": "bad image", "status": "INVALID_ARGUMENT"}}, nil, nil)
-	_, err := c.Read(context.Background(), ocr.Request{Image: testImage})
+	_, err := c.Read(context.Background(), ocr.Request{Images: [][]byte{testImage}})
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) || errors.Is(err, ocr.ErrAuth) || apiErr.Status != "INVALID_ARGUMENT" || !strings.Contains(err.Error(), "bad image") {
 		t.Errorf("plain 400 = %v", err)
@@ -150,11 +150,14 @@ func TestReadErrors(t *testing.T) {
 }
 
 func TestReadWithoutKeyOrImage(t *testing.T) {
-	if _, err := New("", "", time.Second).Read(context.Background(), ocr.Request{Image: testImage}); !errors.Is(err, ocr.ErrAuth) {
+	if _, err := New("", "", time.Second).Read(context.Background(), ocr.Request{Images: [][]byte{testImage}}); !errors.Is(err, ocr.ErrAuth) {
 		t.Errorf("no key = %v", err)
 	}
 	if err := New("", "", time.Second).Check(context.Background()); !errors.Is(err, ocr.ErrAuth) {
 		t.Errorf("Check without key = %v", err)
+	}
+	if _, err := New(testKey, "", time.Second).Read(context.Background(), ocr.Request{Images: [][]byte{testImage, {}}}); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("an empty image = %v", err)
 	}
 	if _, err := New(testKey, "", time.Second).Read(context.Background(), ocr.Request{}); !errors.Is(err, domain.ErrValidation) {
 		t.Errorf("no image = %v", err)
@@ -170,7 +173,7 @@ func TestReadTimeoutAndUnavailable(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	c := New(testKey, "", 50*time.Millisecond).WithBaseURL(srv.URL)
-	if _, err := c.Read(context.Background(), ocr.Request{Image: testImage}); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := c.Read(context.Background(), ocr.Request{Images: [][]byte{testImage}}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("slow server = %v", err)
 	}
 
@@ -181,7 +184,7 @@ func TestReadTimeoutAndUnavailable(t *testing.T) {
 	addr := l.Addr().String()
 	_ = l.Close()
 	c = New(testKey, "", time.Second).WithBaseURL("http://" + addr)
-	_, err = c.Read(context.Background(), ocr.Request{Image: testImage})
+	_, err = c.Read(context.Background(), ocr.Request{Images: [][]byte{testImage}})
 	if !errors.Is(err, ocr.ErrUnavailable) || strings.Contains(err.Error(), testKey) {
 		t.Errorf("closed port = %v", err)
 	}
@@ -209,5 +212,44 @@ func TestImageType(t *testing.T) {
 	}
 	if got := imageType([]byte("not an image")); got != "image/jpeg" {
 		t.Errorf("unknown = %q", got)
+	}
+}
+
+func TestRedirectsAreRefused(t *testing.T) {
+	hit := false
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hit = true }))
+	t.Cleanup(target.Close)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/steal", http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+	c := New(testKey, "", time.Second).WithBaseURL(srv.URL)
+	if _, err := c.Read(context.Background(), ocr.Request{Images: [][]byte{testImage}}); err == nil {
+		t.Error("a redirect must fail the request")
+	}
+	if hit {
+		t.Error("the key was sent to the redirect target")
+	}
+}
+
+// TestReadAlbum sends the photos of an album as parts before the prompt, in
+// order, each with its own type.
+func TestReadAlbum(t *testing.T) {
+	var req http.Request
+	var body []byte
+	c := server(t, http.StatusOK, answer(map[string]any{"text": `{"kind":"receipt","amount":10,"confidence":0.9,"text":""}`}), &req, &body)
+	png := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+	if _, err := c.Read(context.Background(), ocr.Request{Images: [][]byte{testImage, png}}); err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	var sent generateRequest
+	if err := json.Unmarshal(body, &sent); err != nil {
+		t.Fatalf("decode request: %v", err)
+	}
+	parts := sent.Contents[0].Parts
+	if len(parts) != 3 || parts[0].InlineData == nil || parts[0].InlineData.MimeType != "image/jpeg" ||
+		parts[1].InlineData == nil || parts[1].InlineData.MimeType != "image/png" ||
+		!strings.Contains(parts[2].Text, "The 2 images were sent together") {
+		t.Errorf("parts = %+v", parts)
 	}
 }

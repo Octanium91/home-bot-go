@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/go-telegram/bot/models"
 
@@ -121,7 +122,8 @@ func (w *wizard) prompt(ctx context.Context, c *call, s *fsm.Session, state fsm.
 			row(btn(w.t(lang, "bot.onb.btn_owned"), cbOnbRent+"no")),
 		))
 	case stOnbRentAmount:
-		w.replyT(ctx, c, "bot.onb.rent_amount")
+		w.reply(ctx, c, w.t(lang, "bot.onb.rent_amount"), keyboard(
+			row(btn(w.t(lang, "bot.onb.btn_owned"), cbOnbRent+"no"))))
 	case stOnbRentCurrency:
 		id := "bot.onb.rent_currency"
 		if !wizardRented(s) {
@@ -181,7 +183,7 @@ func (w *wizard) stCity(ctx context.Context, c *call, s *fsm.Session, ev fsm.Eve
 		return w.repeat(ctx, c, s)
 	}
 	city := strings.TrimSpace(ev.Text)
-	if city == "" || len(city) > service.MaxTextLen {
+	if city == "" || utf8.RuneCountInString(city) > service.MaxTextLen {
 		return s.State, &service.ValidationError{Reason: service.ReasonCity}
 	}
 	s.Set(keyCity, city)
@@ -222,16 +224,30 @@ func wizardRented(s *fsm.Session) bool {
 	return !s.Has(keyRented) || s.Bool(keyRented)
 }
 
-// stRentAmount parses the monthly rent.
+// stRentAmount parses the monthly rent. "No, it is my own" (or a rent of
+// 0) takes the path of an owned home instead.
 func (w *wizard) stRentAmount(ctx context.Context, c *call, s *fsm.Session, ev fsm.Event) (fsm.State, error) {
-	if ev.Kind != fsm.EventText {
+	owned := func() (fsm.State, error) {
+		s.Set(keyRented, false)
+		s.Del(keyRentAmount)
+		w.answer(ctx, c, "", false)
+		w.edit(ctx, c, w.t(c.lang, "bot.onb.owned_set"), nil)
+		return w.next(ctx, c, s, stOnbRentCurrency)
+	}
+	switch {
+	case ev.Kind == fsm.EventCallback && ev.Data == cbOnbRent+"no":
+		return owned()
+	case ev.Kind != fsm.EventText:
 		return w.repeat(ctx, c, s)
 	}
 	amount, err := parseAmount(ev.Text)
 	if err != nil {
 		return s.State, err
 	}
-	if amount <= 0 {
+	switch {
+	case amount == 0:
+		return owned()
+	case amount < 0:
 		return s.State, &service.ValidationError{Reason: service.ReasonAmount}
 	}
 	s.Set(keyRentAmount, amount)
@@ -392,7 +408,7 @@ func (w *wizard) stMeterDay(ctx context.Context, c *call, s *fsm.Session, ev fsm
 func (w *wizard) saveHome(ctx context.Context, c *call, s *fsm.Session, meterDay int) (fsm.State, error) {
 	lang := c.lang
 	settings := domain.DefaultHomeSettings(c.user.ID)
-	settings.RentEnabled = wizardRented(s)
+	settings.RentEnabled = wizardRented(s) && s.Int64(keyRentAmount) > 0
 	settings.RentCurrency = domain.Currency(s.String(keyRentCurrency))
 	if settings.RentEnabled {
 		settings.RentAmount = s.Int64(keyRentAmount)

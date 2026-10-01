@@ -4,10 +4,12 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/ocr"
@@ -18,6 +20,9 @@ import (
 
 // --- photos repository -----------------------------------------------------------
 
+// memPhotos behaves like the photos table: the image is stored and loaded
+// on its own (rows come back without it), Claim honours RetryAt and the
+// photos of an album that follow a deleted one go with it.
 type memPhotos struct{ db *memDB }
 
 func copyPhoto(p *domain.Photo) *domain.Photo {
@@ -33,7 +38,26 @@ func copyPhoto(p *domain.Photo) *domain.Photo {
 		v := *p.Value
 		c.Value = &v
 	}
+	if p.Receipt != nil {
+		rc := *p.Receipt
+		rc.Items = append([]domain.ReceiptItem(nil), p.Receipt.Items...)
+		c.Receipt = &rc
+	}
 	return &c
+}
+
+// photoRow is a stored photo as the repository returns it: without the image.
+func photoRow(p *domain.Photo) *domain.Photo {
+	c := copyPhoto(p)
+	c.Image = nil
+	return c
+}
+
+func (r *memPhotos) now() time.Time {
+	if r.db.clock != nil {
+		return r.db.clock()
+	}
+	return time.Now()
 }
 
 func (r *memPhotos) Create(_ context.Context, p *domain.Photo) error {
@@ -47,6 +71,7 @@ func (r *memPhotos) Create(_ context.Context, p *domain.Photo) error {
 	if p.Purpose == "" {
 		p.Purpose = domain.PhotoAuto
 	}
+	p.CreatedAt, p.UpdatedAt = r.now(), r.now()
 	r.db.photos[p.ID] = copyPhoto(p)
 	return nil
 }
@@ -58,17 +83,72 @@ func (r *memPhotos) Get(_ context.Context, userID, id int64) (*domain.Photo, err
 	if !ok || p.UserID != userID {
 		return nil, domain.ErrNotFound
 	}
-	return copyPhoto(p), nil
+	return photoRow(p), nil
 }
 
 func (r *memPhotos) Update(_ context.Context, p *domain.Photo) error {
 	r.db.mu.Lock()
 	defer r.db.mu.Unlock()
-	if _, ok := r.db.photos[p.ID]; !ok {
+	old, ok := r.db.photos[p.ID]
+	if !ok {
 		return domain.ErrNotFound
 	}
-	r.db.photos[p.ID] = copyPhoto(p)
+	p.UpdatedAt = r.now()
+	c := copyPhoto(p)
+	c.Image = old.Image // stored on its own
+	r.db.photos[p.ID] = c
 	return nil
+}
+
+func (r *memPhotos) Image(_ context.Context, id int64) ([]byte, error) {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	p, ok := r.db.photos[id]
+	if !ok {
+		return nil, domain.ErrNotFound
+	}
+	return append([]byte(nil), p.Image...), nil
+}
+
+func (r *memPhotos) SetImage(_ context.Context, id int64, image []byte) error {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	p, ok := r.db.photos[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	p.Image = append([]byte(nil), image...)
+	if image == nil {
+		p.Image = nil
+	}
+	return nil
+}
+
+func (r *memPhotos) SetCard(_ context.Context, id int64, replyID int, pending bool) error {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	p, ok := r.db.photos[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	p.ReplyID, p.CardPending = replyID, pending
+	return nil
+}
+
+func (r *memPhotos) Transition(_ context.Context, id int64, to domain.PhotoStatus, from ...domain.PhotoStatus) (bool, error) {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	p, ok := r.db.photos[id]
+	if !ok {
+		return false, nil
+	}
+	for _, s := range from {
+		if p.Status == s {
+			p.Status, p.UpdatedAt = to, r.now()
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (r *memPhotos) Claim(context.Context) (*domain.Photo, error) {
@@ -76,28 +156,68 @@ func (r *memPhotos) Claim(context.Context) (*domain.Photo, error) {
 	defer r.db.mu.Unlock()
 	var oldest *domain.Photo
 	for _, p := range r.db.photos {
-		if p.Status == domain.PhotoQueued && (oldest == nil || p.ID < oldest.ID) {
+		if p.Status == domain.PhotoQueued && !p.RetryAt.After(r.now()) && (oldest == nil || p.ID < oldest.ID) {
 			oldest = p
 		}
 	}
 	if oldest == nil {
 		return nil, domain.ErrNotFound
 	}
-	oldest.Status = domain.PhotoReading
-	return copyPhoto(oldest), nil
+	oldest.Status, oldest.UpdatedAt = domain.PhotoReading, r.now()
+	return photoRow(oldest), nil
 }
 
-func (r *memPhotos) Requeue(context.Context) (int64, error) {
+func (r *memPhotos) Requeue(_ context.Context, before time.Time) (int64, error) {
 	r.db.mu.Lock()
 	defer r.db.mu.Unlock()
 	var n int64
 	for _, p := range r.db.photos {
-		if p.Status == domain.PhotoReading {
+		if p.Status == domain.PhotoReading && p.UpdatedAt.Before(before) {
 			p.Status = domain.PhotoQueued
 			n++
 		}
 	}
 	return n, nil
+}
+
+func (r *memPhotos) PendingCards(_ context.Context, limit int) ([]*domain.Photo, error) {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	var out []*domain.Photo
+	for _, p := range r.db.photos {
+		if p.CardPending {
+			out = append(out, photoRow(p))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (r *memPhotos) Album(_ context.Context, userID int64, groupID string) ([]*domain.Photo, error) {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	var out []*domain.Photo
+	for _, p := range r.db.photos {
+		if groupID != "" && p.UserID == userID && p.GroupID == groupID {
+			out = append(out, photoRow(p))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func (r *memPhotos) Hold(_ context.Context, userID int64, groupID string, until time.Time) error {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	for _, p := range r.db.photos {
+		if groupID != "" && p.UserID == userID && p.GroupID == groupID && p.Status == domain.PhotoQueued {
+			p.RetryAt = until
+		}
+	}
+	return nil
 }
 
 func (r *memPhotos) Delete(_ context.Context, userID, id int64) error {
@@ -107,6 +227,11 @@ func (r *memPhotos) Delete(_ context.Context, userID, id int64) error {
 		return domain.ErrNotFound
 	}
 	delete(r.db.photos, id)
+	for qid, q := range r.db.photos {
+		if q.LeadID == id {
+			delete(r.db.photos, qid) // ON DELETE CASCADE
+		}
+	}
 	return nil
 }
 

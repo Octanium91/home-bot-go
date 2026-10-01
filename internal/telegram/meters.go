@@ -51,6 +51,15 @@ func (b *Bot) cbMeters(ctx context.Context, c *call, arg string) {
 		b.startMeters(ctx, c, p, part(parts, 2) == "submit")
 	case "cancel":
 		b.cancelDialogue(ctx, c)
+	case "settings":
+		// The home has no meters yet: the dialogue ends, their settings open.
+		if err := b.fsm.Cancel(ctx, c.user.ID); err != nil {
+			b.reportError(ctx, c, err)
+			return
+		}
+		b.answer(ctx, c, "", false)
+		text, kb := b.metersMenu(ctx, c)
+		b.edit(ctx, c, text, kb)
 	case "close":
 		b.answer(ctx, c, "", false)
 		b.dropKeyboard(ctx, c)
@@ -155,7 +164,7 @@ func (b *Bot) meterOverview(ctx context.Context, c *call, s *fsm.Session, more b
 	title := b.t(lang, "finance.meters_title", map[string]any{"Period": b.periodName(lang, p)})
 	if len(meters) == 0 {
 		return title + "\n\n" + b.t(lang, "finance.meters_none_configured"), keyboard(
-			row(btn(b.t(lang, "finance.btn_meters_settings"), cbSet+"meters")),
+			row(btn(b.t(lang, "finance.btn_meters_settings"), cbMtr+"settings")),
 			b.cancelRow(lang, cbMtr+"cancel"),
 		), nil
 	}

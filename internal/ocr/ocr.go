@@ -42,15 +42,31 @@ var (
 	ErrNothingRead = errors.New("ocr: nothing read from the photo")
 )
 
-// Request is one photo to read.
+// Request is what to read: one photo, or the photos of an album (sent
+// together as one message) to be read as one document.
 type Request struct {
-	// Image is the photo (JPEG / PNG bytes as downloaded from Telegram).
-	Image []byte
+	// Images are the photos (JPEG / PNG bytes as downloaded from Telegram),
+	// in the order they were sent.
+	Images [][]byte
 	// Meter tells the reader that the photo shows a utility meter.
 	Meter bool
 	// Meters are the meters of the home; a meter photo shows one of them.
 	// Empty means any meter type.
 	Meters []domain.MeterType
+}
+
+// HasImages reports whether the request carries at least one image and no
+// empty one.
+func (r Request) HasImages() bool {
+	if len(r.Images) == 0 {
+		return false
+	}
+	for _, img := range r.Images {
+		if len(img) == 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // Reader reads photos with one vision model.

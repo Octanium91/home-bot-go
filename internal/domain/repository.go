@@ -79,20 +79,46 @@ type MeterReadingRepository interface {
 // PhotoRepository keeps the photos sent to the bot: stored first, read in
 // the background (a queue served oldest first), then confirmed by the user.
 type PhotoRepository interface {
-	// Create stores p and sets p.ID, CreatedAt and UpdatedAt.
+	// Create stores p (its image too) and sets p.ID, CreatedAt and
+	// UpdatedAt.
 	Create(ctx context.Context, p *Photo) error
-	// Get returns a photo of the user (ErrNotFound for anyone else's).
+	// Get returns a photo of the user without its image (ErrNotFound for
+	// anyone else's).
 	Get(ctx context.Context, userID, id int64) (*Photo, error)
-	// Update saves every mutable field of p and refreshes UpdatedAt
-	// (ErrNotFound when the photo was deleted).
+	// Update saves every mutable field of p but the image and refreshes
+	// UpdatedAt (ErrNotFound when the photo was deleted).
 	Update(ctx context.Context, p *Photo) error
-	// Claim moves the oldest queued photo to PhotoReading and returns it;
-	// ErrNotFound when the queue is empty.
+	// Image returns the downloaded copy of a photo (nil when there is none).
+	Image(ctx context.Context, id int64) ([]byte, error)
+	// SetImage stores the downloaded copy (nil drops it).
+	SetImage(ctx context.Context, id int64, image []byte) error
+	// SetCard records which message carries the card of the photo and
+	// whether the card still has to reach the user, without touching
+	// anything else (ErrNotFound when the photo was deleted).
+	SetCard(ctx context.Context, id int64, replyID int, pending bool) error
+	// Transition moves the photo to status to when its status is one of
+	// from, and reports whether it did (false: the photo was already
+	// elsewhere, or is gone).
+	Transition(ctx context.Context, id int64, to PhotoStatus, from ...PhotoStatus) (bool, error)
+	// Claim moves the oldest queued photo that is due (RetryAt passed) to
+	// PhotoReading and returns it without its image; ErrNotFound when none
+	// is due.
 	Claim(ctx context.Context) (*Photo, error)
-	// Requeue moves the photos left in PhotoReading (the bot stopped while
-	// reading them) back to the queue and returns how many there were.
-	Requeue(ctx context.Context) (int64, error)
-	// Delete removes a photo of the user.
+	// Requeue moves the photos in PhotoReading last updated before the
+	// given time (the bot stopped while reading them, a write failed) back
+	// to the queue and returns how many there were.
+	Requeue(ctx context.Context, before time.Time) (int64, error)
+	// PendingCards returns up to limit photos whose card still has to reach
+	// the user, oldest first.
+	PendingCards(ctx context.Context, limit int) ([]*Photo, error)
+	// Album returns the photos of an album of the user (GroupID), oldest
+	// first, without their images.
+	Album(ctx context.Context, userID int64, groupID string) ([]*Photo, error)
+	// Hold keeps the queued photos of an album from being claimed before
+	// until (RetryAt): more photos of it may still be on their way.
+	Hold(ctx context.Context, userID int64, groupID string, until time.Time) error
+	// Delete removes a photo of the user, and the photos of its album that
+	// follow it (LeadID).
 	Delete(ctx context.Context, userID, id int64) error
 }
 

@@ -46,6 +46,8 @@ type memDB struct {
 	reminders   map[string]bool
 	photos      map[int64]*domain.Photo
 	nextPhoto   int64
+	// clock is the time the photo rows see (RetryAt, UpdatedAt): the bot's.
+	clock func() time.Time
 	// rentCheckDelay makes Payments.HasRentForPeriod pause after its lookup
 	// (outside the lock) so that races between the check and the insert of
 	// Rent.MarkPaid can be provoked deterministically.
@@ -406,6 +408,8 @@ type fakeAPI struct {
 	sendErr      error
 	getMeErr     error
 	sendAttempts int
+	// editErr, when set, makes EditMessageText fail.
+	editErr error
 	// deleted lists the ids of the deleted messages.
 	deleted []int
 }
@@ -443,9 +447,19 @@ func (f *fakeAPI) DeleteMessage(_ context.Context, p *bot.DeleteMessageParams) (
 	return true, nil
 }
 
+// failEdits sets the error of EditMessageText (nil restores success).
+func (f *fakeAPI) failEdits(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.editErr = err
+}
+
 func (f *fakeAPI) EditMessageText(_ context.Context, p *bot.EditMessageTextParams) (*models.Message, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.editErr != nil {
+		return nil, f.editErr
+	}
 	chat, _ := p.ChatID.(int64)
 	f.msgs = append(f.msgs, sentMessage{chatID: chat, messageID: p.MessageID, text: p.Text, markup: p.ReplyMarkup, edit: true})
 	return &models.Message{ID: p.MessageID, Chat: models.Chat{ID: chat}, Text: p.Text}, nil
@@ -634,7 +648,7 @@ func newTestBot(t *testing.T) *testBot {
 		Home:       service.NewHome(repos, cfg.DefaultTimezone),
 		Rent:       service.NewRent(repos),
 		Meters:     meters,
-		Photos:     service.NewPhotos(repos, meters),
+		Photos:     service.NewPhotos(repos, meters, service.NewBills(repos)),
 		Bills:      service.NewBills(repos),
 		Reports:    service.NewReports(repos),
 		Inverters:  service.NewInverters(repos, scanner, nil),
@@ -643,6 +657,7 @@ func newTestBot(t *testing.T) *testBot {
 	api := newFakeAPI()
 	b := newBot(cfg, deps, api)
 	b.now = func() time.Time { return time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC) }
+	db.clock = func() time.Time { return b.now() }
 	return &testBot{Bot: b, api: api, db: db, scanner: scanner, mon: mon}
 }
 

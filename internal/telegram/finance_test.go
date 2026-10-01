@@ -159,7 +159,7 @@ func TestCallbackArgHelpers(t *testing.T) {
 	}
 	// The registry routes every finance prefix and keeps the shared ones.
 	tb := newTestBot(t)
-	for _, p := range []string{cbPay, cbMtr, cbOCR, domain.CBRentPaid, domain.CBMeterSubmit, cbReport} {
+	for _, p := range []string{cbPay, cbMtr, cbPhoto, domain.CBRentPaid, domain.CBMeterSubmit, cbReport} {
 		if _, _, ok := tb.callbacks.lookup(p + "x"); !ok {
 			t.Errorf("prefix %q not registered", p)
 		}
@@ -168,7 +168,7 @@ func TestCallbackArgHelpers(t *testing.T) {
 	if e.prefix != cbPay || arg != "rent:amount:2026-03" || e.public {
 		t.Errorf("pay lookup = %q %q public=%v", e.prefix, arg, e.public)
 	}
-	for _, st := range []string{"bill_category", "bill_amount", "bill_date", "bill_note", "bill_rent_amount", "meter_input_pick", "meter_input_value", "ocr_confirm"} {
+	for _, st := range []string{"bill_category", "bill_amount", "bill_date", "bill_note", "bill_rent_amount", "meter_input_pick", "meter_input_value", "photo_value"} {
 		if !tb.fsm.Registered(fsm.State(st)) {
 			t.Errorf("state %q not registered", st)
 		}
@@ -451,6 +451,10 @@ func TestFinanceTemplatesRender(t *testing.T) {
 		"finance.report_other":          {"Currency": "UAH"},
 		"finance.ocr_receipt":           {"Amount": "a", "Category": "c", "Date": "d", "Period": "p"},
 		"finance.ocr_currency_mismatch": {"Recognised": "UAH", "Home": "USD"},
+		"finance.ocr_receipt_items":     {"Items": "i", "Total": "t", "Period": "p", "Date": "d"},
+		"finance.ocr_item_line":         {"Item": "i", "Amount": "a"},
+		"finance.ocr_items_mismatch":    {"Sum": "s", "Total": "t"},
+		"finance.bills_saved_items":     {"Period": "p", "Total": "t", "Date": "d", "Items": "i"},
 		"finance.btn_period":            {"Period": "p"},
 		"finance.photo_rereading":       {"Reader": "r"},
 		"finance.photo_done":            {"Period": "p"},

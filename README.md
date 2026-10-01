@@ -80,10 +80,14 @@ photo then gets its card with the value read, the previous reading and the
 consumption: ✅ records it with the photo attached, ✏️ corrects the value,
 and the meter, the month (readings handed over on the 1st belong to the
 previous one) or a second opinion from Gemini are a button away. With both
-readers off you type the values from the photos. A photo of a receipt is
-offered as a utility bill, in its currency and for the month printed on it
-(the month before the payment otherwise). Choose the meters your home has in `/settings`:
-readings are asked for, reminded about and read for those only.
+readers off you type the values from the photos. A photo or a screenshot of
+a receipt gets its card too: saved as one utility bill, or one per service
+when it lists several, in its currency and for the month printed on it (the
+month before the payment otherwise), or edited first. Several screenshots of
+one bill sent in one message (an album) are read together as one receipt;
+an album of meter photos gives a card per photo. Choose the meters your home
+has in `/settings`: readings are asked for, reminded about and read for those
+only.
 
 ## Development
 

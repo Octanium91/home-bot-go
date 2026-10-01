@@ -67,6 +67,11 @@ type HomeSettings struct {
 	// UtilitiesEnabled shows the utility payments of the month in the home
 	// status.
 	UtilitiesEnabled bool
+	// RentSince and MetersSince are when the rent was switched on and when
+	// the home got its first meter after having none (zero: since the user
+	// registered): months due before that are never overdue.
+	RentSince   time.Time
+	MetersSince time.Time
 
 	// MeterDay is the day of month meter readings must be submitted
 	// (1..31; 31 means "last day of the month").
@@ -137,6 +142,26 @@ func DefaultHomeSettings(userID int64) *HomeSettings {
 // the rent is known.
 func (s *HomeSettings) TracksRent() bool {
 	return s.RentEnabled && s.RentAmount > 0
+}
+
+// RentTrackedSince is when the rent began to be followed: the later of the
+// registration and the moment the rent was switched on.
+func (s *HomeSettings) RentTrackedSince(registered time.Time) time.Time {
+	return later(registered, s.RentSince)
+}
+
+// MetersTrackedSince is when the meter readings began to be followed: the
+// later of the registration and the moment the home got its meters.
+func (s *HomeSettings) MetersTrackedSince(registered time.Time) time.Time {
+	return later(registered, s.MetersSince)
+}
+
+// later returns the later of two times (a zero time counts as the earliest).
+func later(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
 }
 
 // HasMeter reports whether m is one of the meters of the home.

@@ -2,12 +2,16 @@ package telegram
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
@@ -60,8 +64,8 @@ func TestPhotoMeterReview(t *testing.T) {
 		t.Error("Gemini is not set up: no Gemini button")
 	}
 	got := readers.ollama.got
-	if string(got.Image) != string(photoBytes) || got.Meter || len(got.Meters) != len(domain.MeterTypes) {
-		t.Errorf("request = meter %v, meters %v, image %q", got.Meter, got.Meters, got.Image)
+	if len(got.Images) != 1 || string(got.Images[0]) != string(photoBytes) || got.Meter || len(got.Meters) != len(domain.MeterTypes) {
+		t.Errorf("request = meter %v, meters %v, %d images", got.Meter, got.Meters, len(got.Images))
 	}
 	if !strings.HasPrefix(readers.lastAsked(), "ollama http://ollama.test:11434 vision-test") {
 		t.Errorf("reader = %q", readers.lastAsked())
@@ -76,7 +80,7 @@ func TestPhotoMeterReview(t *testing.T) {
 	done := tb.cardOf(t, progress)
 	want = "✅ Electricity for March 2026: 12345.6\n" +
 		"📉 Consumption since the previous reading: +345.6\n" +
-		"Still missing for March 2026: 🔥 Gas, 💧 Cold water, ♨️ Hot water, 🌡 Heating"
+		"Readings still missing for March 2026: 🔥 Gas, 💧 Cold water, ♨️ Hot water, 🌡 Heating"
 	if done.text != want || done.markup != nil {
 		t.Errorf("done card =\n%s\nwant\n%s (keyboard %v)", done.text, want, done.inlineData())
 	}
@@ -104,7 +108,7 @@ func TestPhotoFixValue(t *testing.T) {
 	p := tb.lastPhoto(t)
 
 	tb.press(t, card.messageID, photoData("fix", p.ID))
-	prompt := tb.expectLast(t, "✏️ Enter the Electricity reading for March 2026:\nRecognised on the photo: 12345.6\nNo previous reading on record.")
+	prompt := tb.expectLast(t, "✏️ Enter the Electricity reading for March 2026:\nRecognised in the photo: 12345.6\nNo previous reading on record.")
 	if !prompt.hasButton(photoData("stop", p.ID)) || tb.state(t) != string(stPhotoValue) {
 		t.Fatalf("prompt = %+v, state %q", prompt, tb.state(t))
 	}
@@ -192,7 +196,7 @@ func TestPhotoGemini(t *testing.T) {
 	card := tb.photoAndRead(t, "file-g1", "")
 	want := "📷 ♨️ Hot water for March 2026: 77.5\n" +
 		"🤖 Gemini (gemini-3.5-flash)\n" +
-		"• Ollama: the server does not answer\n" +
+		"• Ollama: the server is unavailable\n" +
 		"\n" +
 		"Is it right?"
 	if card.text != want {
@@ -252,7 +256,7 @@ func TestPhotoManualEntry(t *testing.T) {
 
 	card := tb.photoAndRead(t, "file-m", "")
 	p := tb.lastPhoto(t)
-	for _, want := range []string{"📷 Photo for March 2026 saved.", "Photo recognition is off", "Pick the meter on the photo", "/pay"} {
+	for _, want := range []string{"📷 Photo for March 2026 saved.", "Photo recognition is off", "Pick the meter in the photo", "/pay"} {
 		if !strings.Contains(card.text, want) {
 			t.Errorf("card lacks %q: %q", want, card.text)
 		}
@@ -265,7 +269,7 @@ func TestPhotoManualEntry(t *testing.T) {
 	}
 
 	tb.press(t, card.messageID, photoData("m", p.ID, "gas"))
-	if c := tb.cardOf(t, card); !strings.Contains(c.text, "Enter the 🔥 Gas value from the photo") {
+	if c := tb.cardOf(t, card); !strings.Contains(c.text, "🔥 Gas: press ✏️ to enter the value from the photo") {
 		t.Errorf("card after the meter = %q", c.text)
 	}
 	tb.expectLast(t, "✏️ Enter the Gas reading for March 2026:")
@@ -284,7 +288,7 @@ func TestPhotoNothingReadAndRetry(t *testing.T) {
 	readers := setupOCR(t, tb, &ocr.Extraction{Kind: ocr.KindUnknown, Text: "blurry"}, nil)
 	card := tb.photoAndRead(t, "file-n", "")
 	p := tb.lastPhoto(t)
-	if !strings.Contains(card.text, "❌ Could not read the value:\n• Ollama: no reading found on the photo") || !card.hasButton(photoData("retry", p.ID)) {
+	if !strings.Contains(card.text, "❌ Could not read the value:\n• Ollama: no reading found in the photo") || !card.hasButton(photoData("retry", p.ID)) {
 		t.Fatalf("card = %q %v", card.text, card.inlineData())
 	}
 	if p.Status != domain.PhotoManual || p.Kind != ocr.KindUnknown || strings.Join(p.Failures, ",") != "ollama:nothing" {
@@ -320,10 +324,16 @@ func TestPhotoWaitsForTelegram(t *testing.T) {
 	if !processed || !retry {
 		t.Fatalf("nextPhoto = %v, %v; want a retry", processed, retry)
 	}
-	if p := tb.lastPhoto(t); p.Status != domain.PhotoQueued || p.Image != nil {
+	p := tb.lastPhoto(t)
+	if p.Status != domain.PhotoQueued || p.Image != nil || p.Attempts != 1 || !p.RetryAt.Equal(tb.Bot.now().Add(photoRetryDelay)) {
 		t.Fatalf("photo after a failed download = %+v", p)
 	}
 	files.link = link
+	tb.readPhotos()
+	if tb.lastPhoto(t).Status != domain.PhotoQueued {
+		t.Fatal("the photo waits for its retry time")
+	}
+	tb.later(photoRetryDelay)
 	tb.readPhotos()
 	if c := tb.cardOf(t, progress); !strings.HasPrefix(c.text, "📷 ⚡ Electricity for March 2026: 9") {
 		t.Errorf("card = %q", c.text)
@@ -485,8 +495,13 @@ func TestMetersOverviewHomeMeters(t *testing.T) {
 	}
 	tb.press(t, over.messageID, cbMtr+"period:2026-02")
 	over = tb.expectLast(t, "No meters are selected")
-	if !over.hasButton(cbSet + "meters") {
-		t.Errorf("no-meters overview = %v", over.inlineData())
+	if !over.hasButton(cbMtr + "settings") {
+		t.Fatalf("no-meters overview = %v", over.inlineData())
+	}
+	// The button ends the dialogue and opens the meters of the home.
+	tb.press(t, over.messageID, cbMtr+"settings")
+	if m := tb.cardOf(t, over); !m.hasButton(cbSet+"meters:t:gas") || tb.state(t) != "" {
+		t.Errorf("meters settings = %v, state %q", m.inlineData(), tb.state(t))
 	}
 }
 
@@ -567,7 +582,7 @@ func TestSettingsPhotoRecognition(t *testing.T) {
 	tb.expectLast(t, "✅ Gemini: works (gemini-3.5-flash)")
 	readers.gemini.checkErr = fmt.Errorf("400: %w", ocr.ErrAuth)
 	tb.press(t, menu.messageID, cbSet+"ocr:check")
-	if c := tb.expectLast(t, "• Gemini: the API key was not accepted"); strings.Contains(c.text, "Ollama:") {
+	if c := tb.expectLast(t, "❌ Gemini: the API key was not accepted"); strings.Contains(c.text, "Ollama:") {
 		t.Errorf("a reader that is off is not checked: %q", c.text)
 	}
 
@@ -593,4 +608,160 @@ func TestSettingsPhotoRecognition(t *testing.T) {
 	tb.press(t, tb.api.last().messageID, cbSet+"ocr:key")
 	tb.text(t, "-")
 	tb.expectLast(t, "2️⃣ Gemini: ❌ off\n    key not set")
+}
+
+// TestPhotoDownloadGivesUp: a photo whose download keeps failing while
+// Telegram answers is tried again later and later, and after
+// maxDownloadAttempts the card asks for the value.
+func TestPhotoDownloadGivesUp(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	setupOCR(t, tb, meterExt(9, domain.MeterElectricity), nil)
+	tb.Bot.api.(*fileAPI).link = "http://127.0.0.1:1/photo.jpg"
+	progress := tb.sendPhoto(t, "file-lost", "")
+	for i := 1; i < maxDownloadAttempts; i++ {
+		if _, retry := tb.nextPhoto(context.Background()); !retry {
+			t.Fatalf("attempt %d gave up", i)
+		}
+		p := tb.lastPhoto(t)
+		if p.Attempts != i || !p.RetryAt.Equal(tb.Bot.now().Add(downloadBackoff(i))) {
+			t.Fatalf("after attempt %d: %+v", i, p)
+		}
+		tb.later(downloadBackoff(i))
+	}
+	if _, retry := tb.nextPhoto(context.Background()); retry {
+		t.Fatal("the last attempt must give up")
+	}
+	if c := tb.cardOf(t, progress); !strings.Contains(c.text, "the photo could not be downloaded") || tb.lastPhoto(t).Status != domain.PhotoManual {
+		t.Errorf("card = %q", c.text)
+	}
+	if downloadBackoff(1) != photoRetryDelay || downloadBackoff(3) != 4*photoRetryDelay || downloadBackoff(20) != maxDownloadBackoff {
+		t.Error("the backoff doubles up to its cap")
+	}
+}
+
+// TestPhotoCardDeliveredLater: a card that cannot reach Telegram stays
+// pending and goes out once Telegram answers again.
+func TestPhotoCardDeliveredLater(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	setupOCR(t, tb, meterExt(77, domain.MeterGas), nil)
+	progress := tb.sendPhoto(t, "file-p", "")
+	down := &url.Error{Op: "Post", URL: "https://api.telegram.org", Err: &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("network is unreachable")}}
+	tb.api.failEdits(down)
+	tb.api.fail(down, nil)
+	tb.readPhotos()
+	p := tb.lastPhoto(t)
+	if p.Status != domain.PhotoReview || !p.CardPending {
+		t.Fatalf("photo while Telegram is down = %+v", p)
+	}
+	// Too many requests: still pending.
+	busy := &bot.TooManyRequestsError{Message: "too many requests", RetryAfter: 3}
+	tb.api.failEdits(busy)
+	tb.api.fail(busy, nil)
+	tb.deliverPendingCards(context.Background())
+	if p := tb.lastPhoto(t); !p.CardPending {
+		t.Fatalf("a card refused for a while must stay pending: %+v", p)
+	}
+	tb.api.failEdits(nil)
+	tb.api.fail(nil, nil)
+	tb.deliverPendingCards(context.Background())
+	if c := tb.cardOf(t, progress); !strings.HasPrefix(c.text, "📷 🔥 Gas for March 2026: 77") {
+		t.Errorf("card = %q", c.text)
+	}
+	if p := tb.lastPhoto(t); p.CardPending || p.ReplyID != progress.messageID {
+		t.Errorf("photo after the delivery = %+v", p)
+	}
+
+	// A card Telegram refuses for good is given up.
+	tb.sendPhoto(t, "file-blocked", "")
+	blocked := fmt.Errorf("%w, Forbidden: bot was blocked by the user", bot.ErrorForbidden)
+	tb.api.failEdits(blocked)
+	tb.api.fail(blocked, nil)
+	tb.readPhotos()
+	if p := tb.lastPhoto(t); p.CardPending {
+		t.Errorf("a refused card must not be retried: %+v", p)
+	}
+	tb.api.failEdits(nil)
+	tb.api.fail(nil, nil)
+}
+
+// TestPhotoValueInMeterDialogue: ✏️ pressed during the meter dialogue asks
+// for the value and then goes back to the dialogue; in any other dialogue it
+// is refused; the Cancel of an old prompt only loses its button.
+func TestPhotoValueInMeterDialogue(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	setupOCR(t, tb, meterExt(500, domain.MeterGas), nil)
+	card := tb.photoAndRead(t, "file-v", "")
+	p := tb.lastPhoto(t)
+
+	tb.text(t, "/settings")
+	menu := tb.expectLast(t, "Settings")
+	tb.press(t, menu.messageID, cbSet+"hour")
+	tb.press(t, card.messageID, photoData("fix", p.ID))
+	if got := tb.lastAnswer(); !strings.Contains(got, "finish the current step") || tb.state(t) != string(stSettingsNotifyHour) {
+		t.Fatalf("✏️ in the settings: %q, state %q", got, tb.state(t))
+	}
+	tb.text(t, "/cancel")
+
+	tb.text(t, "/meters")
+	tb.press(t, tb.api.last().messageID, cbMtr+"period:2026-02")
+	tb.press(t, card.messageID, photoData("fix", p.ID))
+	prompt := tb.expectLast(t, "Enter the Gas reading for March 2026")
+	if tb.state(t) != string(stPhotoValue) {
+		t.Fatalf("state = %q", tb.state(t))
+	}
+	tb.text(t, "501")
+	over := tb.expectLast(t, "Meter readings for February 2026")
+	if tb.state(t) != string(stMeterPick) || !strings.Contains(over.text, "Add another meter") {
+		t.Errorf("after the value: state %q, overview %q", tb.state(t), over.text)
+	}
+	if rs := tb.readings(t); len(rs) != 1 || rs[0].Value != 501 {
+		t.Fatalf("readings = %+v", rs)
+	}
+
+	// The Cancel of the old prompt does not touch the dialogue.
+	tb.press(t, prompt.messageID, photoData("stop", p.ID))
+	if tb.state(t) != string(stMeterPick) {
+		t.Errorf("old prompt cancel changed the state to %q", tb.state(t))
+	}
+}
+
+// TestPhotoSecondOpinionOfAnotherKind: a second opinion that reads a
+// receipt on a meter photo keeps the value read before and says so.
+func TestPhotoSecondOpinionOfAnotherKind(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	readers := setupReaders(t, tb, meterExt(321, domain.MeterGas), nil, true)
+	card := tb.photoAndRead(t, "file-k", "")
+	p := tb.lastPhoto(t)
+	readers.gemini.set(receiptExt(), nil)
+	tb.press(t, card.messageID, photoData("gemini", p.ID))
+	tb.readPhotos()
+	c := tb.cardOf(t, card)
+	if !strings.HasPrefix(c.text, "📷 🔥 Gas for March 2026: 321") || !strings.Contains(c.text, "🤖 Ollama") ||
+		!strings.Contains(c.text, "• Gemini: no reading found in the photo") {
+		t.Fatalf("card = %q", c.text)
+	}
+	if p := tb.storedPhoto(t, p.ID); p.Receipt != nil || p.Value == nil || *p.Value != 321 {
+		t.Errorf("photo = %+v", p)
+	}
+}
+
+// TestPhotoValueWhileReadingAgain: a value typed while the photo is read
+// again waits for the new card.
+func TestPhotoValueWhileReadingAgain(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	setupReaders(t, tb, meterExt(10, domain.MeterGas), nil, true)
+	card := tb.photoAndRead(t, "file-w", "")
+	p := tb.lastPhoto(t)
+	tb.press(t, card.messageID, photoData("fix", p.ID))
+	tb.press(t, card.messageID, photoData("gemini", p.ID))
+	tb.text(t, "11")
+	tb.expectLast(t, "Still reading")
+	if tb.state(t) != string(stPhotoValue) || len(tb.readings(t)) != 0 {
+		t.Fatalf("state %q, readings %d", tb.state(t), len(tb.readings(t)))
+	}
 }

@@ -1,6 +1,7 @@
 package ocr
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -359,5 +360,139 @@ func TestNormalizePeriod(t *testing.T) {
 	}
 	if _, ok := (&Extraction{}).ParsedPeriod(); ok {
 		t.Error("no period expected")
+	}
+}
+
+func TestParseItems(t *testing.T) {
+	t.Parallel()
+	ext, err := Parse(`{"kind":"receipt","amount":null,"items":[
+		{"name":"Електроенергія","category":"electricity","amount":"512,40"},
+		{"name":"Водопостачання","category":null,"amount":230.1},
+		{"name":"Вивіз сміття","category":"garbage","amount":120},
+		{"name":"Знижка","category":"other","amount":0},
+		"not an object",
+		{"name":"Газ","category":"gas","amount":-5}
+	]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ext.Items) != 3 {
+		t.Fatalf("items = %+v", ext.Items)
+	}
+	want := []MinorItem{
+		{Name: "Електроенергія", Category: domain.CategoryElectricity, Amount: 51240},
+		{Name: "Водопостачання", Category: domain.CategoryWater, Amount: 23010},
+		{Name: "Вивіз сміття", Category: domain.CategoryOther, Amount: 12000},
+	}
+	got := ext.MinorItems()
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("item %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	// No total printed: the sum of the items is the amount to pay.
+	if total, ok := ext.TotalMinor(); !ok || total != 86250 || !ext.Usable(false) || ext.Usable(true) {
+		t.Errorf("total = %d, %v; usable %v / %v", total, ok, ext.Usable(false), ext.Usable(true))
+	}
+	ext.Amount = f(1000)
+	if total, _ := ext.TotalMinor(); total != 100000 {
+		t.Errorf("a printed total wins: %d", total)
+	}
+	// Items alone make a receipt.
+	ext, err = Parse(`{"items":[{"name":"Інтернет","category":"internet","amount":250}]}`)
+	if err != nil || ext.Kind != KindReceipt {
+		t.Errorf("kind = %q, %v", ext.Kind, err)
+	}
+	if ext, _ := Parse(`{"kind":"receipt","amount":5,"items":{"x":1}}`); len(ext.Items) != 0 {
+		t.Errorf("items that are not a list are ignored: %+v", ext.Items)
+	}
+}
+
+func TestReviewFixesParsing(t *testing.T) {
+	t.Parallel()
+	dates := map[string]string{
+		"01.09.2026-05.09.2026": "2026-09-01",
+		"30.09.2026-05.10.2026": "2026-09-30",
+		"01.09.2026-30.09.2026": "2026-09-01",
+		"2026-09-01-2026-09-30": "2026-09-01",
+		"сплачено 05.10.2026":   "2026-10-05",
+		"2024-03-05T10:20:30Z":  "2024-03-05",
+		"2026-05.09":            "",
+	}
+	for in, want := range dates {
+		if got := normalizeDate(in); got != want {
+			t.Errorf("normalizeDate(%q) = %q, want %q", in, got, want)
+		}
+	}
+	periods := map[string]string{
+		"за 09.2026":      "2026-09",
+		"period: 2026-09": "2026-09",
+		"Комуналка за вересень 2026": "2026-09",
+		"за сентябрь 2026":           "2026-09",
+		"September 2026":             "2026-09",
+		"листопада 2025":             "2025-11",
+		"просто текст 2026":          "",
+	}
+	for in, want := range periods {
+		if got := normalizePeriod(in); got != want {
+			t.Errorf("normalizePeriod(%q) = %q, want %q", in, got, want)
+		}
+	}
+	services := map[string]string{
+		"Розподіл природного газу":      "gas",
+		"Централізоване водопостачання": "water",
+		"Теплова енергія":               "heating",
+		"Електроенергія (день)":         "electricity",
+		"Інтернет-послуги":              "internet",
+		"Утримання будинку":             "other",
+		"":                              "",
+	}
+	for in, want := range services {
+		if got := categoryOfService(in); got != want {
+			t.Errorf("categoryOfService(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	// The total line is not a service; neither is a line equal to the total
+	// when the others add up to it.
+	ext, err := Parse(`{"kind":"receipt","amount":862.5,"items":[
+		{"name":"Електроенергія","category":"electricity","amount":512.4},
+		{"name":"Водопостачання","category":"water","amount":350.1},
+		{"name":"Всього до сплати","category":"other","amount":862.5}]}`)
+	if err != nil || len(ext.Items) != 2 {
+		t.Fatalf("items = %+v, %v", ext.Items, err)
+	}
+	ext, _ = Parse(`{"kind":"receipt","amount":862.5,"items":[
+		{"name":"Електроенергія","category":"electricity","amount":512.4},
+		{"name":"Водопостачання","category":"water","amount":350.1},
+		{"name":"Рахунок","category":"other","amount":862.5}]}`)
+	if len(ext.Items) != 2 {
+		t.Errorf("a line equal to the total = %+v", ext.Items)
+	}
+	// A reading of 0 is no reading.
+	ext, _ = Parse(`{"kind":"meter","reading":0}`)
+	if ext.Usable(true) || ext.Usable(false) {
+		t.Error("a reading of 0 must not be usable")
+	}
+}
+
+func TestSchemaFieldOrder(t *testing.T) {
+	t.Parallel()
+	data, err := json.Marshal(Schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(data)
+	last := -1
+	for _, f := range []string{`"kind"`, `"text"`, `"meter_type"`, `"reading"`, `"category"`, `"currency"`, `"date"`, `"period"`, `"items"`, `"amount"`, `"confidence"`} {
+		i := strings.Index(s, f)
+		if i <= last {
+			t.Fatalf("%s is out of order in %s", f, s)
+		}
+		last = i
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(data, &decoded); err != nil || len(decoded["required"].([]any)) != 11 {
+		t.Errorf("schema = %s (%v)", s, err)
 	}
 }

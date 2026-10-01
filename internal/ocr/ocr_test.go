@@ -34,11 +34,11 @@ func TestReadChain(t *testing.T) {
 	t.Run("first reader wins", func(t *testing.T) {
 		a := &fakeReader{name: ReaderOllama, ext: meter}
 		b := &fakeReader{name: ReaderGemini, ext: meter}
-		res := ReadChain(context.Background(), []Reader{a, b}, Request{Image: []byte{1}, Meter: true})
+		res := ReadChain(context.Background(), []Reader{a, b}, Request{Images: [][]byte{{1}}, Meter: true})
 		if res.Extraction != meter || res.Reader != ReaderOllama || res.Model != "served-model" || b.calls != 0 || len(res.Failures) != 0 {
 			t.Errorf("result = %+v", res)
 		}
-		if !a.got.Meter || len(a.got.Image) != 1 {
+		if !a.got.Meter || len(a.got.Images) != 1 {
 			t.Errorf("request = %+v", a.got)
 		}
 	})
@@ -107,6 +107,26 @@ func TestPrompt(t *testing.T) {
 	for _, want := range []string{basePrompt, "shows a utility meter", `only these meters: "water_cold", "water_hot"`} {
 		if !strings.Contains(p, want) {
 			t.Errorf("prompt lacks %q", want)
+		}
+	}
+	if strings.Contains(p, "sent together") || strings.Contains(Prompt(Request{Images: [][]byte{{1}}}), "sent together") {
+		t.Error("one photo is not an album")
+	}
+	album := Prompt(Request{Images: [][]byte{{1}, {2}, {3}}})
+	for _, want := range []string{"The 3 images were sent together", "list every service once", `"kind": "meter" for the first image`} {
+		if !strings.Contains(album, want) {
+			t.Errorf("album prompt lacks %q", want)
+		}
+	}
+}
+
+func TestRequestHasImages(t *testing.T) {
+	for _, tc := range []struct {
+		images [][]byte
+		want   bool
+	}{{nil, false}, {[][]byte{{}}, false}, {[][]byte{{1}, {}}, false}, {[][]byte{{1}}, true}, {[][]byte{{1}, {2}}, true}} {
+		if got := (Request{Images: tc.images}).HasImages(); got != tc.want {
+			t.Errorf("HasImages(%v) = %v", tc.images, got)
 		}
 	}
 }

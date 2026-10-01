@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -16,7 +17,7 @@ type HomeSettings struct {
 
 const (
 	sqlSettingsGet = `
-SELECT user_id, rent_amount, rent_currency, rent_day, rent_remind_days, rent_enabled, utilities_enabled,
+SELECT user_id, rent_amount, rent_currency, rent_day, rent_remind_days, rent_enabled, utilities_enabled, rent_since, meters_since,
        meter_day, meter_remind_days, notify_hour, history_months, meters,
        ocr_ollama_enabled, ocr_ollama_url, ocr_ollama_model,
        ocr_gemini_enabled, ocr_gemini_key, ocr_gemini_model, updated_at
@@ -28,8 +29,8 @@ INSERT INTO home_settings (user_id, rent_amount, rent_currency, rent_day, rent_r
                            meter_day, meter_remind_days, notify_hour, history_months, meters,
                            ocr_ollama_enabled, ocr_ollama_url, ocr_ollama_model,
                            ocr_gemini_enabled, ocr_gemini_key, ocr_gemini_model,
-                           rent_enabled, utilities_enabled)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+                           rent_enabled, utilities_enabled, rent_since, meters_since)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
 ON CONFLICT (user_id) DO UPDATE
    SET rent_amount        = EXCLUDED.rent_amount,
        rent_currency      = EXCLUDED.rent_currency,
@@ -37,6 +38,8 @@ ON CONFLICT (user_id) DO UPDATE
        rent_remind_days   = EXCLUDED.rent_remind_days,
        rent_enabled       = EXCLUDED.rent_enabled,
        utilities_enabled  = EXCLUDED.utilities_enabled,
+       rent_since         = EXCLUDED.rent_since,
+       meters_since       = EXCLUDED.meters_since,
        meter_day          = EXCLUDED.meter_day,
        meter_remind_days  = EXCLUDED.meter_remind_days,
        notify_hour        = EXCLUDED.notify_hour,
@@ -56,12 +59,13 @@ RETURNING updated_at`
 // domain.ErrNotFound while the wizard has not stored settings yet.
 func (r *HomeSettings) Get(ctx context.Context, userID int64) (*domain.HomeSettings, error) {
 	var (
-		s      domain.HomeSettings
-		meters []string
+		s                      domain.HomeSettings
+		meters                 []string
+		rentSince, metersSince *time.Time
 	)
 	o := &s.OCR
 	err := r.pool.QueryRow(ctx, sqlSettingsGet, userID).Scan(
-		&s.UserID, &s.RentAmount, &s.RentCurrency, &s.RentDay, &s.RentRemindDays, &s.RentEnabled, &s.UtilitiesEnabled,
+		&s.UserID, &s.RentAmount, &s.RentCurrency, &s.RentDay, &s.RentRemindDays, &s.RentEnabled, &s.UtilitiesEnabled, &rentSince, &metersSince,
 		&s.MeterDay, &s.MeterRemindDays, &s.NotifyHour, &s.HistoryMonths, &meters,
 		&o.OllamaEnabled, &o.OllamaURL, &o.OllamaModel,
 		&o.GeminiEnabled, &o.GeminiKey, &o.GeminiModel, &s.UpdatedAt,
@@ -72,6 +76,12 @@ func (r *HomeSettings) Get(ctx context.Context, userID int64) (*domain.HomeSetti
 	s.Meters = make([]domain.MeterType, 0, len(meters))
 	for _, m := range meters {
 		s.Meters = append(s.Meters, domain.MeterType(m))
+	}
+	if rentSince != nil {
+		s.RentSince = *rentSince
+	}
+	if metersSince != nil {
+		s.MetersSince = *metersSince
 	}
 	return &s, nil
 }
@@ -99,7 +109,7 @@ func (r *HomeSettings) Upsert(ctx context.Context, s *domain.HomeSettings) error
 		s.MeterDay, s.MeterRemindDays, s.NotifyHour, history, meters,
 		o.OllamaEnabled, o.OllamaURL, o.OllamaModel,
 		o.GeminiEnabled, o.GeminiKey, o.GeminiModel,
-		s.RentEnabled, s.UtilitiesEnabled,
+		s.RentEnabled, s.UtilitiesEnabled, nullableTime(s.RentSince), nullableTime(s.MetersSince),
 	).Scan(&s.UpdatedAt)
 	if err != nil {
 		return wrapErr("upsert home settings", err)

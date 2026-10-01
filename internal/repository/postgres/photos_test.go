@@ -21,7 +21,7 @@ func TestPhotos(t *testing.T) {
 	p := period(2026, time.October)
 
 	first := &domain.Photo{UserID: u.ID, ChatID: 1, MessageID: 10, ReplyID: 11, FileID: "f1", FileUniqueID: "u1",
-		Caption: "kitchen", Period: p}
+		Caption: "kitchen", Period: p, Image: []byte{0xff, 0xd8, 0}}
 	mustNoErr(t, "create", photos.Create(ctx, first))
 	if first.ID == 0 || first.Status != domain.PhotoQueued || first.Purpose != domain.PhotoAuto || first.CreatedAt.IsZero() {
 		t.Fatalf("created = %+v", first)
@@ -36,18 +36,28 @@ func TestPhotos(t *testing.T) {
 	got, err := photos.Get(ctx, u.ID, first.ID)
 	mustNoErr(t, "get", err)
 	if got.FileUniqueID != "u1" || got.Caption != "kitchen" || got.Period != p || got.Image != nil || got.Value != nil ||
-		len(got.Readers) != 0 || got.ReadingID != 0 {
-		t.Errorf("get = %+v", got)
+		len(got.Readers) != 0 || got.ReadingID != 0 || got.Receipt != nil || got.GroupID != "" || got.LeadID != 0 || !got.RetryAt.IsZero() {
+		t.Errorf("get (the image is loaded on its own) = %+v", got)
+	}
+	img, err := photos.Image(ctx, first.ID)
+	mustNoErr(t, "image", err)
+	if string(img) != "\xff\xd8\x00" {
+		t.Errorf("image = %v", img)
 	}
 
 	// The queue serves the oldest photo first; a restart puts the photo
-	// being read back.
+	// being read back (only those last touched before the given time).
 	claimed, err := photos.Claim(ctx)
 	mustNoErr(t, "claim", err)
-	if claimed.ID != first.ID || claimed.Status != domain.PhotoReading {
+	if claimed.ID != first.ID || claimed.Status != domain.PhotoReading || claimed.Image != nil {
 		t.Fatalf("claimed = %+v", claimed)
 	}
-	n, err := photos.Requeue(ctx)
+	n, err := photos.Requeue(ctx, claimed.UpdatedAt.Add(-time.Minute))
+	mustNoErr(t, "requeue nothing stale", err)
+	if n != 0 {
+		t.Errorf("requeued %d photos read a minute after the cut-off", n)
+	}
+	n, err = photos.Requeue(ctx, time.Now().Add(time.Hour))
 	mustNoErr(t, "requeue", err)
 	if n != 1 {
 		t.Errorf("requeued %d", n)
@@ -58,28 +68,70 @@ func TestPhotos(t *testing.T) {
 		t.Fatalf("claimed after requeue = %d", claimed.ID)
 	}
 
-	// Every mutable field survives an update.
+	// Every mutable field but the image survives an update.
 	reading := &domain.MeterReading{UserID: u.ID, Meter: domain.MeterElectricity, Value: 12345.6, Period: p, PhotoFileID: "f1"}
 	mustNoErr(t, "reading", db.repos.MeterReadings.Create(ctx, reading))
 	v := 12345.6
-	claimed.ReplyID, claimed.Image, claimed.Period = 99, []byte{0xff, 0xd8, 1, 2}, period(2026, time.September)
+	claimed.ReplyID, claimed.Image, claimed.Period = 99, []byte{1, 2}, period(2026, time.September)
 	claimed.Status, claimed.Meter, claimed.MeterChosen, claimed.Value = domain.PhotoDone, domain.MeterElectricity, true, &v
 	claimed.Kind, claimed.ReadBy, claimed.Model, claimed.Confidence = "meter", "gemini", "gemini-3.5-flash", 0.75
 	claimed.Readers, claimed.Tried, claimed.Failures = []string{"gemini"}, []string{"ollama", "gemini"}, []string{"ollama:unavailable"}
-	claimed.ReadingID = reading.ID
+	claimed.ReadingID, claimed.Attempts, claimed.CardPending = reading.ID, 2, true
+	claimed.RetryAt = time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC)
+	claimed.Receipt = &domain.Receipt{Amount: 104250, Currency: domain.CurrencyUAH, Category: domain.CategoryUtilities,
+		Date: "2026-10-02", Period: "2026-09", Photos: 2, Items: []domain.ReceiptItem{
+			{Name: "Газ", Category: domain.CategoryGas, Amount: 18000}, {Name: "Вода", Category: domain.CategoryWater, Amount: 86250},
+		}}
 	before := claimed.UpdatedAt
 	mustNoErr(t, "update", photos.Update(ctx, claimed))
-	if !claimed.UpdatedAt.After(before) && !claimed.UpdatedAt.Equal(before) {
+	if claimed.UpdatedAt.Before(before) {
 		t.Errorf("UpdatedAt went back: %v -> %v", before, claimed.UpdatedAt)
 	}
 	got, err = photos.Get(ctx, u.ID, first.ID)
 	mustNoErr(t, "get updated", err)
-	got.UpdatedAt, got.CreatedAt = claimed.UpdatedAt, claimed.CreatedAt
-	if !reflect.DeepEqual(got, claimed) {
-		t.Errorf("updated =\n%+v\nwant\n%+v", got, claimed)
+	got.UpdatedAt, got.CreatedAt, got.RetryAt = claimed.UpdatedAt, claimed.CreatedAt, got.RetryAt.UTC()
+	want := *claimed
+	want.Image = nil
+	if !reflect.DeepEqual(got, &want) {
+		t.Errorf("updated =\n%+v\nwant\n%+v", got, &want)
+	}
+	if img, _ := photos.Image(ctx, first.ID); string(img) != "\xff\xd8\x00" {
+		t.Errorf("Update must leave the image alone: %v", img)
+	}
+	mustNoErr(t, "drop image", photos.SetImage(ctx, first.ID, nil))
+	if img, _ := photos.Image(ctx, first.ID); img != nil {
+		t.Errorf("image after SetImage(nil) = %v", img)
 	}
 
-	// Only queued photos are served: the second one, then the other user's.
+	// The card: where it is and whether it still has to go out.
+	pending, err := photos.PendingCards(ctx, 10)
+	mustNoErr(t, "pending cards", err)
+	if len(pending) != 1 || pending[0].ID != first.ID {
+		t.Fatalf("pending = %+v", pending)
+	}
+	mustNoErr(t, "set card", photos.SetCard(ctx, first.ID, 123, false))
+	if pending, _ := photos.PendingCards(ctx, 10); len(pending) != 0 {
+		t.Errorf("pending after delivery = %+v", pending)
+	}
+	if got, _ := photos.Get(ctx, u.ID, first.ID); got.ReplyID != 123 || got.CardPending {
+		t.Errorf("card = %d pending %v", got.ReplyID, got.CardPending)
+	}
+	mustErrIs(t, "card of a missing photo", photos.SetCard(ctx, 999999, 1, false), domain.ErrNotFound)
+
+	// A status moves only from the expected ones.
+	moved, err := photos.Transition(ctx, first.ID, domain.PhotoReview, domain.PhotoQueued, domain.PhotoManual)
+	mustNoErr(t, "transition refused", err)
+	if moved {
+		t.Error("a done photo is neither queued nor manual")
+	}
+	moved, err = photos.Transition(ctx, first.ID, domain.PhotoReview, domain.PhotoDone)
+	mustNoErr(t, "transition", err)
+	if got, _ := photos.Get(ctx, u.ID, first.ID); !moved || got.Status != domain.PhotoReview {
+		t.Errorf("transition = %v, status %q", moved, got.Status)
+	}
+
+	// Only queued photos that are due are served: the second one, then the
+	// other user's.
 	claimed, err = photos.Claim(ctx)
 	mustNoErr(t, "claim second", err)
 	if claimed.ID != second.ID || claimed.Meter != domain.MeterGas || !claimed.MeterChosen || claimed.Purpose != domain.PhotoMeter {
@@ -87,8 +139,11 @@ func TestPhotos(t *testing.T) {
 	}
 	_, err = photos.Claim(ctx)
 	mustNoErr(t, "claim other", err)
+	later := &domain.Photo{UserID: u.ID, ChatID: 1, FileID: "f-later", Period: p, RetryAt: time.Now().Add(time.Hour)}
+	mustNoErr(t, "create later", photos.Create(ctx, later))
 	_, err = photos.Claim(ctx)
-	mustErrIs(t, "empty queue", err, domain.ErrNotFound)
+	mustErrIs(t, "nothing due", err, domain.ErrNotFound)
+	mustNoErr(t, "delete later", photos.Delete(ctx, u.ID, later.ID))
 
 	mustErrIs(t, "delete someone else's", photos.Delete(ctx, other.ID, second.ID), domain.ErrNotFound)
 	mustNoErr(t, "delete", photos.Delete(ctx, u.ID, second.ID))
@@ -107,6 +162,94 @@ func TestPhotos(t *testing.T) {
 	if n := db.count(t, "photos", "user_id = $1", u.ID); n != 0 {
 		t.Errorf("photos left after the reset: %d", n)
 	}
+}
+
+// TestPhotoAlbums: the photos of an album are held while it arrives, listed
+// together, and the ones that follow the photo carrying the album's receipt
+// go when it is deleted.
+func TestPhotoAlbums(t *testing.T) {
+	db := newTestDB(t)
+	ctx, photos := db.ctx, db.repos.Photos
+	u := db.newUser(t, 1)
+	other := db.newUser(t, 2)
+	p := period(2026, time.October)
+
+	var album []*domain.Photo
+	for i, file := range []string{"a1", "a2", "a3"} {
+		ph := &domain.Photo{UserID: u.ID, ChatID: 1, MessageID: 20 + i, FileID: file, GroupID: "g1", Period: p}
+		mustNoErr(t, "create "+file, photos.Create(ctx, ph))
+		album = append(album, ph)
+	}
+	mustNoErr(t, "create elsewhere", photos.Create(ctx, &domain.Photo{UserID: other.ID, ChatID: 2, FileID: "b1", GroupID: "g1", Period: p}))
+	mustNoErr(t, "hold", photos.Hold(ctx, u.ID, "g1", time.Now().Add(time.Hour)))
+	claimed, err := photos.Claim(ctx)
+	mustNoErr(t, "claim", err)
+	if claimed.UserID != other.ID {
+		t.Fatalf("a held album was claimed: %+v", claimed)
+	}
+	mustNoErr(t, "release", photos.Hold(ctx, u.ID, "g1", time.Now().Add(-time.Hour)))
+	claimed, err = photos.Claim(ctx)
+	mustNoErr(t, "claim released", err)
+	if claimed.ID != album[0].ID || claimed.GroupID != "g1" {
+		t.Fatalf("claimed = %+v", claimed)
+	}
+
+	got, err := photos.Album(ctx, u.ID, "g1")
+	mustNoErr(t, "album", err)
+	if len(got) != 3 || got[0].ID != album[0].ID || got[2].ID != album[2].ID {
+		t.Fatalf("album = %+v", got)
+	}
+	if none, err := photos.Album(ctx, u.ID, ""); err != nil || len(none) != 0 {
+		t.Errorf("photos without an album = %+v, %v", none, err)
+	}
+
+	for _, ph := range album[1:] {
+		ph.Status, ph.LeadID = domain.PhotoDone, album[0].ID
+		mustNoErr(t, "follow", photos.Update(ctx, ph))
+	}
+	if got, _ := photos.Get(ctx, u.ID, album[1].ID); got.LeadID != album[0].ID {
+		t.Errorf("lead = %d", got.LeadID)
+	}
+	mustNoErr(t, "delete the lead", photos.Delete(ctx, u.ID, album[0].ID))
+	if n := db.count(t, "photos", "user_id = $1", u.ID); n != 0 {
+		t.Errorf("%d album photos left after the lead was deleted", n)
+	}
+}
+
+// TestReviewFixesMigration: the photos and settings kept before migration 6
+// read as they were, with nothing pending, held or grouped.
+func TestReviewFixesMigration(t *testing.T) {
+	ctx, pool := newTestPool(t)
+	provider, err := goose.NewProvider(goose.DialectPostgres, stdlib.OpenDBFromPool(pool), migrations.FS)
+	mustNoErr(t, "provider", err)
+	t.Cleanup(func() { _ = provider.Close() })
+	_, err = provider.UpTo(ctx, 5)
+	mustNoErr(t, "migrate to 5", err)
+
+	var userID, photoID int64
+	mustNoErr(t, "user", pool.QueryRow(ctx, `INSERT INTO users (telegram_id, chat_id) VALUES (7, 7) RETURNING id`).Scan(&userID))
+	_, err = pool.Exec(ctx, `INSERT INTO home_settings (user_id, rent_amount) VALUES ($1, 100)`, userID)
+	mustNoErr(t, "settings before the migration", err)
+	mustNoErr(t, "photo before the migration", pool.QueryRow(ctx, `
+INSERT INTO photos (user_id, chat_id, file_id, period, status, kind)
+VALUES ($1, 7, 'f', DATE '2026-09-01', 'review', 'meter') RETURNING id`, userID).Scan(&photoID))
+
+	_, err = provider.Up(ctx)
+	mustNoErr(t, "migrate up", err)
+	repos := NewRepositories(pool)
+	ph, err := repos.Photos.Get(context.Background(), userID, photoID)
+	mustNoErr(t, "get photo", err)
+	if ph.Status != domain.PhotoReview || ph.Attempts != 0 || !ph.RetryAt.IsZero() || ph.CardPending || ph.Receipt != nil ||
+		ph.GroupID != "" || ph.LeadID != 0 {
+		t.Errorf("migrated photo = %+v", ph)
+	}
+	s, err := repos.HomeSettings.Get(context.Background(), userID)
+	mustNoErr(t, "get settings", err)
+	if !s.RentSince.IsZero() || !s.MetersSince.IsZero() {
+		t.Errorf("migrated settings = %+v", s)
+	}
+	_, err = provider.DownTo(ctx, 5)
+	mustNoErr(t, "migrate down to 5", err)
 }
 
 func TestHomeSettingsMetersAndOCR(t *testing.T) {

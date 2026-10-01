@@ -16,6 +16,7 @@ func TestServicesRecordJournalEntries(t *testing.T) {
 	user := seedUser(t, repos, "Europe/Kyiv")
 	settings := domain.DefaultHomeSettings(user.ID)
 	settings.RentAmount = 1_000_000
+	settings.RentEnabled = true
 	p := domain.Period{Year: 2026, Month: time.October}
 
 	rent := NewRent(repos)
@@ -102,5 +103,88 @@ func TestSaveSettingsHistoryMonths(t *testing.T) {
 		if err := home.SaveSettings(ctx, s); ValidationReason(err) != ReasonHistoryMonths {
 			t.Errorf("SaveSettings with %d months = %v, want reason %q", months, err, ReasonHistoryMonths)
 		}
+	}
+}
+
+// TestSaveSettingsJournal: switching the rent on or off and changing the
+// meters go to the journal; the rent switched on and the first meters of a
+// home without any are dated, so the months before are never overdue.
+func TestSaveSettingsJournal(t *testing.T) {
+	ctx := context.Background()
+	repos := newRepos()
+	j := repos.Journal.(*fakeJournal)
+	home := NewHome(repos, "Europe/Kyiv")
+	user := seedUser(t, repos, "Europe/Kyiv")
+
+	s := domain.DefaultHomeSettings(user.ID)
+	s.RentEnabled, s.Meters = false, nil
+	if err := home.SaveSettings(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(j.recorded()); n != 0 {
+		t.Fatalf("the first save records nothing, got %d entries", n)
+	}
+	// Saving the same again records nothing either.
+	if err := home.SaveSettings(ctx, s); err != nil || len(j.recorded()) != 0 {
+		t.Fatalf("unchanged save: %v, %d entries", err, len(j.recorded()))
+	}
+
+	before := time.Now()
+	s.RentEnabled, s.RentAmount = true, 900_000
+	s.Meters = []domain.MeterType{domain.MeterElectricity}
+	if err := home.SaveSettings(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	stored, _ := home.Settings(ctx, user.ID)
+	if stored.RentSince.Before(before) || stored.MetersSince.Before(before) {
+		t.Errorf("since = %v / %v, want now", stored.RentSince, stored.MetersSince)
+	}
+	s.RentEnabled = false
+	s.Meters = []domain.MeterType{domain.MeterElectricity, domain.MeterGas}
+	if err := home.SaveSettings(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := home.Settings(ctx, user.ID); !again.MetersSince.Equal(stored.MetersSince) {
+		t.Errorf("a second meter keeps the date of the first: %v -> %v", stored.MetersSince, again.MetersSince)
+	}
+
+	var types []string
+	for _, e := range j.recorded() {
+		types = append(types, e.Type)
+		if e.Category != domain.JournalSettings || e.UserID != user.ID {
+			t.Errorf("%s: category %q user %d", e.Type, e.Category, e.UserID)
+		}
+	}
+	want := []string{domain.EntryRentEnabled, domain.EntryMetersChanged, domain.EntryRentDisabled, domain.EntryMetersChanged}
+	if !reflect.DeepEqual(types, want) {
+		t.Fatalf("journal types = %v, want %v", types, want)
+	}
+	entries := j.recorded()
+	if d := entries[0].Details; d["amount"] != int64(900_000) {
+		t.Errorf("rent_enabled details = %+v", d)
+	}
+	if d := entries[3].Details; !reflect.DeepEqual(d["meters"], []string{"electricity", "gas"}) {
+		t.Errorf("meters_changed details = %+v", d)
+	}
+}
+
+// TestPhotoDeletedJournal: deleting a photo is journaled.
+func TestPhotoDeletedJournal(t *testing.T) {
+	ctx := context.Background()
+	repos := newRepos()
+	j := repos.Journal.(*fakeJournal)
+	user := seedUser(t, repos, "Europe/Kyiv")
+	photos := NewPhotos(repos, NewMeters(repos), NewBills(repos))
+	ph := &domain.Photo{UserID: user.ID, FileID: "f", Period: domain.Period{Year: 2026, Month: time.October}, Meter: domain.MeterGas}
+	if err := photos.Save(ctx, ph); err != nil {
+		t.Fatal(err)
+	}
+	if err := photos.Delete(ctx, ph); err != nil {
+		t.Fatal(err)
+	}
+	entries := j.recorded()
+	if len(entries) != 1 || entries[0].Type != domain.EntryPhotoDeleted || entries[0].Category != domain.JournalFinance ||
+		entries[0].Details["photo_id"] != ph.ID || entries[0].Details["meter"] != "gas" || entries[0].Details["period"] != "2026-10" {
+		t.Fatalf("journal = %+v", entries)
 	}
 }

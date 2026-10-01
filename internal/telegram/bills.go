@@ -2,8 +2,10 @@ package telegram
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-telegram/bot/models"
 
@@ -21,13 +23,15 @@ import (
 //	bill_date      callback pay:date:today or text date  -> bill_note
 //	bill_note      text or callback pay:note:skip        -> Bills.Add, idle
 //
-// A bill is for the month before the current one unless another month is
+// A bill is for the month before its payment unless another month is
 // picked at the amount step (utilities are paid for the month behind), in
 // the household currency (the one of the rent, or of the payments of an
-// owned home) unless another currency is picked. When the dialogue is
-// started from an OCR result (ocr.go) the session carries the recognised
-// values, the month and the currency of the receipt included, and every
-// step offers a "Keep <value>" button (pay:keep) next to the usual input.
+// owned home) unless another currency is picked. When the dialogue edits a
+// receipt read from a photo (ocr.go) the session carries the recognised
+// values, the month and the currency of the receipt included, every step
+// offers a "Keep <value>" button (pay:keep) next to the usual input, and
+// the bill is recorded through the photo (keyBillPhoto), so that the card
+// of the receipt cannot save it a second time.
 
 // billPrompt renders the prompt of a bill step (used when a step is
 // entered and when an unexpected input repeats the question).
@@ -99,11 +103,15 @@ func (b *Bot) billAmountPrompt(c *call, s *fsm.Session) (string, *models.InlineK
 	return text, keyboard(rows...)
 }
 
-// billPeriod is the month the bill is for: the one picked in the dialogue,
-// otherwise the month before the current one.
+// billPeriod is the month the bill is for: the one picked in the dialogue
+// (or recognised on the receipt), otherwise the month before its payment
+// (before the current one while the date is not known yet).
 func (b *Bot) billPeriod(c *call, s *fsm.Session) domain.Period {
-	if p, err := domain.ParsePeriod(s.String(keyBillPeriod)); err == nil {
+	if p, err := domain.ParsePeriod(s.String(keyBillPeriod)); err == nil && s.Bool(keyBillPeriodSet) {
 		return p
+	}
+	if d, ok := parseISODate(s.String(keyBillDate), c.user.Location()); ok {
+		return domain.PeriodOf(d).Prev()
 	}
 	return b.currentPeriod(c).Prev()
 }
@@ -145,9 +153,6 @@ func (b *Bot) startBill(ctx context.Context, c *call, data map[string]any) {
 	}
 	if cur, _ := data[keyBillCurrency].(string); !domain.Currency(cur).Valid() {
 		data[keyBillCurrency] = string(b.homeCurrency(ctx, c))
-	}
-	if _, ok := data[keyBillPeriod]; !ok {
-		data[keyBillPeriod] = b.currentPeriod(c).Prev().String()
 	}
 	state := stBillCategory
 	if cat, _ := data[keyBillCategory].(string); domain.UtilityCategory(cat).Valid() && !truthy(data[keyBillPrefilled]) {
@@ -238,6 +243,7 @@ func (b *Bot) stBillAmount(ctx context.Context, c *call, s *fsm.Session, ev fsm.
 			return s.State, nil
 		}
 		s.Set(keyBillPeriod, p.String())
+		s.Set(keyBillPeriodSet, true)
 		return b.billAmountAgain(ctx, c, s, b.periodName(c.lang, p))
 	case keepPressed(s, ev):
 		amount = s.Int64(keyBillAmount)
@@ -303,7 +309,7 @@ func (b *Bot) stBillNote(ctx context.Context, c *call, s *fsm.Session, ev fsm.Ev
 	case ev.Kind == fsm.EventCallback && ev.Data == cbPay+"note:skip":
 		s.Set(keyBillNote, "")
 	case ev.Kind == fsm.EventText:
-		if len(strings.TrimSpace(ev.Text)) > service.MaxTextLen {
+		if utf8.RuneCountInString(strings.TrimSpace(ev.Text)) > service.MaxTextLen {
 			return s.State, &service.ValidationError{Reason: service.ReasonNote}
 		}
 		s.Set(keyBillNote, strings.TrimSpace(ev.Text))
@@ -333,12 +339,57 @@ func (b *Bot) saveBill(ctx context.Context, c *call, s *fsm.Session) (string, er
 		date = b.today(c)
 	}
 	source := domain.PaymentSource(s.String(keyBillSource))
+	if id := s.Int64(keyBillPhoto); id != 0 {
+		return b.saveBillOfPhoto(ctx, c, id, service.ReceiptBill{
+			Category: cat, Amount: s.Int64(keyBillAmount), Currency: cur, Period: b.billPeriod(c, s), PaidAt: date, Note: s.String(keyBillNote),
+		})
+	}
 	pay, err := b.deps.Bills.Add(ctx, c.user.ID, cat, s.Int64(keyBillAmount), cur, b.billPeriod(c, s), date, s.String(keyBillNote), source)
 	if err != nil {
 		return "", err
 	}
 	b.log.Info("telegram: utility bill recorded", "user", c.user.ID, "category", cat, "amount", pay.Amount, "period", pay.Period.String(), "source", pay.Source)
 	return b.billSavedText(c, pay), nil
+}
+
+// saveBillOfPhoto records the bill of a receipt edited in the dialogue
+// through its photo, so that the card of the receipt cannot save it again,
+// and turns the card into the confirmation. A photo being read again keeps
+// the dialogue at its last step; one deleted meanwhile, or read as
+// something else than a receipt, leaves the bill to be recorded on its own.
+func (b *Bot) saveBillOfPhoto(ctx context.Context, c *call, id int64, bill service.ReceiptBill) (string, error) {
+	unlock := b.lockUser(c.user.ID)
+	defer unlock()
+	p, err := b.deps.Photos.Get(ctx, c.user.ID, id)
+	switch {
+	case err != nil && !errors.Is(err, domain.ErrNotFound):
+		return "", err
+	case err == nil && (p.Status == domain.PhotoQueued || p.Status == domain.PhotoReading):
+		return "", &service.ValidationError{Reason: service.ReasonPhotoBusy}
+	case err == nil && p.Status == domain.PhotoDone:
+		return b.t(c.lang, "finance.photo_already"), nil
+	case err != nil || p.Receipt == nil:
+		pay, err := b.deps.Bills.Add(ctx, c.user.ID, bill.Category, bill.Amount, bill.Currency, bill.Period, bill.PaidAt, bill.Note, domain.SourceOCR)
+		if err != nil {
+			return "", err
+		}
+		return b.billSavedText(c, pay), nil
+	}
+	pays, err := b.deps.Photos.SaveReceipt(ctx, p, []service.ReceiptBill{bill}, false)
+	if service.ValidationReason(err) == service.ReasonPhoto && len(pays) == 0 {
+		return b.t(c.lang, "finance.photo_already"), nil
+	}
+	if err != nil {
+		return "", err
+	}
+	b.log.Info("telegram: receipt saved from the bill dialogue", "user", c.user.ID, "photo", p.ID, "amount", pays[0].Amount, "period", pays[0].Period.String())
+	text := b.billSavedText(c, pays[0])
+	if p.ReplyID != 0 {
+		if err := b.editOnly(ctx, p.ChatID, p.ReplyID, text, nil); err != nil {
+			b.log.Debug("telegram: close the card of a saved receipt", "photo", p.ID, "err", err)
+		}
+	}
+	return text, nil
 }
 
 // billSavedText renders the confirmation of a stored bill.

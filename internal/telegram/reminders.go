@@ -66,6 +66,12 @@ func (b *Bot) recordRentPaid(ctx context.Context, c *call, p domain.Period, sour
 	}
 	pay, err := b.deps.Rent.MarkPaid(ctx, c.user, settings, p, 0, source)
 	if err != nil {
+		if service.ValidationReason(err) == service.ReasonRentOff {
+			// A button left over from before the rent was switched off.
+			b.answer(ctx, c, b.t(c.lang, "finance.rent_off"), true)
+			b.dropKeyboard(ctx, c)
+			return
+		}
 		if service.ValidationReason(err) == service.ReasonAlreadyPaid {
 			b.answer(ctx, c, b.t(c.lang, "bot.validation.already_paid"), false)
 			b.edit(ctx, c, appendLine(c.in.cbText, b.t(c.lang, "finance.rent_paid_already", map[string]any{

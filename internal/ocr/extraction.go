@@ -19,10 +19,6 @@ const (
 	KindUnknown = "unknown"
 )
 
-// maxTextRunes caps Extraction.Text so that a chatty model cannot blow up the
-// Telegram message that shows the result.
-const maxTextRunes = 500
-
 // Extraction is the structured result of reading one photo.
 //
 // String fields are already normalised (lower-case enum values, ISO date,
@@ -41,6 +37,9 @@ type Extraction struct {
 	Date string
 	// Period is the month the bill is for, "YYYY-MM"; "" when not printed.
 	Period string
+	// Items are the services of a bill (or of a message) that lists several
+	// with their own amounts; empty otherwise.
+	Items []Item
 	// Category is a utility category name ("electricity"); "" when absent.
 	Category string
 	// Reading is the meter value; nil when absent.
@@ -58,9 +57,61 @@ type Extraction struct {
 	Elapsed time.Duration
 }
 
+// Item is one service of a bill that lists several (electricity, water,
+// garbage, building maintenance, ...).
+type Item struct {
+	// Name is the service as printed ("Водопостачання").
+	Name string
+	// Category is a utility category name, "other" when it fits none.
+	Category string
+	// Amount is in major units (always positive).
+	Amount float64
+}
+
+// MinorItem is an Item ready to be stored: a domain category and minor units.
+type MinorItem struct {
+	Name     string
+	Category domain.UtilityCategory
+	Amount   int64
+}
+
+// MinorItems returns the items with their amounts in minor units.
+func (e *Extraction) MinorItems() []MinorItem {
+	if e == nil {
+		return nil
+	}
+	out := make([]MinorItem, 0, len(e.Items))
+	for _, it := range e.Items {
+		amount, ok := minorUnits(it.Amount)
+		if !ok || amount <= 0 {
+			continue
+		}
+		cat := domain.UtilityCategory(it.Category)
+		if !cat.Valid() || cat == domain.CategoryUtilities {
+			cat = domain.CategoryOther
+		}
+		out = append(out, MinorItem{Name: it.Name, Category: cat, Amount: amount})
+	}
+	return out
+}
+
+// TotalMinor is the amount to pay in minor units: the printed total, else
+// the sum of the items.
+func (e *Extraction) TotalMinor() (int64, bool) {
+	if amount, ok := e.AmountMinor(); ok && amount > 0 {
+		return amount, true
+	}
+	var sum int64
+	for _, it := range e.MinorItems() {
+		sum += it.Amount
+	}
+	return sum, sum > 0
+}
+
 // Usable reports whether the extraction holds something to save: a meter
-// reading, or a receipt amount unless meterOnly (the photo is known to show
-// a meter, so whatever the model calls it, only the reading counts).
+// reading, or a receipt amount (its total or its items) unless meterOnly
+// (the photo is known to show a meter, so whatever the model calls it, only
+// the reading counts).
 func (e *Extraction) Usable(meterOnly bool) bool {
 	if _, ok := e.ReadingValue(); ok && (meterOnly || e.IsMeter()) {
 		return true
@@ -68,8 +119,8 @@ func (e *Extraction) Usable(meterOnly bool) bool {
 	if meterOnly {
 		return false
 	}
-	amount, ok := e.AmountMinor()
-	return e.IsReceipt() && ok && amount > 0
+	_, ok := e.TotalMinor()
+	return e.IsReceipt() && ok
 }
 
 // IsReceipt reports whether the photo was classified as a bill / receipt.
@@ -85,7 +136,12 @@ func (e *Extraction) AmountMinor() (int64, bool) {
 	if e == nil || e.Amount == nil {
 		return 0, false
 	}
-	v := *e.Amount
+	return minorUnits(*e.Amount)
+}
+
+// minorUnits converts an amount in major units to minor units; false for a
+// negative, non-finite or absurdly large value.
+func minorUnits(v float64) (int64, bool) {
 	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
 		return 0, false
 	}
@@ -97,13 +153,15 @@ func (e *Extraction) AmountMinor() (int64, bool) {
 	return int64(minor), true
 }
 
-// ReadingValue returns the meter reading and whether one is present and finite.
+// ReadingValue returns the meter reading and whether one is present, finite
+// and positive (a 0 is what a model writes when it could not read the
+// digits, and the next reader gets the photo then).
 func (e *Extraction) ReadingValue() (float64, bool) {
 	if e == nil || e.Reading == nil {
 		return 0, false
 	}
 	v := *e.Reading
-	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
 		return 0, false
 	}
 	return v, true
@@ -179,6 +237,9 @@ func (e *Extraction) String() string {
 	}
 	if e.Period != "" {
 		b.WriteString(" period=" + e.Period)
+	}
+	if len(e.Items) > 0 {
+		fmt.Fprintf(&b, " items=%d", len(e.Items))
 	}
 	if e.Category != "" {
 		b.WriteString(" category=" + e.Category)

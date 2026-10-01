@@ -146,6 +146,10 @@ const (
 	// ReasonPhoto: the photo has no Telegram file id or is not waiting for
 	// the action (already recorded, still being read).
 	ReasonPhoto = "photo"
+	// ReasonRentOff: the home is not rented, there is no rent to record.
+	ReasonRentOff = "rent_off"
+	// ReasonPhotoBusy: the photo is being read again (its bill waits).
+	ReasonPhotoBusy = "photo_busy"
 )
 
 // Input limits shared by the services. Text limits count characters

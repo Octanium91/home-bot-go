@@ -207,7 +207,9 @@ func (m *Meters) Upcoming(ctx context.Context, user *domain.User, settings *doma
 		if user.CreatedAt.IsZero() {
 			return true
 		}
-		registered := startOfDay(user.CreatedAt, loc)
+		// From the later of the registration and the moment the home got
+		// its meters.
+		registered := startOfDay(settings.MetersTrackedSince(user.CreatedAt), loc)
 		return registered.After(today) || daysBetween(registered, due) >= 0
 	}
 	status := func(p domain.Period) (*MeterStatus, error) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/go-telegram/bot/models"
 
@@ -194,8 +195,9 @@ func (b *Bot) cbSettings(ctx context.Context, c *call, arg string) {
 				return
 			}
 			if !st.RentEnabled && st.RentAmount <= 0 {
-				// A rent without an amount is no rent: ask for it first.
-				b.startInput(ctx, c, stSettingsRentAmount, map[string]any{keyEnableRent: true})
+				// A rent without an amount is no rent: ask for it, its due
+				// day and the reminder first, and switch it on with them.
+				b.startInput(ctx, c, stSettingsRentOnAmount, nil)
 				return
 			}
 			if err := b.updateSettings(ctx, c, func(st *domain.HomeSettings) { st.RentEnabled = !st.RentEnabled }); err != nil {
@@ -273,8 +275,11 @@ func (b *Bot) cbSettings(ctx context.Context, c *call, arg string) {
 }
 
 // updateSettings loads the home settings, applies fn and saves them (the
-// service validates the result).
+// service validates the result). The per-user lock keeps two changes at
+// once (a double tap, a prompt and a button) from losing one of them.
 func (b *Bot) updateSettings(ctx context.Context, c *call, fn func(*domain.HomeSettings)) error {
+	unlock := b.lockUser(c.user.ID)
+	defer unlock()
 	st, err := b.deps.Home.Settings(ctx, c.user.ID)
 	if err != nil {
 		return err
@@ -310,6 +315,16 @@ func (b *Bot) intSetting(lo, hi int, reason string, set func(*domain.HomeSetting
 	}
 }
 
+// legacyEnableRent marked the rent amount prompt that switched the rent on
+// before settings_rent_on_* asked for it in full (sessions stored then).
+const legacyEnableRent = "enable_rent"
+
+// rentSaved confirms the rent switched on and shows the rent menu again.
+func (b *Bot) rentSaved(ctx context.Context, c *call, _ *fsm.Session) {
+	text, kb := b.rentMenu(ctx, c)
+	b.reply(ctx, c, b.t(c.lang, "bot.settings.saved")+"\n\n"+text, kb)
+}
+
 // registerSettingsStates registers the settings_* text inputs.
 func (b *Bot) registerSettingsStates() {
 	b.registerTextInput(stSettingsRentAmount, textInput{
@@ -322,19 +337,65 @@ func (b *Bot) registerSettingsStates() {
 			if amount < 0 {
 				return &service.ValidationError{Reason: service.ReasonAmount}
 			}
-			// A rent of 0 is no rent; an amount typed to switch the rent on
-			// switches it on.
+			// A rent of 0 is no rent. A prompt opened before the rent was
+			// switched on through settings_rent_on_* still switches it on.
 			return b.updateSettings(ctx, c, func(st *domain.HomeSettings) {
 				st.RentAmount = amount
 				switch {
 				case amount == 0:
 					st.RentEnabled = false
-				case s.Bool(keyEnableRent):
+				case s.Bool(legacyEnableRent):
 					st.RentEnabled = true
 				}
 			})
 		},
 		done: b.settingsSaved,
+	})
+	// The rent switched on: its amount, due day and reminder, saved together
+	// at the end (the service notes since when the rent is followed).
+	b.registerTextInput(stSettingsRentOnAmount, textInput{
+		prompt: func(ctx context.Context, c *call, _ *fsm.Session) (string, *models.InlineKeyboardMarkup) {
+			return b.t(c.lang, "bot.settings.prompt.rent_on_amount", map[string]any{"Currency": string(b.homeCurrency(ctx, c))}),
+				keyboard(b.cancelRow(c.lang, cbSet+"cancel"))
+		},
+		apply: func(_ context.Context, _ *call, s *fsm.Session, text string) error {
+			amount, err := parseAmount(text)
+			if err != nil {
+				return err
+			}
+			if amount <= 0 {
+				return &service.ValidationError{Reason: service.ReasonAmount}
+			}
+			s.Set(keyRentAmount, amount)
+			return nil
+		},
+		next: stSettingsRentOnDay,
+	})
+	b.registerTextInput(stSettingsRentOnDay, textInput{
+		prompt: b.settingsPrompt("bot.settings.prompt.rent_day"),
+		apply: func(_ context.Context, _ *call, s *fsm.Session, text string) error {
+			day, ok := parseInt(text)
+			if !ok || day < 1 || day > 31 {
+				return &service.ValidationError{Reason: service.ReasonRentDay}
+			}
+			s.Set(keyRentDay, day)
+			return nil
+		},
+		next: stSettingsRentOnRemind,
+	})
+	b.registerTextInput(stSettingsRentOnRemind, textInput{
+		prompt: b.settingsPrompt("bot.settings.prompt.rent_remind"),
+		apply: func(ctx context.Context, c *call, s *fsm.Session, text string) error {
+			days, ok := parseInt(text)
+			if !ok || days < 0 || days > 28 {
+				return &service.ValidationError{Reason: service.ReasonRentRemindDays}
+			}
+			return b.updateSettings(ctx, c, func(st *domain.HomeSettings) {
+				st.RentEnabled, st.RentAmount = true, s.Int64(keyRentAmount)
+				st.RentDay, st.RentRemindDays = s.Int(keyRentDay), days
+			})
+		},
+		done: b.rentSaved,
 	})
 	b.registerTextInput(stSettingsRentDay, textInput{
 		prompt: b.settingsPrompt("bot.settings.prompt.rent_day"),
@@ -379,7 +440,7 @@ func (b *Bot) registerSettingsStates() {
 		prompt: b.settingsPrompt("bot.settings.prompt.city"),
 		apply: func(_ context.Context, _ *call, s *fsm.Session, text string) error {
 			city := strings.TrimSpace(text)
-			if city == "" || len(city) > service.MaxTextLen {
+			if city == "" || utf8.RuneCountInString(city) > service.MaxTextLen {
 				return &service.ValidationError{Reason: service.ReasonCity}
 			}
 			s.Set(keyCity, city)

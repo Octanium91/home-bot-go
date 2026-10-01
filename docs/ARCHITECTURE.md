@@ -56,11 +56,11 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 |-------|---------|
 | `users` | Telegram user, chat id, language, time zone, `onboarded` flag |
 | `locations` | city + address (1:1 with user) |
-| `home_settings` | whether the home is rented (`rent_enabled`; an own home has no rent, `rent_currency` stays the household currency), rent amount (minor units) / currency / due day / remind-days, `utilities_enabled` (the utilities line of the home status), meter day / remind-days, the meters of the home (`meters`, all five by default; empty: no readings), notify hour, history retention (`history_months`, 1..24, default 3), the photo readers (`ocr_ollama_*`, `ocr_gemini_*`: switches, address, models, the Gemini key) |
+| `home_settings` | whether the home is rented (`rent_enabled`; an own home has no rent, `rent_currency` stays the household currency) and since when (`rent_since`: months due before are never overdue), rent amount (minor units) / currency / due day / remind-days, `utilities_enabled` (the utilities line of the home status), meter day / remind-days, the meters of the home (`meters`, all five by default; empty: no readings; `meters_since`: when a home without meters got some), notify hour, history retention (`history_months`, 1..24, default 3), the photo readers (`ocr_ollama_*`, `ocr_gemini_*`: switches, address, models, the Gemini key) |
 | `dialog_states` | persisted FSM session (`state`, `data JSONB`) — the "onboarding params" while the wizard runs |
 | `payments` | rent payments and utility bills; `period` = first day of covered month |
 | `meter_readings` | one row per meter per period; `submitted_at` set on confirmation |
-| `photos` | every photo sent to the bot with its downloaded copy, the queue of the background reader (`status`), the value read and by whom, the reading recorded from it (§6) |
+| `photos` | every photo sent to the bot with its downloaded copy, the queue of the background reader (`status`, `retry_at`, `attempts`), the value or the receipt (`receipt JSONB`) read and by whom, whether its card still has to reach the user (`card_pending`), its album (`group_id`, `lead_id`: the photo whose card carries the album's receipt), the reading recorded from it (§6) |
 | `reminder_log` | idempotency ledger `(user, kind, period, stage)` for the scheduler |
 | `inverters` | host/port/protocol/logger serial, rated power (+ source), thresholds, enabled |
 | `inverter_alerts` | `(inverter_id, event) → enabled` toggles |
@@ -101,7 +101,7 @@ separately (`Other`) and listed below the totals.
 | `onb_city` | text | `onb_address` |
 | `onb_address` | text | `onb_rent_ask` |
 | `onb_rent_ask` | callback `onb:rent:yes` (rented) / `onb:rent:no` (own home, no rent) | `onb_rent_amount` / `onb_rent_currency` |
-| `onb_rent_amount` | text (amount > 0) | `onb_rent_currency` |
+| `onb_rent_amount` | text (amount > 0; 0 or the "own home" button takes the own-home path) | `onb_rent_currency` |
 | `onb_rent_currency` | callback `onb:cur:<UAH|USD|EUR>` (for an own home: the currency of the payments) | `onb_rent_day` / `onb_meters` |
 | `onb_rent_day` | text 1..31 | `onb_rent_remind` |
 | `onb_rent_remind` | text 0..28 | `onb_meters` |
@@ -126,7 +126,12 @@ user onboarded. `/reset` runs through `reset_confirm` (inline yes / no);
 reply keyboard and starts the wizard again for a freshly registered user.
 
 Other dialogues reuse the same machine: `meter_input_*`, `bill_*`,
-`settings_*`, `settings_inv_*`, `ocr_confirm`.
+`photo_value`, `settings_*` (the rent switched on asks `settings_rent_on_amount`
+→ `settings_rent_on_day` → `settings_rent_on_remind` and saves them together),
+`settings_inv_*`. A photo sent in a dialogue other than the meter one is
+stored like any other (§6) and the dialogue goes on; a card button that
+would start a dialogue does not replace one in progress (the value prompt of
+a photo gives way, and the meter dialogue it interrupts goes on afterwards).
 
 ## 4. Inverter monitoring
 
@@ -225,7 +230,20 @@ happens: the Telegram file id, the user's message and the bot's progress
 message (a reply to the photo), the purpose (`auto`: meter or receipt, the
 reader tells; `meter`: sent in the meter dialogue, with its meter when the
 dialogue asked for one) and the month (the current one; the dialogue's
-month in `/meters`). A meter reading always waits for the user's check.
+month in `/meters`). Images sent as files count as photos (JPEG, PNG,
+WebP; other formats are refused with a hint). A meter reading and a receipt
+always wait for the user's check.
+
+**Albums.** Photos sent together as one message (a Telegram media group,
+`group_id`) share one progress message, which counts them, and are held
+(`retry_at`) until the album has been complete for `albumSettle` (3 s).
+Then they are read together, as the pages or screenshots of one bill
+(`ocr.Request.Images`, one request with every image, the prompt says they
+may overlap), unless one of them is known to show a meter; when that yields
+a receipt, the photo with the progress message carries it and the others
+follow it (`lead_id`: no card of their own, deleted with it, read again
+with it). Otherwise (meter photos) every photo is read on its own and gets
+its own card.
 
 **Read in the background.** One worker (`runPhotos`) serves the queue
 oldest first, one photo at a time (a local GPU reads one image at a time
@@ -233,10 +251,11 @@ anyway): it downloads the photo once and keeps the copy (`image`), then
 `ocr.ReadChain` asks the readers of the user in turn, the first usable
 answer wins:
 
-1. **Ollama** (`internal/ollama`): `POST {url}/api/generate` with the image,
-   the prompt and the JSON schema of the answer (`format`, structured
-   outputs). Address and model come from the user's settings or default to
-   `OLLAMA_URL` / `OLLAMA_MODEL`.
+1. **Ollama** (`internal/ollama`): `POST {url}/api/generate` with the
+   images, the prompt and the JSON schema of the answer (`format`,
+   structured outputs), `think: false` (a thinking model such as gemma4
+   would otherwise write its thoughts into the JSON). Address and model come
+   from the user's settings or default to `OLLAMA_URL` / `OLLAMA_MODEL`.
 2. **Gemini** (`internal/gemini`): `POST
    /v1beta/models/{model}:generateContent` with the image inline and
    `responseMimeType: application/json`, the key in `x-goog-api-key` (never
@@ -244,11 +263,14 @@ answer wins:
 
 A reader that fails (unreachable, model missing, key refused, quota,
 timeout, no usable answer) hands the photo to the next one; the reasons are
-kept (`failures`, `reader:reason`) and shown. A download that fails because
-Telegram is unreachable puts the photo back in the queue; photos left in
-`reading` by a restart are queued again at start-up. `ocr.Prompt` tells the
-model what is known: that the photo shows a meter, which meters the home
-has.
+kept (`failures`, `reader:reason`) and shown. A download that fails puts the
+photo back in the queue (`retry_at`, doubling from 30 s to 30 min); while
+Telegram answers otherwise the attempts are counted and after six the card
+asks for the value. Photos left in `reading` by a restart are queued again
+at start-up, those left by a failed write after 15 minutes. A card that
+cannot reach Telegram stays `card_pending` and is delivered once it answers
+again. `ocr.Prompt` tells the model what is known: that the photo shows a
+meter, which meters the home has, that the images are one album.
 
 **Checked by the user.** The progress message becomes the photo's card,
 its buttons carry the photo id (`pho:<action>:<id>[:<arg>]`), so any number
@@ -263,14 +285,22 @@ of photos can wait at once:
   opinion keeps the first value).
 * **manual** (nobody read it, or both readers are off): the reasons, the
   meter to pick and the value to type; "Try again" when a reader is set up.
-* A **receipt** goes to the bill confirmation (`ocr_confirm`: Save / Edit /
-  Cancel, `ocr.go`) in its own currency, for the month printed on it (the
-  `period` the reader found) or the month before the payment; its copy of
-  the photo is dropped.
+* **receipt** (`ocr.go`): the total, its utility, the month (printed on it,
+  else the month before the payment), the payment date (a misread one
+  outside 13 months back .. one ahead is today) and, for a bill that lists
+  several services, the services. 💾 saves it as one bill, or one bill per
+  service (each with its category and the service as the note), ✏️ edits it
+  in the bill dialogue with every recognised value a "Keep" button away, the
+  month can be changed and Gemini can read it again. Bills keep the currency
+  of the receipt (a note says when it is not the household one, or when the
+  printed currency is not one the bot keeps). The photo is claimed before a
+  bill is recorded (`Photos.SaveReceipt`), so the card and the dialogue
+  cannot both save it, and a save broken off keeps only the services not
+  saved yet; the copies of the photos go once it is saved.
 
-The actions run under the per-user lock, so a double tap records once. Once
-every meter of the home has a value for the month, the summary with the
-"submitted" button follows.
+The actions run under the per-user lock and claim the photo first, so a
+double tap records once. Once every meter of the home has a value for the
+month, the summary with the "submitted" button follows.
 
 **Settings.** `/settings` → 🔢 picks the meters of the home (the meter
 dialogue, the reminders, the home status and the readers only deal with
@@ -384,7 +414,8 @@ repository is a no-op, a failure is logged).
 | `connectivity` | `bot_down` (at the time the bot stopped) | telegram `RecordStartup` | `until`, `minutes` |
 | `reminder` | `reminder_sent` | scheduler | `kind`, `period`, `stage` |
 | `finance` | `rent_paid`, `bill_added`, `payment_deleted`, `meter_reading`, `meters_submitted` | services Rent, Bills, Meters | amounts in minor units, currency, period, meter, value, source (`ocr`: confirmed as read from a photo, `manual`: typed) |
-| `finance` | `photo_read` (every read of a photo, failed ones included) | service Photos | `photo_id`, `purpose`, `kind`, `period`, `reader`, `model`, `meter`, `value`, `failures` (`reader:reason`), `seconds` |
+| `finance` | `photo_read` (every read of a photo or an album, failed ones included), `photo_deleted` | service Photos | `photo_id`, `purpose`, `kind`, `period`, `reader`, `model`, `meter`, `value`, a receipt's `amount`, `currency`, `items` and `photos` (of an album), `failures` (`reader:reason`), `seconds`; `status` of a deleted photo |
+| `settings` | `rent_enabled`, `rent_disabled`, `meters_changed` | service Home (`SaveSettings`) | the rent `amount`, `currency`, `day`; the `meters` of the home |
 | `device` | `inverter_added`, `inverter_removed`, `inverter_enabled`, `inverter_disabled` | service Inverters | name, address, protocol, rated power |
 
 **Rule: every new kind of event must be recorded in the journal** (add a

@@ -177,6 +177,8 @@ func (b *Bot) linkUp(ctx context.Context) {
 		l.reportDue = true
 		l.mu.Unlock()
 		b.log.Info("telegram: Telegram reachable again")
+		// Photos and cards that waited for Telegram go now.
+		b.wakePhotos()
 		journal.Record(ctx, b.deps.Repos.Journal, domain.JournalEntry{
 			Category: domain.JournalConnectivity, Type: domain.EntryTelegramOnline, OccurredAt: now,
 			Details: map[string]any{"since": since.UTC().Format(time.RFC3339), "minutes": int(now.Sub(since) / time.Minute)},

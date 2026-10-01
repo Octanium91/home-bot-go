@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -9,21 +11,25 @@ import (
 	"github.com/Octanium91/home-bot-go/internal/domain"
 )
 
-// Photos implements domain.PhotoRepository on the photos table.
+// Photos implements domain.PhotoRepository on the photos table. The image
+// (up to 10 MB) is stored and loaded on its own (Image / SetImage), so that
+// reading a card or pressing a button never moves it.
 type Photos struct {
 	pool *pgxpool.Pool
 }
 
-const photoColumns = `id, user_id, chat_id, message_id, reply_id, file_id, file_unique_id, image, caption,
+const photoColumns = `id, user_id, chat_id, message_id, reply_id, file_id, file_unique_id, caption, group_id,
        purpose, period, status, meter_type, meter_chosen, value, kind, read_by, model, confidence,
-       readers, tried, failures, reading_id, created_at, updated_at`
+       readers, tried, failures, receipt, attempts, retry_at, card_pending, reading_id, lead_id,
+       created_at, updated_at`
 
 const (
 	sqlPhotoInsert = `
-INSERT INTO photos (user_id, chat_id, message_id, reply_id, file_id, file_unique_id, image, caption,
+INSERT INTO photos (user_id, chat_id, message_id, reply_id, file_id, file_unique_id, image, caption, group_id,
                     purpose, period, status, meter_type, meter_chosen, value, kind, read_by, model, confidence,
-                    readers, tried, failures, reading_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
+                    readers, tried, failures, receipt, attempts, retry_at, card_pending, reading_id, lead_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23,
+        $24, $25, $26, $27, $28)
 RETURNING id, created_at, updated_at`
 
 	sqlPhotoGet = `
@@ -33,22 +39,51 @@ SELECT ` + photoColumns + `
 
 	sqlPhotoUpdate = `
 UPDATE photos
-   SET reply_id = $2, image = $3, period = $4, status = $5, meter_type = $6, meter_chosen = $7,
-       value = $8, kind = $9, read_by = $10, model = $11, confidence = $12, readers = $13,
-       tried = $14, failures = $15, reading_id = $16, updated_at = now()
+   SET reply_id = $2, period = $3, status = $4, meter_type = $5, meter_chosen = $6, value = $7,
+       kind = $8, read_by = $9, model = $10, confidence = $11, readers = $12, tried = $13,
+       failures = $14, receipt = $15, attempts = $16, retry_at = $17, card_pending = $18,
+       reading_id = $19, lead_id = $20, updated_at = now()
  WHERE id = $1
 RETURNING updated_at`
 
-	// The oldest queued photo; SKIP LOCKED keeps two workers (a second bot
-	// instance by mistake) from reading the same photo.
+	sqlPhotoImage    = `SELECT image FROM photos WHERE id = $1`
+	sqlPhotoSetImage = `UPDATE photos SET image = $2 WHERE id = $1`
+	sqlPhotoSetCard  = `UPDATE photos SET reply_id = $2, card_pending = $3 WHERE id = $1`
+
+	sqlPhotoTransition = `
+UPDATE photos SET status = $2, updated_at = now() WHERE id = $1 AND status = ANY($3)`
+
+	// The oldest queued photo that is due; SKIP LOCKED keeps two workers (a
+	// second bot instance by mistake) from reading the same photo.
 	sqlPhotoClaim = `
 UPDATE photos
    SET status = 'reading', updated_at = now()
- WHERE id = (SELECT id FROM photos WHERE status = 'queued' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
+ WHERE id = (SELECT id FROM photos
+              WHERE status = 'queued' AND (retry_at IS NULL OR retry_at <= now())
+              ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
 RETURNING ` + photoColumns
 
-	sqlPhotoRequeue = `UPDATE photos SET status = 'queued', updated_at = now() WHERE status = 'reading'`
+	sqlPhotoRequeue = `
+UPDATE photos SET status = 'queued', updated_at = now() WHERE status = 'reading' AND updated_at < $1`
 
+	sqlPhotoPendingCards = `
+SELECT ` + photoColumns + `
+  FROM photos
+ WHERE card_pending
+ ORDER BY id
+ LIMIT $1`
+
+	sqlPhotoAlbum = `
+SELECT ` + photoColumns + `
+  FROM photos
+ WHERE user_id = $1 AND group_id = $2 AND group_id <> ''
+ ORDER BY id`
+
+	sqlPhotoHold = `
+UPDATE photos SET retry_at = $3 WHERE user_id = $1 AND group_id = $2 AND group_id <> '' AND status = 'queued'`
+
+	// The photos of the album that follow the deleted one go with it
+	// (lead_id ON DELETE CASCADE).
 	sqlPhotoDelete = `DELETE FROM photos WHERE user_id = $1 AND id = $2`
 )
 
@@ -58,12 +93,15 @@ func scanPhoto(r rowScanner) (*domain.Photo, error) {
 		p                       domain.Photo
 		period                  time.Time
 		meter                   string
-		readingID               *int64
+		readingID, leadID       *int64
+		retryAt                 *time.Time
+		receipt                 []byte
 		readers, tried, failure []string
 	)
-	err := r.Scan(&p.ID, &p.UserID, &p.ChatID, &p.MessageID, &p.ReplyID, &p.FileID, &p.FileUniqueID, &p.Image, &p.Caption,
+	err := r.Scan(&p.ID, &p.UserID, &p.ChatID, &p.MessageID, &p.ReplyID, &p.FileID, &p.FileUniqueID, &p.Caption, &p.GroupID,
 		&p.Purpose, &period, &p.Status, &meter, &p.MeterChosen, &p.Value, &p.Kind, &p.ReadBy, &p.Model, &p.Confidence,
-		&readers, &tried, &failure, &readingID, &p.CreatedAt, &p.UpdatedAt)
+		&readers, &tried, &failure, &receipt, &p.Attempts, &retryAt, &p.CardPending, &readingID, &leadID,
+		&p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +111,39 @@ func scanPhoto(r rowScanner) (*domain.Photo, error) {
 	if readingID != nil {
 		p.ReadingID = *readingID
 	}
+	if leadID != nil {
+		p.LeadID = *leadID
+	}
+	if retryAt != nil {
+		p.RetryAt = *retryAt
+	}
+	if len(receipt) > 0 && string(receipt) != "null" {
+		p.Receipt = new(domain.Receipt)
+		if err := json.Unmarshal(receipt, p.Receipt); err != nil {
+			return nil, fmt.Errorf("decode the receipt of photo %d: %w", p.ID, err)
+		}
+	}
 	return &p, nil
+}
+
+// receiptJSON encodes the receipt of a photo (NULL when there is none).
+func receiptJSON(p *domain.Photo) ([]byte, error) {
+	if p.Receipt == nil {
+		return nil, nil
+	}
+	data, err := json.Marshal(p.Receipt)
+	if err != nil {
+		return nil, fmt.Errorf("encode the receipt of photo %d: %w", p.ID, err)
+	}
+	return data, nil
+}
+
+// nullableTime maps the zero time to NULL.
+func nullableTime(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
 }
 
 // Create implements domain.PhotoRepository. An empty status means queued,
@@ -85,10 +155,15 @@ func (r *Photos) Create(ctx context.Context, p *domain.Photo) error {
 	if p.Purpose == "" {
 		p.Purpose = domain.PhotoAuto
 	}
-	err := r.pool.QueryRow(ctx, sqlPhotoInsert,
-		p.UserID, p.ChatID, p.MessageID, p.ReplyID, p.FileID, p.FileUniqueID, p.Image, p.Caption,
+	receipt, err := receiptJSON(p)
+	if err != nil {
+		return err
+	}
+	err = r.pool.QueryRow(ctx, sqlPhotoInsert,
+		p.UserID, p.ChatID, p.MessageID, p.ReplyID, p.FileID, p.FileUniqueID, p.Image, p.Caption, p.GroupID,
 		p.Purpose, p.Period.Date(), p.Status, string(p.Meter), p.MeterChosen, p.Value, p.Kind, p.ReadBy, p.Model, p.Confidence,
-		nonNilStrings(p.Readers), nonNilStrings(p.Tried), nonNilStrings(p.Failures), nullableID(p.ReadingID),
+		nonNilStrings(p.Readers), nonNilStrings(p.Tried), nonNilStrings(p.Failures), receipt, p.Attempts,
+		nullableTime(p.RetryAt), p.CardPending, nullableID(p.ReadingID), nullableID(p.LeadID),
 	).Scan(&p.ID, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return wrapErr("create photo", err)
@@ -107,15 +182,52 @@ func (r *Photos) Get(ctx context.Context, userID, id int64) (*domain.Photo, erro
 
 // Update implements domain.PhotoRepository.
 func (r *Photos) Update(ctx context.Context, p *domain.Photo) error {
-	err := r.pool.QueryRow(ctx, sqlPhotoUpdate,
-		p.ID, p.ReplyID, p.Image, p.Period.Date(), p.Status, string(p.Meter), p.MeterChosen, p.Value,
+	receipt, err := receiptJSON(p)
+	if err != nil {
+		return err
+	}
+	err = r.pool.QueryRow(ctx, sqlPhotoUpdate,
+		p.ID, p.ReplyID, p.Period.Date(), p.Status, string(p.Meter), p.MeterChosen, p.Value,
 		p.Kind, p.ReadBy, p.Model, p.Confidence, nonNilStrings(p.Readers), nonNilStrings(p.Tried),
-		nonNilStrings(p.Failures), nullableID(p.ReadingID),
+		nonNilStrings(p.Failures), receipt, p.Attempts, nullableTime(p.RetryAt), p.CardPending, nullableID(p.ReadingID),
+		nullableID(p.LeadID),
 	).Scan(&p.UpdatedAt)
 	if err != nil {
 		return wrapErr("update photo", err)
 	}
 	return nil
+}
+
+// Image implements domain.PhotoRepository.
+func (r *Photos) Image(ctx context.Context, id int64) ([]byte, error) {
+	var image []byte
+	if err := r.pool.QueryRow(ctx, sqlPhotoImage, id).Scan(&image); err != nil {
+		return nil, wrapErr("load photo image", err)
+	}
+	return image, nil
+}
+
+// SetImage implements domain.PhotoRepository.
+func (r *Photos) SetImage(ctx context.Context, id int64, image []byte) error {
+	return execAffecting(ctx, r.pool, "store photo image", sqlPhotoSetImage, id, image)
+}
+
+// SetCard implements domain.PhotoRepository.
+func (r *Photos) SetCard(ctx context.Context, id int64, replyID int, pending bool) error {
+	return execAffecting(ctx, r.pool, "store photo card", sqlPhotoSetCard, id, replyID, pending)
+}
+
+// Transition implements domain.PhotoRepository.
+func (r *Photos) Transition(ctx context.Context, id int64, to domain.PhotoStatus, from ...domain.PhotoStatus) (bool, error) {
+	names := make([]string, 0, len(from))
+	for _, s := range from {
+		names = append(names, string(s))
+	}
+	tag, err := r.pool.Exec(ctx, sqlPhotoTransition, id, to, names)
+	if err != nil {
+		return false, wrapErr("change photo status", err)
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 // Claim implements domain.PhotoRepository.
@@ -128,12 +240,30 @@ func (r *Photos) Claim(ctx context.Context) (*domain.Photo, error) {
 }
 
 // Requeue implements domain.PhotoRepository.
-func (r *Photos) Requeue(ctx context.Context) (int64, error) {
-	tag, err := r.pool.Exec(ctx, sqlPhotoRequeue)
+func (r *Photos) Requeue(ctx context.Context, before time.Time) (int64, error) {
+	tag, err := r.pool.Exec(ctx, sqlPhotoRequeue, before)
 	if err != nil {
 		return 0, wrapErr("requeue photos", err)
 	}
 	return tag.RowsAffected(), nil
+}
+
+// PendingCards implements domain.PhotoRepository.
+func (r *Photos) PendingCards(ctx context.Context, limit int) ([]*domain.Photo, error) {
+	return queryAll(ctx, r.pool, "pending photo cards", scanPhoto, sqlPhotoPendingCards, limitOrDefault(limit, 20))
+}
+
+// Album implements domain.PhotoRepository.
+func (r *Photos) Album(ctx context.Context, userID int64, groupID string) ([]*domain.Photo, error) {
+	return queryAll(ctx, r.pool, "album photos", scanPhoto, sqlPhotoAlbum, userID, groupID)
+}
+
+// Hold implements domain.PhotoRepository.
+func (r *Photos) Hold(ctx context.Context, userID int64, groupID string, until time.Time) error {
+	if _, err := r.pool.Exec(ctx, sqlPhotoHold, userID, groupID, until); err != nil {
+		return wrapErr("hold album photos", err)
+	}
+	return nil
 }
 
 // Delete implements domain.PhotoRepository.

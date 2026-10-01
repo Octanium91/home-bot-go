@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
+	"github.com/Octanium91/home-bot-go/internal/journal"
 )
 
 // Home manages users, their location, home settings and the factory reset.
@@ -157,7 +158,10 @@ func (h *Home) Settings(ctx context.Context, userID int64) (*domain.HomeSettings
 }
 
 // SaveSettings validates and persists the home settings. A zero history
-// retention means the default.
+// retention means the default. Compared with the stored settings, the rent
+// switched on dates RentSince and the first meters of a home without any
+// date MetersSince (so that months before are not overdue); both changes,
+// and switching the rent off or changing the meters, go to the journal.
 func (h *Home) SaveSettings(ctx context.Context, s *domain.HomeSettings) error {
 	if s != nil && s.HistoryMonths == 0 {
 		s.HistoryMonths = domain.DefaultHistoryMonths
@@ -165,11 +169,59 @@ func (h *Home) SaveSettings(ctx context.Context, s *domain.HomeSettings) error {
 	if err := ValidateSettings(s); err != nil {
 		return err
 	}
-	s.UpdatedAt = time.Now()
+	now := time.Now()
+	old, err := h.repos.HomeSettings.Get(ctx, s.UserID)
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		return fmt.Errorf("load settings of user %d: %w", s.UserID, err)
+	}
+	var entries []domain.JournalEntry
+	if old != nil {
+		if s.RentEnabled != old.RentEnabled {
+			typ := domain.EntryRentDisabled
+			if s.RentEnabled {
+				typ = domain.EntryRentEnabled
+				s.RentSince = now
+			}
+			entries = append(entries, domain.JournalEntry{
+				UserID: s.UserID, Category: domain.JournalSettings, Type: typ, OccurredAt: now,
+				Details: map[string]any{"amount": s.RentAmount, "currency": string(s.RentCurrency), "day": s.RentDay},
+			})
+		}
+		if !sameMeters(old.Meters, s.Meters) {
+			if len(old.Meters) == 0 && len(s.Meters) > 0 {
+				s.MetersSince = now
+			}
+			names := make([]string, 0, len(s.Meters))
+			for _, m := range s.Meters {
+				names = append(names, string(m))
+			}
+			entries = append(entries, domain.JournalEntry{
+				UserID: s.UserID, Category: domain.JournalSettings, Type: domain.EntryMetersChanged, OccurredAt: now,
+				Details: map[string]any{"meters": names},
+			})
+		}
+	}
+	s.UpdatedAt = now
 	if err := h.repos.HomeSettings.Upsert(ctx, s); err != nil {
 		return fmt.Errorf("save settings of user %d: %w", s.UserID, err)
 	}
+	for _, e := range entries {
+		journal.Record(ctx, h.repos.Journal, e)
+	}
 	return nil
+}
+
+// sameMeters reports whether two meter lists hold the same meters.
+func sameMeters(a, b []domain.MeterType) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // ValidateSettings checks every field of s against the ranges enforced by

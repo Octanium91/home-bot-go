@@ -68,11 +68,14 @@ func (f *fakePhotos) Get(_ context.Context, userID, id int64) (*domain.Photo, er
 func (f *fakePhotos) Update(_ context.Context, p *domain.Photo) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if _, ok := f.byID[p.ID]; !ok {
+	old, ok := f.byID[p.ID]
+	if !ok {
 		return domain.ErrNotFound
 	}
 	p.UpdatedAt = time.Now()
-	f.byID[p.ID] = copyPhoto(p)
+	c := copyPhoto(p)
+	c.Image = old.Image // the image is stored on its own
+	f.byID[p.ID] = c
 	return nil
 }
 
@@ -81,7 +84,7 @@ func (f *fakePhotos) Claim(context.Context) (*domain.Photo, error) {
 	defer f.mu.Unlock()
 	var oldest *domain.Photo
 	for _, p := range f.byID {
-		if p.Status == domain.PhotoQueued && (oldest == nil || p.ID < oldest.ID) {
+		if p.Status == domain.PhotoQueued && !p.RetryAt.After(time.Now()) && (oldest == nil || p.ID < oldest.ID) {
 			oldest = p
 		}
 	}
@@ -89,20 +92,109 @@ func (f *fakePhotos) Claim(context.Context) (*domain.Photo, error) {
 		return nil, domain.ErrNotFound
 	}
 	oldest.Status = domain.PhotoReading
+	oldest.UpdatedAt = time.Now()
 	return copyPhoto(oldest), nil
 }
 
-func (f *fakePhotos) Requeue(context.Context) (int64, error) {
+func (f *fakePhotos) Requeue(_ context.Context, before time.Time) (int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var n int64
 	for _, p := range f.byID {
-		if p.Status == domain.PhotoReading {
+		if p.Status == domain.PhotoReading && p.UpdatedAt.Before(before) {
 			p.Status = domain.PhotoQueued
 			n++
 		}
 	}
 	return n, nil
+}
+
+func (f *fakePhotos) Image(_ context.Context, id int64) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p, ok := f.byID[id]
+	if !ok {
+		return nil, domain.ErrNotFound
+	}
+	return p.Image, nil
+}
+
+func (f *fakePhotos) SetImage(_ context.Context, id int64, image []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p, ok := f.byID[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	p.Image = image
+	return nil
+}
+
+func (f *fakePhotos) SetCard(_ context.Context, id int64, replyID int, pending bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p, ok := f.byID[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	p.ReplyID, p.CardPending = replyID, pending
+	return nil
+}
+
+func (f *fakePhotos) Transition(_ context.Context, id int64, to domain.PhotoStatus, from ...domain.PhotoStatus) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p, ok := f.byID[id]
+	if !ok {
+		return false, nil
+	}
+	for _, s := range from {
+		if p.Status == s {
+			p.Status = to
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (f *fakePhotos) PendingCards(_ context.Context, limit int) ([]*domain.Photo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []*domain.Photo
+	for _, p := range f.byID {
+		if p.CardPending {
+			out = append(out, copyPhoto(p))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (f *fakePhotos) Album(_ context.Context, userID int64, groupID string) ([]*domain.Photo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []*domain.Photo
+	for _, p := range f.byID {
+		if groupID != "" && p.UserID == userID && p.GroupID == groupID {
+			out = append(out, copyPhoto(p))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func (f *fakePhotos) Hold(_ context.Context, userID int64, groupID string, until time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, p := range f.byID {
+		if groupID != "" && p.UserID == userID && p.GroupID == groupID && p.Status == domain.PhotoQueued {
+			p.RetryAt = until
+		}
+	}
+	return nil
 }
 
 func (f *fakePhotos) Delete(_ context.Context, userID, id int64) error {
@@ -112,6 +204,11 @@ func (f *fakePhotos) Delete(_ context.Context, userID, id int64) error {
 		return domain.ErrNotFound
 	}
 	delete(f.byID, id)
+	for qid, q := range f.byID {
+		if q.LeadID == id {
+			delete(f.byID, qid) // ON DELETE CASCADE
+		}
+	}
 	return nil
 }
 

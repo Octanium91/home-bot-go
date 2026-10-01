@@ -345,7 +345,7 @@ func TestUtilityBillFlow(t *testing.T) {
 	}
 	// Utilities are paid for the month behind: February by default, March
 	// a button away; the currency is the household one unless switched.
-	amount := tb.expectLast(t, "amount of the Gas bill for February 2026 in UAH")
+	amount := tb.expectLast(t, "Gas for February 2026: enter the amount in UAH")
 	for _, d := range []string{cbPay + "cancel", cbPay + "per:2026-03", cbPay + "cur:USD", cbPay + "cur:EUR"} {
 		if !amount.hasButton(d) {
 			t.Errorf("amount buttons = %v, missing %s", amount.inlineData(), d)
@@ -358,7 +358,7 @@ func TestUtilityBillFlow(t *testing.T) {
 		t.Fatalf("state = %q, want bill_amount", tb.state(t))
 	}
 	tb.press(t, amount.messageID, cbPay+"per:2026-03")
-	amount = tb.expectLast(t, "amount of the Gas bill for March 2026 in UAH")
+	amount = tb.expectLast(t, "Gas for March 2026: enter the amount in UAH")
 	if got := tb.lastAnswer(); got != "March 2026" {
 		t.Errorf("month toast = %q", got)
 	}
@@ -641,10 +641,15 @@ func TestReports(t *testing.T) {
 	// The menu button opens the inline menu; the buttons edit it in place.
 	tb.text(t, "📊 Reports")
 	menu := tb.expectLast(t, "Which report")
-	for _, d := range []string{cbReport + "month", cbReport + "3", cbReport + "6", cbReport + "12"} {
+	for _, d := range []string{cbReport + "month", cbReport + "prev", cbReport + "3", cbReport + "6", cbReport + "12"} {
 		if !menu.hasButton(d) {
 			t.Errorf("reports menu missing %q: %v", d, menu.inlineData())
 		}
+	}
+	tb.press(t, menu.messageID, cbReport+"prev")
+	prev := tb.expectLast(t, "Expenses for February 2026")
+	if !strings.Contains(prev.text, "• Gas: 300.00 UAH") || strings.Contains(prev.text, "Electricity") {
+		t.Errorf("previous month:\n%s", prev.text)
 	}
 	tb.press(t, menu.messageID, cbReport+"6")
 	six := tb.expectLast(t, "Report for the last 6 months (October 2025 – March 2026)")
@@ -660,6 +665,21 @@ func TestReports(t *testing.T) {
 	tb.press(t, menu.messageID, cbReport+"x")
 	if got := tb.lastAnswer(); !strings.Contains(got, "pick one") {
 		t.Errorf("bad arg answer = %q", got)
+	}
+
+	// An owned home has no rent line, unless a rent was paid in the period.
+	tb.setSettings(t, func(s *domain.HomeSettings) { s.RentEnabled = false })
+	tb.press(t, menu.messageID, cbReport+"prev")
+	if got := tb.api.last().text; strings.Contains(got, "Rent") {
+		t.Errorf("owned home, month without rent:\n%s", got)
+	}
+	tb.press(t, menu.messageID, cbReport+"month")
+	if got := tb.api.last().text; !strings.Contains(got, "🏠 Rent: 12000.50 UAH") {
+		t.Errorf("a rent paid stays in the report:\n%s", got)
+	}
+	tb.press(t, menu.messageID, cbReport+"3")
+	if got := tb.api.last().text; !strings.Contains(got, "🏠 Rent: 12000.50 UAH") {
+		t.Errorf("a rent paid stays in the range:\n%s", got)
 	}
 }
 
@@ -713,7 +733,7 @@ func TestPhotoWithoutOCR(t *testing.T) {
 	}
 	tb.readPhotos()
 	card := tb.cardOf(t, progress)
-	for _, want := range []string{"📷 Photo for March 2026 saved.", "Could not read the value", "too large", "Pick the meter on the photo"} {
+	for _, want := range []string{"📷 Photo for March 2026 saved.", "Could not read the value", "too large", "Pick the meter in the photo"} {
 		if !strings.Contains(card.text, want) {
 			t.Errorf("card lacks %q: %q", want, card.text)
 		}
@@ -727,173 +747,6 @@ func TestPhotoWithoutOCR(t *testing.T) {
 	}
 	if tb.state(t) != "" {
 		t.Errorf("state = %q", tb.state(t))
-	}
-}
-
-func TestPhotoReceiptSave(t *testing.T) {
-	tb := newTestBot(t)
-	onboardWithoutInverter(t, tb)
-	readers := setupOCR(t, tb, &ocr.Extraction{
-		Kind: ocr.KindReceipt, Amount: f64(850.5), Currency: "UAH", Date: "2026-03-05", Category: "electricity", Confidence: 0.9,
-	}, nil)
-
-	res := sendPhotoAndWait(t, tb, "file-42", "March bill", "Receipt recognised")
-	for _, want := range []string{"Amount: 850.50 UAH", "Category: Electricity", "For: February 2026", "Date: Mar 5, 2026", "Save it as a utility bill?"} {
-		if !strings.Contains(res.text, want) {
-			t.Errorf("result missing %q: %q", want, res.text)
-		}
-	}
-	if strings.Contains(res.text, "not sure") {
-		t.Errorf("confident result must not warn: %q", res.text)
-	}
-	if !res.hasButton(cbOCR+"save") || !res.hasButton(cbOCR+"edit") || !res.hasButton(cbOCR+"cancel") {
-		t.Fatalf("result buttons = %v", res.inlineData())
-	}
-	waitFor(t, "ocr_confirm state", func() bool { return tb.state(t) == string(stOCRConfirm) })
-	if got := string(readers.ollama.got.Image); got != string(photoBytes) {
-		t.Errorf("OCR received %q, want the served bytes", got)
-	}
-	if p := tb.lastPhoto(t); p.Status != domain.PhotoDone || p.Kind != ocr.KindReceipt || p.Image != nil {
-		t.Errorf("a receipt hands the photo over and drops its copy: %+v", p)
-	}
-
-	// Text while the confirmation is pending moves the buttons to a hint:
-	// the result message loses its keyboard and its buttons are refused, so
-	// exactly one message carries a live Save.
-	markups := len(tb.api.markups)
-	tb.text(t, "hello")
-	hint := tb.expectLast(t, "choose what to do with the recognised values")
-	if !hint.hasButton(cbOCR + "save") {
-		t.Errorf("hint buttons = %v", hint.inlineData())
-	}
-	if len(tb.api.markups) != markups+1 || tb.api.markups[markups].messageID != res.messageID {
-		t.Errorf("hint should drop the keyboard of the result %d: %+v", res.messageID, tb.api.markups[markups:])
-	}
-	tb.press(t, res.messageID, cbOCR+"save")
-	if got := tb.lastAnswer(); !strings.Contains(got, "no longer active") || len(tb.payments(t)) != 0 {
-		t.Errorf("stale result button: answer %q, payments %d", got, len(tb.payments(t)))
-	}
-
-	tb.press(t, hint.messageID, cbOCR+"save")
-	saved := tb.expectLast(t, "Bill saved: Electricity, 850.50 UAH, paid on Mar 5, 2026 (period: February 2026)")
-	if !strings.Contains(saved.text, "Note: March bill") {
-		t.Errorf("caption should become the note: %q", saved.text)
-	}
-	if tb.state(t) != "" {
-		t.Errorf("state after save = %q", tb.state(t))
-	}
-	pays := tb.payments(t)
-	if len(pays) != 1 || pays[0].Source != domain.SourceOCR || pays[0].Amount != 85050 || pays[0].Category != "electricity" || pays[0].Note != "March bill" {
-		t.Fatalf("payments = %+v", pays)
-	}
-	// The buttons are dead afterwards.
-	tb.press(t, hint.messageID, cbOCR+"save")
-	if got := tb.lastAnswer(); !strings.Contains(got, "no longer active") {
-		t.Errorf("stale save answer = %q", got)
-	}
-	if len(tb.payments(t)) != 1 {
-		t.Error("stale save must not record again")
-	}
-}
-
-// TestPhotoStaleButtonsRejected reproduces the stale-button scenario: the
-// first result is cancelled, a second photo is recognised, and Save on the
-// first message must neither store the second extraction nor edit the first
-// message into its confirmation.
-func TestPhotoStaleButtonsRejected(t *testing.T) {
-	tb := newTestBot(t)
-	onboardWithoutInverter(t, tb)
-	readers := setupOCR(t, tb, &ocr.Extraction{Kind: ocr.KindReceipt, Amount: f64(10), Currency: "UAH", Category: "gas", Date: "2026-03-05"}, nil)
-
-	first := sendPhotoAndWait(t, tb, "file-a", "", "Amount: 10.00 UAH")
-	waitFor(t, "ocr_confirm state", func() bool { return tb.state(t) == string(stOCRConfirm) })
-
-	// /cancel drops the dialogue together with the keyboard of the result.
-	markups := len(tb.api.markups)
-	tb.text(t, "/cancel")
-	tb.expectLast(t, "Cancelled")
-	if tb.state(t) != "" {
-		t.Fatalf("state after cancel = %q", tb.state(t))
-	}
-	if len(tb.api.markups) != markups+1 || tb.api.markups[markups].messageID != first.messageID {
-		t.Errorf("cancel should remove the keyboard of result %d: %+v", first.messageID, tb.api.markups[markups:])
-	}
-
-	readers.ollama.set(&ocr.Extraction{Kind: ocr.KindReceipt, Amount: f64(20), Currency: "UAH", Category: "electricity", Date: "2026-03-06"}, nil)
-	second := sendPhotoAndWait(t, tb, "file-b", "", "Amount: 20.00 UAH")
-	waitFor(t, "ocr_confirm state", func() bool { return tb.state(t) == string(stOCRConfirm) })
-
-	// Save on the cancelled result is refused and does not touch the second.
-	tb.press(t, first.messageID, cbOCR+"save")
-	if got := tb.lastAnswer(); !strings.Contains(got, "no longer active") {
-		t.Errorf("stale save answer = %q", got)
-	}
-	if len(tb.payments(t)) != 0 || tb.state(t) != string(stOCRConfirm) {
-		t.Fatalf("stale save: payments %d, state %q", len(tb.payments(t)), tb.state(t))
-	}
-	if last := tb.api.last(); last.edit && last.messageID == first.messageID && strings.Contains(last.text, "Bill saved") {
-		t.Errorf("stale save edited the first message: %q", last.text)
-	}
-
-	// Save on the live result records the second extraction.
-	tb.press(t, second.messageID, cbOCR+"save")
-	tb.expectLast(t, "Bill saved: Electricity, 20.00 UAH, paid on Mar 6, 2026")
-	pays := tb.payments(t)
-	if len(pays) != 1 || pays[0].Amount != 2000 || pays[0].Category != "electricity" {
-		t.Fatalf("payments = %+v", pays)
-	}
-}
-
-// TestPhotoReceiptForeignCurrency covers a receipt in a currency other than
-// the household one: it is saved in its own currency (the reports sum it
-// apart) for the month printed on it, and Edit starts in that currency,
-// with buttons to switch it.
-func TestPhotoReceiptForeignCurrency(t *testing.T) {
-	tb := newTestBot(t)
-	onboardWithoutInverter(t, tb)
-	tb.setSettings(t, func(s *domain.HomeSettings) { s.RentCurrency = domain.CurrencyUSD })
-	setupOCR(t, tb, &ocr.Extraction{
-		Kind: ocr.KindReceipt, Amount: f64(850.5), Currency: "UAH", Date: "2026-03-05", Period: "2026-01",
-		Category: "electricity", Confidence: 0.9,
-	}, nil)
-
-	res := sendPhotoAndWait(t, tb, "file-usd", "", "Receipt recognised")
-	for _, want := range []string{"Amount: 850.50 UAH", "For: January 2026", "household currency is USD", "saved in UAH"} {
-		if !strings.Contains(res.text, want) {
-			t.Errorf("result lacks %q: %q", want, res.text)
-		}
-	}
-	if !res.hasButton(cbOCR+"save") || !res.hasButton(cbOCR+"edit") || !res.hasButton(cbOCR+"cancel") {
-		t.Fatalf("result buttons = %v", res.inlineData())
-	}
-	waitFor(t, "ocr_confirm state", func() bool { return tb.state(t) == string(stOCRConfirm) })
-
-	// Edit keeps the currency and the amount of the receipt; the amount
-	// step switches the currency.
-	tb.press(t, res.messageID, cbOCR+"edit")
-	cat := tb.expectLast(t, "Which utility is the bill for")
-	tb.press(t, cat.messageID, cbPay+"keep")
-	amount := tb.expectLast(t, "amount of the Electricity bill for January 2026 in UAH")
-	if !amount.hasButton(cbPay+"keep") || !amount.hasButton(cbPay+"cur:USD") || amount.hasButton(cbPay+"cur:UAH") {
-		t.Fatalf("amount buttons = %v", amount.inlineData())
-	}
-	tb.press(t, amount.messageID, cbPay+"cur:USD")
-	tb.expectLast(t, "amount of the Electricity bill for January 2026 in USD")
-	tb.text(t, "22.5")
-	date := tb.expectLast(t, "When was 22.50 USD paid")
-	tb.press(t, date.messageID, cbPay+"keep")
-	tb.press(t, tb.api.last().messageID, cbPay+"note:skip")
-	tb.expectLast(t, "Bill saved: Electricity, 22.50 USD, paid on Mar 5, 2026 (period: January 2026)")
-
-	// Save stores the next receipt as it is, in its currency.
-	res = sendPhotoAndWait(t, tb, "file-uah", "", "Receipt recognised")
-	waitFor(t, "ocr_confirm state", func() bool { return tb.state(t) == string(stOCRConfirm) })
-	tb.press(t, res.messageID, cbOCR+"save")
-	tb.expectLast(t, "Bill saved: Electricity, 850.50 UAH, paid on Mar 5, 2026 (period: January 2026)")
-	pays := tb.payments(t)
-	if len(pays) != 2 || pays[0].Currency != domain.CurrencyUSD || pays[0].Amount != 2250 || pays[0].Source != domain.SourceOCR ||
-		pays[1].Currency != domain.CurrencyUAH || pays[1].Amount != 85050 || pays[1].Period != period(time.January) {
-		t.Fatalf("payments = %+v", pays)
 	}
 }
 
@@ -973,57 +826,5 @@ func TestRentPaidDoubleTapRecordsOnce(t *testing.T) {
 	}
 	if recorded != 1 || already != 1 {
 		t.Errorf("answers = %q, want one recorded and one already-recorded toast", answers)
-	}
-}
-
-func TestPhotoReceiptEdit(t *testing.T) {
-	tb := newTestBot(t)
-	onboardWithoutInverter(t, tb)
-	// Unknown currency and category fall back to the household currency / "other".
-	setupOCR(t, tb, &ocr.Extraction{
-		Kind: ocr.KindReceipt, Amount: f64(99), Currency: "XXX", Date: "2026-03-05", Category: "weird", Confidence: 0.3,
-	}, nil)
-
-	res := sendPhotoAndWait(t, tb, "file-7", "", "Receipt recognised")
-	if !strings.Contains(res.text, "Amount: 99.00 UAH") || !strings.Contains(res.text, "Category: Other") || !strings.Contains(res.text, "not sure") {
-		t.Errorf("result = %q", res.text)
-	}
-	waitFor(t, "ocr_confirm state", func() bool { return tb.state(t) == string(stOCRConfirm) })
-
-	tb.press(t, res.messageID, cbOCR+"edit")
-	if tb.state(t) != string(stBillCategory) {
-		t.Fatalf("state = %q, want bill_category", tb.state(t))
-	}
-	cat := tb.expectLast(t, "Which utility is the bill for")
-	if !cat.hasButton(cbPay + "keep") {
-		t.Fatalf("category prompt should offer Keep: %v", cat.inlineData())
-	}
-	tb.press(t, cat.messageID, cbPay+"keep")
-	amount := tb.expectLast(t, "amount of the Other bill for February 2026 in UAH")
-	keep := false
-	for _, r := range amount.markup.(*models.InlineKeyboardMarkup).InlineKeyboard {
-		for _, b := range r {
-			if b.CallbackData == cbPay+"keep" && strings.Contains(b.Text, "99.00 UAH") {
-				keep = true
-			}
-		}
-	}
-	if !keep {
-		t.Fatalf("amount prompt should offer Keep 99.00 UAH: %v", amount.inlineData())
-	}
-	tb.text(t, "120")
-	date := tb.expectLast(t, "When was 120.00 UAH paid")
-	if !date.hasButton(cbPay + "keep") {
-		t.Fatalf("date prompt should offer Keep: %v", date.inlineData())
-	}
-	tb.press(t, date.messageID, cbPay+"keep")
-	if _, ok := tb.api.find("Date: Mar 5, 2026"); !ok {
-		t.Error("kept date acknowledgement missing")
-	}
-	tb.press(t, tb.api.last().messageID, cbPay+"note:skip")
-	tb.expectLast(t, "Bill saved: Other, 120.00 UAH, paid on Mar 5, 2026")
-	pays := tb.payments(t)
-	if len(pays) != 1 || pays[0].Source != domain.SourceOCR || pays[0].Amount != 12000 || pays[0].Category != "other" || pays[0].PaidAt.Day() != 5 {
-		t.Fatalf("payments = %+v", pays)
 	}
 }

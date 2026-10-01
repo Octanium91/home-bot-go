@@ -56,6 +56,9 @@ type MonthReport struct {
 	// Payments lists rent and utility payments of the month by payment date,
 	// each in its own currency.
 	Payments []*domain.Payment
+	// TracksRent tells that the home's rent is followed (a rent line shows
+	// even when nothing was paid yet).
+	TracksRent bool
 }
 
 // RangeReport is the /report view over the last N months (current included).
@@ -80,6 +83,8 @@ type RangeReport struct {
 	// one entry per currency ordered by code; empty for a single-currency
 	// range.
 	Other []CurrencyTotals
+	// TracksRent tells that the home's rent is followed.
+	TracksRent bool
 }
 
 // CurrentMonth returns the totals and payments of the month containing now
@@ -98,9 +103,10 @@ func (r *Reports) CurrentMonth(ctx context.Context, userID int64, now time.Time,
 	if err != nil {
 		return nil, fmt.Errorf("payments of user %d for %s: %w", userID, p, err)
 	}
-	cur := r.currency(ctx, userID, totals)
+	settings := r.settings(ctx, userID)
+	cur := reportCurrency(userID, settings, totals)
 
-	rep := &MonthReport{Totals: zeroTotals(p, cur), Payments: payments}
+	rep := &MonthReport{Totals: zeroTotals(p, cur), Payments: payments, TracksRent: settings != nil && settings.TracksRent()}
 	other := map[domain.Currency]*CurrencyTotals{}
 	for _, mt := range totals {
 		if mt.Period != p {
@@ -133,7 +139,8 @@ func (r *Reports) Range(ctx context.Context, userID int64, months int, now time.
 	if err != nil {
 		return nil, fmt.Errorf("totals of user %d for %s..%s: %w", userID, from, to, err)
 	}
-	cur := r.currency(ctx, userID, totals)
+	settings := r.settings(ctx, userID)
+	cur := reportCurrency(userID, settings, totals)
 
 	// One element per month in the report currency; everything else goes to
 	// Other, summed per currency over the whole range.
@@ -158,6 +165,7 @@ func (r *Reports) Range(ctx context.Context, userID int64, months int, now time.
 		ByCategory: make(map[string]int64),
 		Currency:   cur,
 		Other:      sortedOther(other),
+		TracksRent: settings != nil && settings.TracksRent(),
 	}
 	// Walk the range month by month so that gaps become explicit zero rows;
 	// the Telegram layer can then render a fixed-length table.
@@ -188,19 +196,14 @@ func validMonths(n int) bool {
 	return false
 }
 
-// currency picks the report currency: the household's rent currency when
+// reportCurrency picks the report currency: the household's rent currency when
 // settings are stored, otherwise the first currency found in the totals,
 // otherwise the default (UAH). Preferring the configured currency means a
 // report made after the household switched currency is expressed in the new
 // one, with the older payments summed under Other.
-func (r *Reports) currency(ctx context.Context, userID int64, totals []domain.MonthTotals) domain.Currency {
-	s, err := r.repos.HomeSettings.Get(ctx, userID)
-	if err == nil && s.RentCurrency.Valid() {
+func reportCurrency(userID int64, s *domain.HomeSettings, totals []domain.MonthTotals) domain.Currency {
+	if s != nil && s.RentCurrency.Valid() {
 		return s.RentCurrency
-	}
-	if err != nil && !errors.Is(err, domain.ErrNotFound) {
-		// A storage hiccup must not fail a report over a cosmetic detail.
-		slog.Warn("service: cannot load settings for report currency", "user_id", userID, "err", err)
 	}
 	for _, mt := range totals {
 		if mt.Currency != "" {
@@ -208,6 +211,20 @@ func (r *Reports) currency(ctx context.Context, userID int64, totals []domain.Mo
 		}
 	}
 	return domain.DefaultHomeSettings(userID).RentCurrency
+}
+
+// settings loads the home settings of the user for a report; nil when there
+// are none or they cannot be read (a storage hiccup must not fail a report
+// over a cosmetic detail).
+func (r *Reports) settings(ctx context.Context, userID int64) *domain.HomeSettings {
+	s, err := r.repos.HomeSettings.Get(ctx, userID)
+	if err != nil {
+		if !errors.Is(err, domain.ErrNotFound) {
+			slog.Warn("service: cannot load settings for a report", "user_id", userID, "err", err)
+		}
+		return nil
+	}
+	return s
 }
 
 // zeroTotals returns an empty aggregate for p.

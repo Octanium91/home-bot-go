@@ -654,7 +654,7 @@ func TestSettingsMenus(t *testing.T) {
 
 	// Currency picker (stateless).
 	tb.press(t, menu.messageID, cbSet+"rent:currency")
-	pick := tb.expectLast(t, "rent currency")
+	pick := tb.expectLast(t, "currency of your payments")
 	tb.press(t, pick.messageID, cbSet+"cur:EUR")
 	tb.expectLast(t, "9000.00 EUR")
 

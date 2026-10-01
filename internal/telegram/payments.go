@@ -65,6 +65,11 @@ func (b *Bot) cbPay(ctx context.Context, c *call, arg string) {
 			if !ok {
 				return
 			}
+			if settings, err := b.deps.Home.Settings(ctx, c.user.ID); err == nil && !settings.TracksRent() {
+				b.answer(ctx, c, b.t(c.lang, "finance.rent_off"), true)
+				b.dropKeyboard(ctx, c)
+				return
+			}
 			b.startInput(ctx, c, stBillRentAmount, map[string]any{keyPeriod: p.String()})
 		case "paid":
 			p, ok := b.parsePeriodArg(ctx, c, part(parts, 2))

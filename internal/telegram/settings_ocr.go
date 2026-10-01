@@ -175,7 +175,7 @@ func (b *Bot) checkReaders(ctx context.Context, c *call) string {
 		cancel()
 		if err != nil {
 			b.log.Info("telegram: photo reader check failed", "user", c.user.ID, "reader", rc.name, "err", err)
-			lines = append(lines, b.t(lang, "finance.photo_fail_line", map[string]any{
+			lines = append(lines, b.t(lang, "bot.settings.ocr.check_failed", map[string]any{
 				"Reader": name, "Reason": b.t(lang, "finance.photo_fail."+ocr.Reason(err)),
 			}))
 			continue

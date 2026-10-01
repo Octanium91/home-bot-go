@@ -16,9 +16,9 @@ import (
 
 // finance.go holds what the finance dialogues share: the FSM state names,
 // the session keys, the registration points called by the core
-// (registerFinanceStates / registerFinanceCallbacks), the global "pay:",
-// "mtr:" and "ocr:" callback routers and small formatting / parsing helpers
-// (period names, dates, money, meter values).
+// (registerFinanceStates / registerFinanceCallbacks), the global "pay:" and
+// "mtr:" callback routers and small formatting / parsing helpers (period
+// names, dates, money, meter values).
 //
 // Dialogue layout (one file per feature):
 //
@@ -28,9 +28,9 @@ import (
 //   - bills.go      utility bill entry (bill_* states);
 //   - meters.go     meter readings (meter_input_* states);
 //   - reports.go    /current_month, /report and the reports menu;
-//   - photos.go     photos: stored, read in the background, then checked
-//     (photo_value);
-//   - ocr.go        receipts read from photos (ocr_confirm).
+//   - photos.go     photos and albums: stored, read in the background,
+//     then checked on their cards (photo_value);
+//   - ocr.go        receipts read from photos, saved from their cards.
 //
 // Every user-facing string of these files lives in the "finance.*" area of
 // the i18n catalogues (internal/i18n/locales/finance.<lang>.json).
@@ -52,9 +52,6 @@ const (
 
 	// --- photos (photos.go): the value of a photo typed by the user ---------
 	stPhotoValue fsm.State = "photo_value"
-
-	// --- OCR confirmation of a receipt (ocr.go) -----------------------------
-	stOCRConfirm fsm.State = "ocr_confirm"
 )
 
 // Session keys of the finance dialogues. Values must be JSON serialisable:
@@ -71,15 +68,18 @@ const (
 	keyBillDate     = "bill_date"     // "2006-01-02"
 	keyBillNote     = "bill_note"
 	keyBillSource   = "bill_source" // domain.PaymentSource ("" = manual)
+	// keyBillPeriodSet tells that the month was picked (or recognised);
+	// otherwise the bill is for the month before its payment.
+	keyBillPeriodSet = "bill_period_set"
 	// keyBillPrefilled marks a bill dialogue started from an OCR result: the
 	// prompts then offer a "Keep <recognised value>" button.
 	keyBillPrefilled = "bill_prefilled"
+	// keyBillPhoto is the photo whose receipt the dialogue edits: the bill is
+	// recorded through it (ocr.go).
+	keyBillPhoto = "bill_photo"
 	// keyPaidAmount carries the recorded rent amount from the apply step of
 	// bill_rent_amount to its confirmation.
 	keyPaidAmount = "paid_amount"
-	// keyEnableRent makes the rent amount input of /settings switch the
-	// rent on (the home was not rented).
-	keyEnableRent = "enable_rent"
 
 	keyMeter = "meter" // domain.MeterType being entered
 	// keyAutoSubmit makes the Finish step confirm the submission right away
@@ -88,19 +88,11 @@ const (
 
 	// keyPhoto is the photo whose value photo_value asks for.
 	keyPhoto = "photo"
-
-	// Receipt pending in ocr_confirm.
-	keyOCRKind     = "ocr_kind"     // ocr.KindReceipt
-	keyOCRAmount   = "ocr_amount"   // minor units
-	keyOCRCurrency = "ocr_currency" // ISO code ("" = home currency)
-	keyOCRCategory = "ocr_category" // domain.UtilityCategory ("" = other)
-	keyOCRDate     = "ocr_date"     // "2006-01-02" ("" = today)
-	keyOCRPeriod   = "ocr_period"   // "YYYY-MM": the month the bill is for
-	keyOCRFile     = "ocr_file"     // Telegram file id of the photo
-	keyOCRNote     = "ocr_note"     // photo caption, stored as the bill note
-	// keyOCRMsg is the id of the message that carries the live Save / Edit /
-	// Cancel keyboard; presses from any other message are refused as stale.
-	keyOCRMsg = "ocr_msg"
+	// keyReturnPeriod and keyReturnSubmit keep the meter dialogue that
+	// photo_value interrupted (its month and keyAutoSubmit): it goes on once
+	// the value is in.
+	keyReturnPeriod = "return_period"
+	keyReturnSubmit = "return_submit"
 )
 
 // registerFinanceStates registers the finance dialogue states. It is called
@@ -109,7 +101,6 @@ func (b *Bot) registerFinanceStates() {
 	b.registerBillStates()
 	b.registerMeterStates()
 	b.fsm.Register(stPhotoValue, b.withCall(b.stPhotoValue))
-	b.fsm.Register(stOCRConfirm, b.withCall(b.stOCRConfirm))
 }
 
 // registerFinanceCallbacks registers the callback prefixes owned by the
@@ -117,23 +108,17 @@ func (b *Bot) registerFinanceStates() {
 // "report:" are registered by the core and route to reminders.go /
 // reports.go directly.
 //
-// Every "pay:", "mtr:" and "ocr:" payload goes through one global router
-// per prefix; sub-actions that only make sense inside a dialogue (category
-// picks, "Keep", "Finish", Save / Edit) are forwarded to the FSM handler of
-// the current state through dispatchDialogue, so a stale button pressed
-// after the dialogue ended is answered with "no longer active" instead of
-// doing something unexpected.
+// Every "pay:" and "mtr:" payload goes through one global router per
+// prefix; sub-actions that only make sense inside a dialogue (category
+// picks, "Keep", "Finish") are forwarded to the FSM handler of the current
+// state through dispatchDialogue, so a stale button pressed after the
+// dialogue ended is answered with "no longer active" instead of doing
+// something unexpected. The photo cards ("pho:") carry the photo they act
+// on and need no dialogue.
 func (b *Bot) registerFinanceCallbacks() {
 	b.callbacks.add(cbPay, b.cbPay, false)
 	b.callbacks.add(cbMtr, b.cbMeters, false)
-	b.callbacks.add(cbOCR, b.cbOCR, false)
 	b.callbacks.add(cbPhoto, b.cbPhoto, false)
-}
-
-// cbOCR routes "ocr:<save|edit|cancel>": all of them belong to the
-// ocr_confirm dialogue.
-func (b *Bot) cbOCR(ctx context.Context, c *call, _ string) {
-	b.dispatchDialogue(ctx, c)
 }
 
 // dispatchDialogue feeds a dialogue-only callback to the FSM handler of the
@@ -169,19 +154,10 @@ func (b *Bot) cancelDialogue(ctx context.Context, c *call) {
 
 // abandonDialogue clears the user's dialogue from outside its handlers
 // (/cancel, /start, the Cancel buttons). sess is the session being dropped
-// (nil when idle): when it is a pending OCR confirmation the Save / Edit /
-// Cancel keyboard is removed from its message, so no live Save button
-// survives the cancel and acts on a later extraction.
-func (b *Bot) abandonDialogue(ctx context.Context, c *call, sess *fsm.Session) error {
-	if err := b.fsm.Cancel(ctx, c.user.ID); err != nil {
-		return err
-	}
-	if sess != nil && sess.State == stOCRConfirm {
-		if id := sess.Int(keyOCRMsg); id != 0 {
-			b.setKeyboard(ctx, c.chatID, id, nil)
-		}
-	}
-	return nil
+// (nil when idle); nothing of it outlives the cancel: the photo cards keep
+// their own buttons.
+func (b *Bot) abandonDialogue(ctx context.Context, c *call, _ *fsm.Session) error {
+	return b.fsm.Cancel(ctx, c.user.ID)
 }
 
 // --- time helpers ------------------------------------------------------------
@@ -392,10 +368,10 @@ func fromMenu(c *call) bool {
 // assumes for utility bills as well (UAH before the wizard completes).
 func (b *Bot) homeCurrency(ctx context.Context, c *call) domain.Currency {
 	st, err := b.deps.Home.Settings(ctx, c.user.ID)
-	if err != nil || !st.RentCurrency.Valid() {
-		return domain.DefaultHomeSettings(c.user.ID).RentCurrency
+	if err != nil {
+		st = nil
 	}
-	return st.RentCurrency
+	return homeCurrencyOf(st)
 }
 
 // splitArg splits a callback argument ("rent:amount:2026-03") on ":".

@@ -357,10 +357,36 @@ func (b *Bot) editText(ctx context.Context, chatID int64, messageID int, text st
 		params.ReplyMarkup = kb
 	}
 	if _, err := b.api.EditMessageText(ctx, params); err != nil {
+		if notModified(err) {
+			return messageID, nil
+		}
 		b.log.Debug("telegram: edit failed, sending instead", "chat", chatID, "message", messageID, "err", err)
 		return b.sendTextID(ctx, chatID, text, kb)
 	}
 	return messageID, nil
+}
+
+// editOnly replaces the text (and keyboard) of an earlier bot message and
+// sends nothing when that fails (for messages that only follow up on
+// another, like the progress of an album).
+func (b *Bot) editOnly(ctx context.Context, chatID int64, messageID int, text string, kb *models.InlineKeyboardMarkup) error {
+	if messageID == 0 {
+		return errors.New("telegram: no message to edit")
+	}
+	params := &bot.EditMessageTextParams{ChatID: chatID, MessageID: messageID, Text: text}
+	if kb != nil {
+		params.ReplyMarkup = kb
+	}
+	if _, err := b.api.EditMessageText(ctx, params); err != nil && !notModified(err) {
+		return err
+	}
+	return nil
+}
+
+// notModified reports whether Telegram refused an edit because the message
+// already reads that way: the edit is done.
+func notModified(err error) bool {
+	return strings.Contains(err.Error(), "message is not modified")
 }
 
 // setKeyboard replaces the inline keyboard of a message; nil removes it.

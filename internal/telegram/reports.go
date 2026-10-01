@@ -14,23 +14,26 @@ import (
 
 // reports.go implements the reports of spec 1.7:
 //
-//   - /current_month: totals of the current month (rent, every utility
-//     category, total) followed by the list of payments;
+//   - /current_month: totals of the current month (the rent when the home
+//     is rented or one was paid, every utility category, total) followed by
+//     the list of payments; the menu shows the previous month the same way;
 //   - /report [3|6|12]: per-month totals of the last N months (3 by
 //     default), the total, the monthly average and the breakdown by
 //     category;
-//   - the "Reports" main-menu button: an inline menu with the four choices
-//     ("report:month", "report:3", "report:6", "report:12"); pressing a
-//     button edits the menu message into the report and keeps the buttons
-//     so the user can switch between the views.
+//   - the "Reports" main-menu button: an inline menu with the five choices
+//     ("report:month", "report:prev", "report:3", "report:6", "report:12");
+//     pressing a button edits the menu message into the report and keeps
+//     the buttons so the user can switch between the views.
 //
 // The rendering functions are pure (they take the service reports as
 // input) so that the tests can check the layout against fixtures.
 
-// reportsKeyboard offers the current month and the three range lengths.
+// reportsKeyboard offers the current and the previous month and the three
+// range lengths.
 func (b *Bot) reportsKeyboard(lang domain.Language) *models.InlineKeyboardMarkup {
 	rows := [][]models.InlineKeyboardButton{
-		row(btn(b.t(lang, "finance.btn_report_month"), cbReport+"month")),
+		row(btn(b.t(lang, "finance.btn_report_month"), cbReport+"month"),
+			btn(b.t(lang, "finance.btn_report_prev"), cbReport+"prev")),
 	}
 	var r []models.InlineKeyboardButton
 	for _, n := range service.ReportMonths {
@@ -73,16 +76,19 @@ func (b *Bot) cmdReport(ctx context.Context, c *call) {
 	b.reply(ctx, c, text, nil)
 }
 
-// cbReport handles "report:<month|3|6|12>" by editing the menu message
-// into the requested report.
+// cbReport handles "report:<month|prev|3|6|12>" by editing the menu
+// message into the requested report.
 func (b *Bot) cbReport(ctx context.Context, c *call, arg string) {
 	var (
 		text string
 		err  error
 	)
-	if arg == "month" {
+	switch arg {
+	case "month":
 		text, err = b.currentMonthText(ctx, c)
-	} else {
+	case "prev":
+		text, err = b.monthText(ctx, c, b.currentPeriod(c).Prev())
+	default:
 		n, ok := parseIntArg(arg)
 		if !ok {
 			b.answer(ctx, c, b.t(c.lang, "core.invalid_choice"), false)
@@ -100,8 +106,15 @@ func (b *Bot) cbReport(ctx context.Context, c *call, arg string) {
 
 // currentMonthText loads and renders the current-month report.
 func (b *Bot) currentMonthText(ctx context.Context, c *call) (string, error) {
+	return b.monthText(ctx, c, b.currentPeriod(c))
+}
+
+// monthText loads and renders the report of month p.
+func (b *Bot) monthText(ctx context.Context, c *call, p domain.Period) (string, error) {
 	loc := c.user.Location()
-	rep, err := b.deps.Reports.CurrentMonth(ctx, c.user.ID, b.now(), loc)
+	// Any moment of the month will do: its first day.
+	day := time.Date(p.Year, p.Month, 1, 12, 0, 0, 0, loc)
+	rep, err := b.deps.Reports.CurrentMonth(ctx, c.user.ID, day, loc)
 	if err != nil {
 		return "", err
 	}
@@ -118,8 +131,9 @@ func (b *Bot) rangeReportText(ctx context.Context, c *call, months int) (string,
 	return b.formatRangeReport(c.lang, rep), nil
 }
 
-// formatMonthReport renders a MonthReport: header, rent line, one line per
-// utility category, the total and the payment list.
+// formatMonthReport renders a MonthReport: header, the rent line (a rented
+// home, or a rent paid), one line per utility category, the total and the
+// payment list.
 func (b *Bot) formatMonthReport(lang domain.Language, rep *service.MonthReport, loc *time.Location) string {
 	if loc == nil {
 		loc = time.UTC
@@ -129,8 +143,10 @@ func (b *Bot) formatMonthReport(lang domain.Language, rep *service.MonthReport, 
 	var sb strings.Builder
 	sb.WriteString(b.t(lang, "finance.report_month_title", map[string]any{"Period": b.periodName(lang, t.Period)}))
 	sb.WriteString("\n\n")
-	sb.WriteString(b.t(lang, "finance.report_rent", map[string]any{"Amount": money(t.Rent, cur)}))
-	sb.WriteByte('\n')
+	if rep.TracksRent || t.Rent != 0 {
+		sb.WriteString(b.t(lang, "finance.report_rent", map[string]any{"Amount": money(t.Rent, cur)}))
+		sb.WriteByte('\n')
+	}
 	for _, cat := range sortedCategories(t.ByCategory) {
 		sb.WriteString(b.t(lang, "finance.report_category", map[string]any{
 			"Category": b.categoryName(lang, cat), "Amount": money(t.ByCategory[cat], cur),
@@ -161,7 +177,8 @@ func (b *Bot) formatMonthReport(lang domain.Language, rep *service.MonthReport, 
 }
 
 // formatRangeReport renders a RangeReport: the per-month table, the total,
-// the monthly average and the breakdown by category (rent first).
+// the monthly average and the breakdown by category (the rent first, when
+// the home is rented or one was paid).
 func (b *Bot) formatRangeReport(lang domain.Language, rep *service.RangeReport) string {
 	cur := rep.Currency
 	var sb strings.Builder
@@ -181,8 +198,10 @@ func (b *Bot) formatRangeReport(lang domain.Language, rep *service.RangeReport) 
 	sb.WriteString(b.t(lang, "finance.report_average", map[string]any{"Amount": money(rep.Average, cur)}))
 	sb.WriteString("\n\n")
 	sb.WriteString(b.t(lang, "finance.report_by_category"))
-	sb.WriteByte('\n')
-	sb.WriteString(b.t(lang, "finance.report_rent", map[string]any{"Amount": money(rep.Rent, cur)}))
+	if rep.TracksRent || rep.Rent != 0 {
+		sb.WriteByte('\n')
+		sb.WriteString(b.t(lang, "finance.report_rent", map[string]any{"Amount": money(rep.Rent, cur)}))
+	}
 	for _, cat := range sortedCategories(rep.ByCategory) {
 		sb.WriteByte('\n')
 		sb.WriteString(b.t(lang, "finance.report_category", map[string]any{

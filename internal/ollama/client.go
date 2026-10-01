@@ -102,6 +102,15 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("ollama: HTTP %d: %s", e.StatusCode, e.Message)
 }
 
+// Unwrap makes a 5xx answer (the runner crashed, too many requests queued)
+// an ocr.ErrUnavailable, like an unreachable server.
+func (e *APIError) Unwrap() error {
+	if e.StatusCode >= 500 {
+		return ocr.ErrUnavailable
+	}
+	return nil
+}
+
 // Client talks to one Ollama instance with one vision model. It is safe for
 // concurrent use.
 type Client struct {
@@ -266,7 +275,12 @@ type generateRequest struct {
 	// document (no omitempty: "stream":false has to be sent explicitly).
 	Stream bool `json:"stream"`
 	// Format is the JSON schema the model output must follow.
-	Format  any             `json:"format,omitempty"`
+	Format any `json:"format,omitempty"`
+	// Think must be false, and sent (no omitempty): Ollama lets a thinking
+	// model (gemma4, qwen3, ...) think first when the field is left out, and
+	// with a format the thoughts end up inside the JSON answer, a loop of
+	// junk until the token cap.
+	Think   bool            `json:"think"`
 	Options generateOptions `json:"options"`
 }
 
@@ -274,7 +288,14 @@ type generateRequest struct {
 type generateOptions struct {
 	// Temperature 0 makes the extraction deterministic (no omitempty).
 	Temperature float64 `json:"temperature"`
+	// NumPredict caps the tokens of the answer, so a model looping in its
+	// transcription stops instead of running until the timeout.
+	NumPredict int `json:"num_predict,omitempty"`
 }
+
+// maxAnswerTokens bounds an answer: the transcription, up to maxItems
+// services and the figures fit well within it.
+const maxAnswerTokens = 2048
 
 // generateResponse is the body of a non-streaming POST /api/generate.
 type generateResponse struct {
@@ -287,26 +308,31 @@ type generateResponse struct {
 	Error string `json:"error"`
 }
 
-// Read implements ocr.Reader: it sends the image (JPEG/PNG bytes as
-// downloaded from Telegram) to the vision model and returns the structured
-// result. The returned Extraction is never nil when err is nil, but every
+// Read implements ocr.Reader: it sends the images (JPEG/PNG bytes as
+// downloaded from Telegram: one photo, or the photos of an album) to the
+// vision model and returns the structured result. The returned Extraction is never nil when err is nil, but every
 // field may be empty when the model could not read the photo
 // (Kind == ocr.KindUnknown).
 func (c *Client) Read(ctx context.Context, r ocr.Request) (*ocr.Extraction, error) {
 	if !c.Enabled() {
 		return nil, domain.ErrFeatureDisabled
 	}
-	if len(r.Image) == 0 {
+	if !r.HasImages() {
 		return nil, fmt.Errorf("%w: empty image", domain.ErrValidation)
+	}
+	images := make([]string, len(r.Images))
+	for i, img := range r.Images {
+		images[i] = base64.StdEncoding.EncodeToString(img)
 	}
 
 	req := generateRequest{
 		Model:   c.model,
 		Prompt:  ocr.Prompt(r),
-		Images:  []string{base64.StdEncoding.EncodeToString(r.Image)},
+		Images:  images,
 		Stream:  false,
 		Format:  ocr.Schema,
-		Options: generateOptions{Temperature: 0},
+		Think:   false,
+		Options: generateOptions{Temperature: 0, NumPredict: maxAnswerTokens},
 	}
 
 	start := time.Now()
@@ -320,7 +346,7 @@ func (c *Client) Read(ctx context.Context, r ocr.Request) (*ocr.Extraction, erro
 
 	var gr generateResponse
 	if err := json.Unmarshal(body, &gr); err != nil {
-		return nil, fmt.Errorf("ollama: decode generate response: %w", err)
+		return nil, fmt.Errorf("ollama: decode generate response: %w: %w", ErrInvalidResponse, err)
 	}
 	if gr.Error != "" {
 		return nil, c.apiError(status, gr.Error)

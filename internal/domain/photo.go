@@ -3,8 +3,11 @@ package domain
 import "time"
 
 // Photos sent to the bot are kept before anything else happens to them: the
-// value on a meter photo is read in the background (OCRSettings: Ollama,
-// then Gemini) and only recorded once the user confirmed or corrected it.
+// value on a meter photo (the bill on a receipt) is read in the background
+// (OCRSettings: Ollama, then Gemini) and only recorded once the user
+// confirmed or corrected it. The photos of an album (sent together as one
+// message) share GroupID; when they are read as one receipt, the first of
+// them carries it and the others follow it (LeadID).
 
 // PhotoStatus is the stage of a photo.
 type PhotoStatus string
@@ -14,13 +17,14 @@ const (
 	PhotoQueued PhotoStatus = "queued"
 	// PhotoReading: a reader is working on it.
 	PhotoReading PhotoStatus = "reading"
-	// PhotoReview: the value was read and waits for the user's check.
+	// PhotoReview: the value (or the receipt, Kind "receipt") was read and
+	// waits for the user's check.
 	PhotoReview PhotoStatus = "review"
 	// PhotoManual: no value was read (no reader configured, or none could
 	// read the photo); the user types it.
 	PhotoManual PhotoStatus = "manual"
-	// PhotoDone: the reading was recorded, or the receipt handed over to
-	// the bill confirmation.
+	// PhotoDone: the reading or the bill was recorded, or the photo is part
+	// of an album whose receipt another photo carries (LeadID).
 	PhotoDone PhotoStatus = "done"
 )
 
@@ -44,12 +48,17 @@ type Photo struct {
 	MessageID int
 	ReplyID   int
 	// FileID refers to the photo on Telegram; Image is the downloaded copy
-	// (nil until downloaded, dropped once a receipt was handed over).
+	// (nil until downloaded, dropped once a receipt was saved). The
+	// repository stores and loads the image on its own (PhotoRepository
+	// Image / SetImage), not with the rest of the row.
 	FileID       string
 	FileUniqueID string
 	Image        []byte
 	Caption      string
-	Purpose      PhotoPurpose
+	// GroupID is the album (Telegram media group) the photo was sent in, ""
+	// for a photo sent on its own.
+	GroupID string
+	Purpose PhotoPurpose
 	// Period is the month a meter reading from the photo belongs to.
 	Period Period
 	Status PhotoStatus
@@ -74,13 +83,63 @@ type Photo struct {
 	// Failures records why the readers failed, as "reader:reason" entries
 	// (ocr.Reason), the latest attempt only.
 	Failures []string
+	// Receipt is what was read from a receipt (from the whole album when the
+	// photos of one were read together), kept until it is saved; nil for any
+	// other photo.
+	Receipt *Receipt
+	// Attempts counts the downloads that failed for want of Telegram;
+	// RetryAt is when the photo may be tried again (zero: now).
+	Attempts int
+	RetryAt  time.Time
+	// CardPending tells that the card of the photo still has to reach the
+	// user (Telegram was unreachable, or the bot stopped before it went out).
+	CardPending bool
 	// ReadingID is the meter reading recorded from the photo.
 	ReadingID int64
+	// LeadID is, for the other photos of an album read as one receipt, the
+	// photo whose card carries the receipt (they are deleted with it); 0
+	// otherwise.
+	LeadID    int64
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
 
-// MeterPhoto reports whether the photo is known to show a meter.
+// Receipt is a bill read from a photo, or from the photos of an album read as
+// one document. Amounts are in minor units of Currency.
+type Receipt struct {
+	// Amount is the total to pay.
+	Amount int64 `json:"amount"`
+	// Currency is the currency of the bill: the one printed on it, else the
+	// household one. Foreign is a printed currency the bot does not keep (the
+	// amounts are then taken as Currency).
+	Currency Currency `json:"currency"`
+	Foreign  string   `json:"foreign,omitempty"`
+	// Category is the utility the bill is for, CategoryUtilities for one
+	// that covers several.
+	Category UtilityCategory `json:"category"`
+	// Date is the payment date ("2006-01-02"); Period the month the bill is
+	// for ("2006-01").
+	Date   string `json:"date"`
+	Period string `json:"period"`
+	// Items are the services of a bill that lists several with their own
+	// amounts (two at least); after a save per service broke off, the ones
+	// still to save.
+	Items []ReceiptItem `json:"items,omitempty"`
+	// Photos is the number of photos the receipt was read from.
+	Photos int `json:"photos,omitempty"`
+}
+
+// ReceiptItem is one service of a bill.
+type ReceiptItem struct {
+	// Name is the service as printed ("Водопостачання").
+	Name     string          `json:"name"`
+	Category UtilityCategory `json:"category"`
+	Amount   int64           `json:"amount"`
+}
+
+// MeterPhoto reports whether the photo is known to show a meter: sent from
+// the meter dialogue, or its meter chosen by the user. A meter only a reader
+// recognised does not count: a second reader may still find a receipt.
 func (p *Photo) MeterPhoto() bool {
-	return p.Purpose == PhotoMeter || p.Meter != ""
+	return p.Purpose == PhotoMeter || p.MeterChosen
 }

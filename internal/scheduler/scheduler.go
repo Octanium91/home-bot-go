@@ -180,7 +180,9 @@ func (s *Scheduler) processUser(ctx context.Context, u *domain.User, now time.Ti
 
 	today := dateOf(local)
 	current := domain.PeriodOf(local)
-	since := trackingSince(u, loc)
+	// The rent is tracked from the later of the registration and the
+	// moment it was switched on.
+	since := trackingSince(&domain.User{CreatedAt: settings.RentTrackedSince(u.CreatedAt)}, loc)
 
 	var errs []error
 	// The previous period is included so that an unpaid rent keeps producing

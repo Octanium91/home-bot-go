@@ -23,6 +23,9 @@ const (
 	JournalFinance JournalCategory = "finance"
 	// JournalDevice: inverters added, removed, paused and resumed.
 	JournalDevice JournalCategory = "device"
+	// JournalSettings: changes that decide what is tracked (the rent
+	// switched on or off, the meters of the home).
+	JournalSettings JournalCategory = "settings"
 )
 
 // Journal entry types outside JournalInverter.
@@ -37,6 +40,10 @@ const (
 	EntryMeterReading     = "meter_reading"
 	EntryMetersSubmitted  = "meters_submitted"
 	EntryPhotoRead        = "photo_read"
+	EntryPhotoDeleted     = "photo_deleted"
+	EntryRentEnabled      = "rent_enabled"
+	EntryRentDisabled     = "rent_disabled"
+	EntryMetersChanged    = "meters_changed"
 	EntryInverterAdded    = "inverter_added"
 	EntryInverterRemoved  = "inverter_removed"
 	EntryInverterEnabled  = "inverter_enabled"

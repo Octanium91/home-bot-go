@@ -7,8 +7,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -16,45 +18,37 @@ import (
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/fsm"
 	"github.com/Octanium91/home-bot-go/internal/ocr"
+	"github.com/Octanium91/home-bot-go/internal/service"
 )
 
-// ocr.go confirms a receipt read from a photo (spec 1.6). Photos reach the
-// readers through the photo queue (photos.go); when a reader recognises a
-// receipt, the "Amount X CUR, category, month, date - save as a utility
-// bill?" message replaces the photo's progress message with Save / Edit /
-// Cancel buttons. Save records the bill with source "ocr" in the currency
-// of the receipt (a note says when it is not the household one) for the
-// month printed on it, else the month before the payment; Edit starts the
-// bill_* dialogue prefilled with the recognised values (bills.go).
+// ocr.go turns a receipt read from a photo (or from the photos of an album,
+// photos.go) into utility bills (spec 1.6). The receipt waits on the card
+// of its photo (domain.Receipt): the total, its utility, the month it is for
+// (printed on it, else the month before the payment: utilities are paid for
+// the month behind), the payment date and, for a bill that lists several
+// services with their own amounts, the services. The card saves it as one
+// bill (pho:rs), as one bill per service (pho:ri: each with its category
+// and the service as the note) or hands it to the bill dialogue with every
+// recognised value a "Keep" button away (pho:re, bills.go). Bills keep the
+// currency of the receipt (a note says when it is not the household one)
+// and the source "ocr".
 //
-// The pending receipt lives in the FSM session of the ocr_confirm state, so
-// a restart between the photo and the button press loses nothing. The
-// session also remembers which message carries the live keyboard
-// (keyOCRMsg): the button payloads are constant, so a Save left on an
-// earlier, cancelled result must not act on a later receipt.
+// The card is stateless, so any number of receipts can wait at the same
+// time, and the photo is claimed before a bill is recorded
+// (Photos.SaveReceipt): a double tap, or the card and the dialogue racing,
+// saves a receipt once.
 
 const (
 	// maxOCRPhotoBytes caps a photo handed to the readers.
 	maxOCRPhotoBytes = 10 << 20
 	// ocrDownloadTimeout bounds the GetFile + download of one photo.
 	ocrDownloadTimeout = 30 * time.Second
+	// maxItemNote caps the service name kept as the note of its bill.
+	maxItemNote = 100
 )
 
 // errPhotoTooLarge is returned by downloadPhoto for photos over the cap.
 var errPhotoTooLarge = errors.New("telegram: photo exceeds the OCR size limit")
-
-// editOCR replaces the progress message of a photo (a plain edit by id: the
-// call was built by the photo reader, not from a callback). It returns the
-// id of the message that carries the text, which differs from the progress
-// message when the edit was refused and the text had to be sent instead.
-func (b *Bot) editOCR(ctx context.Context, c *call, text string, kb *models.InlineKeyboardMarkup) int {
-	id, err := b.editText(ctx, c.chatID, c.in.messageID, text, kb)
-	if err != nil {
-		b.log.Warn("telegram: edit OCR result", "chat", c.chatID, "err", err)
-		return c.in.messageID
-	}
-	return id
-}
 
 // downloadPhoto fetches a Telegram file within ocrDownloadTimeout and the
 // maxOCRPhotoBytes cap.
@@ -63,6 +57,10 @@ func (b *Bot) downloadPhoto(ctx context.Context, fileID string) ([]byte, error) 
 	defer cancel()
 	f, err := b.api.GetFile(ctx, &bot.GetFileParams{FileID: fileID})
 	if err != nil {
+		// Files over the 20 MB of the Bot API are refused by getFile itself.
+		if strings.Contains(strings.ToLower(err.Error()), "file is too big") {
+			return nil, errPhotoTooLarge
+		}
 		return nil, fmt.Errorf("telegram: getFile: %w", err)
 	}
 	if f.FileSize > maxOCRPhotoBytes {
@@ -104,101 +102,56 @@ func (b *Bot) downloadPhoto(ctx context.Context, fileID string) ([]byte, error) 
 	return data, nil
 }
 
-// ocrKeyboard is the Save / Edit / Cancel row.
-func (b *Bot) ocrKeyboard(lang domain.Language) *models.InlineKeyboardMarkup {
-	return keyboard(row(
-		btn(b.t(lang, "finance.btn_save"), cbOCR+"save"),
-		btn(b.t(lang, "finance.btn_edit"), cbOCR+"edit"),
-		btn(b.t(lang, "core.cancel"), cbOCR+"cancel"),
-	))
-}
+// --- the receipt -----------------------------------------------------------------
 
-// showExtraction turns a recognised receipt into the confirmation message.
-// c.in carries the progress message (messageID), the photo (fileID) and its
-// caption (text). The ocr_confirm dialogue is only started when the user is
-// idle: a dialogue begun while the model was busy is not interrupted, the
-// result is shown without buttons instead. The message is edited before the
-// session is started so that the id stored under keyOCRMsg is the one that
-// really carries the keyboard (the edit may fall back to a new message).
-func (b *Bot) showExtraction(ctx context.Context, c *call, ext *ocr.Extraction) {
-	data, text := b.pendingExtraction(ctx, c, ext)
-	if data == nil {
-		b.editOCR(ctx, c, text, nil)
-		return
-	}
-	if sess, err := b.fsm.Current(ctx, c.user.ID); err != nil {
-		b.log.Warn("telegram: load dialogue before OCR confirm", "user", c.user.ID, "err", err)
-	} else if sess != nil && sess.State != fsm.StateIdle {
-		b.editOCR(ctx, c, text+"\n\n"+b.t(c.lang, "finance.ocr_busy"), nil)
-		return
-	}
-	msgID := b.editOCR(ctx, c, text, b.ocrKeyboard(c.lang))
-	data[keyOCRMsg] = msgID
-	if err := b.fsm.Start(ctx, c.user.ID, stOCRConfirm, data); err != nil {
-		b.log.Error("telegram: start OCR confirmation", "user", c.user.ID, "err", err)
-		c.in.messageID = msgID
-		b.editOCR(ctx, c, b.t(c.lang, "core.error_generic"), nil)
-		return
-	}
-}
-
-// pendingExtraction converts a recognised receipt into the ocr_confirm
-// session data and the confirmation text. data is nil when the photo
-// yielded nothing to save; text then explains that.
-func (b *Bot) pendingExtraction(ctx context.Context, c *call, ext *ocr.Extraction) (data map[string]any, text string) {
-	lang := c.lang
-	amount, ok := ext.AmountMinor()
+// receiptOf turns a recognised receipt into what its card shows and saves,
+// nil when ext is no receipt with something to pay. A printed date is kept
+// when it lies within 13 months back and one month ahead (anything else is a
+// misread: today), the printed month when it is plausible
+// (receiptPeriodOK), else the month before the payment.
+func (b *Bot) receiptOf(user *domain.User, s *domain.HomeSettings, ext *ocr.Extraction) *domain.Receipt {
+	amount, ok := ext.TotalMinor()
 	if !ext.IsReceipt() || !ok || amount <= 0 {
-		return nil, b.ocrNothingText(lang, ext)
+		return nil
 	}
-	var sb strings.Builder
-	data = map[string]any{keyOCRFile: c.in.fileID, keyOCRNote: c.in.text}
-	home := b.homeCurrency(ctx, c)
-	cur, ok := ext.CurrencyCode()
+	now := b.now().In(user.Location())
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	r := &domain.Receipt{Amount: amount, Currency: homeCurrencyOf(s)}
+	if cur, ok := ext.CurrencyCode(); ok {
+		r.Currency = cur
+	} else if printed := strings.TrimSpace(ext.Currency); printed != "" {
+		r.Foreign = truncateRunes(printed, 8)
+	}
+	date := today
+	if d, ok := ext.ParsedDate(); ok {
+		d = time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, now.Location())
+		if !d.Before(today.AddDate(0, -13, 0)) && !d.After(today.AddDate(0, 1, 0)) {
+			date = d
+		}
+	}
+	cur := domain.PeriodOf(now)
+	period := domain.PeriodOf(date).Prev()
+	if p, ok := ext.ParsedPeriod(); ok && receiptPeriodOK(cur, p) {
+		period = p
+	} else if !receiptPeriodOK(cur, period) {
+		period = cur.Prev()
+	}
+	r.Date, r.Period = date.Format(isoDate), period.String()
+	cat, ok := ext.UtilityCategory()
 	if !ok {
-		cur = home
-	}
-	cat, catOK := ext.UtilityCategory()
-	if !catOK {
 		cat = domain.CategoryOther
 	}
-	date, hasDate := ext.ParsedDate()
-	if hasDate {
-		date = time.Date(date.Year(), date.Month(), date.Day(), 0, 0, 0, 0, c.user.Location())
-	} else {
-		date = b.today(c)
+	switch items := ext.MinorItems(); {
+	case len(items) >= 2:
+		for _, it := range items {
+			r.Items = append(r.Items, domain.ReceiptItem{Name: truncateRunes(it.Name, maxItemNote), Category: it.Category, Amount: it.Amount})
+		}
+		cat = commonCategory(r.Items)
+	case len(items) == 1 && (cat == domain.CategoryOther || cat == domain.CategoryUtilities):
+		cat = items[0].Category
 	}
-	// The month the bill is for: printed on it, else the month before the
-	// payment (utilities are paid for the month behind).
-	period := domain.PeriodOf(date).Prev()
-	if p, ok := ext.ParsedPeriod(); ok && receiptPeriodOK(b.currentPeriod(c), p) {
-		period = p
-	}
-	data[keyOCRKind] = ocr.KindReceipt
-	data[keyOCRAmount] = amount
-	data[keyOCRCurrency] = string(cur)
-	data[keyOCRCategory] = string(cat)
-	data[keyOCRDate] = date.Format(isoDate)
-	data[keyOCRPeriod] = period.String()
-	sb.WriteString(b.t(lang, "finance.ocr_receipt", map[string]any{
-		"Amount":   money(amount, cur),
-		"Category": b.categoryName(lang, string(cat)),
-		"Period":   b.periodName(lang, period),
-		"Date":     b.formatDate(lang, date),
-	}))
-	if cur != home {
-		// The bill keeps the currency of the receipt; reports sum it apart
-		// from the household currency.
-		sb.WriteString("\n\n")
-		sb.WriteString(b.t(lang, "finance.ocr_currency_mismatch", map[string]any{
-			"Recognised": string(cur), "Home": string(home),
-		}))
-	}
-	if ext.Confidence > 0 && ext.Confidence < 0.5 {
-		sb.WriteString("\n")
-		sb.WriteString(b.t(lang, "finance.ocr_low_confidence"))
-	}
-	return data, sb.String()
+	r.Category = cat
+	return r
 }
 
 // receiptPeriodOK accepts the month printed on a receipt when it is a year
@@ -207,116 +160,267 @@ func receiptPeriodOK(cur, p domain.Period) bool {
 	return !p.Before(cur.AddMonths(-12)) && !cur.Next().Before(p)
 }
 
-// ocrCurrency is the currency of the pending receipt, the household one
-// when none was recognised.
-func (b *Bot) ocrCurrency(ctx context.Context, c *call, s *fsm.Session) domain.Currency {
-	if cur := domain.Currency(s.String(keyOCRCurrency)); cur.Valid() {
-		return cur
-	}
-	return b.homeCurrency(ctx, c)
-}
-
-// ocrNothingText explains that nothing usable was recognised, quoting the
-// model's transcription when there is one.
-func (b *Bot) ocrNothingText(lang domain.Language, ext *ocr.Extraction) string {
-	text := b.t(lang, "finance.ocr_nothing")
-	if ext != nil && strings.TrimSpace(ext.Text) != "" {
-		text += "\n\n" + strings.TrimSpace(ext.Text)
-	}
-	return text
-}
-
-// stOCRConfirm handles the Save / Edit / Cancel buttons of ocr_confirm. Only
-// the message recorded under keyOCRMsg carries the live keyboard: a press
-// from any other message (an earlier result whose dialogue was cancelled)
-// is refused as stale and loses its buttons. Unrelated input re-sends the
-// buttons under a hint and moves the live keyboard to that message.
-func (b *Bot) stOCRConfirm(ctx context.Context, c *call, s *fsm.Session, ev fsm.Event) (fsm.State, error) {
-	if ev.Kind != fsm.EventCallback || !strings.HasPrefix(ev.Data, cbOCR) {
-		b.answer(ctx, c, b.t(c.lang, "core.invalid_choice"), false)
-		msg, err := b.sendMarkup(ctx, c.chatID, b.t(c.lang, "finance.ocr_pending_hint"), b.ocrKeyboard(c.lang))
-		if err != nil || msg == nil {
-			b.log.Warn("telegram: send OCR hint", "chat", c.chatID, "err", err)
-			return s.State, nil
+// commonCategory is the utility all the services share, CategoryUtilities
+// when they are of several.
+func commonCategory(items []domain.ReceiptItem) domain.UtilityCategory {
+	for _, it := range items[1:] {
+		if it.Category != items[0].Category {
+			return domain.CategoryUtilities
 		}
-		if old := s.Int(keyOCRMsg); old != 0 && old != msg.ID {
-			b.setKeyboard(ctx, c.chatID, old, nil)
-		}
-		s.Set(keyOCRMsg, msg.ID)
-		return s.State, nil
 	}
-	if live := s.Int(keyOCRMsg); live != 0 && ev.MessageID != live {
-		b.answer(ctx, c, b.t(c.lang, "bot.callback_expired"), false)
-		b.dropKeyboard(ctx, c)
-		return s.State, nil
-	}
-	switch strings.TrimPrefix(ev.Data, cbOCR) {
-	case "cancel":
-		b.answer(ctx, c, "", false)
-		b.edit(ctx, c, b.t(c.lang, "core.cancelled"), nil)
-		return fsm.StateIdle, nil
-	case "save":
-		return b.ocrSave(ctx, c, s)
-	case "edit":
-		return b.ocrEdit(ctx, c, s)
-	default:
-		b.answer(ctx, c, b.t(c.lang, "core.invalid_choice"), false)
-		return s.State, nil
-	}
+	return items[0].Category
 }
 
-// ocrSave stores the recognised receipt as it is, in its currency and for
-// its month.
-func (b *Bot) ocrSave(ctx context.Context, c *call, s *fsm.Session) (fsm.State, error) {
-	if s.String(keyOCRKind) != ocr.KindReceipt {
-		b.answer(ctx, c, b.t(c.lang, "core.invalid_choice"), false)
-		return fsm.StateIdle, nil
+// itemsSum adds the services up.
+func itemsSum(items []domain.ReceiptItem) int64 {
+	var sum int64
+	for _, it := range items {
+		sum += it.Amount
 	}
-	loc := c.user.Location()
-	cat := domain.UtilityCategory(s.String(keyOCRCategory))
-	if !cat.Valid() {
-		cat = domain.CategoryOther
+	return sum
+}
+
+// receiptPeriodOf is the month the bill of r is for (cur is the current
+// month; a receipt without one is for the month before).
+func receiptPeriodOf(r *domain.Receipt, cur domain.Period) domain.Period {
+	if p, err := domain.ParsePeriod(r.Period); err == nil {
+		return p
 	}
-	date, ok := parseISODate(s.String(keyOCRDate), loc)
-	if !ok {
-		date = b.today(c)
+	return cur.Prev()
+}
+
+// receiptDateOf is the payment date of r in loc (today when it has none).
+func receiptDateOf(r *domain.Receipt, loc *time.Location, now time.Time) time.Time {
+	if d, ok := parseISODate(r.Date, loc); ok {
+		return d
 	}
-	period, err := domain.ParsePeriod(s.String(keyOCRPeriod))
+	now = now.In(loc)
+	return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
+}
+
+// homeCurrencyOf is the household currency of the settings s: the one of
+// the rent, or of the payments of an owned home.
+func homeCurrencyOf(s *domain.HomeSettings) domain.Currency {
+	if s != nil && s.RentCurrency.Valid() {
+		return s.RentCurrency
+	}
+	return domain.DefaultHomeSettings(0).RentCurrency
+}
+
+// truncateRunes trims s and cuts it to at most n characters.
+func truncateRunes(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	return strings.TrimSpace(string([]rune(s)[:n]))
+}
+
+// itemLines renders the services of a receipt, one per line: the category
+// and, when it says more, the service as printed.
+func (b *Bot) itemLines(lang domain.Language, items []domain.ReceiptItem, cur domain.Currency) string {
+	lines := make([]string, 0, len(items))
+	for _, it := range items {
+		label := b.categoryName(lang, string(it.Category))
+		if it.Name != "" && !strings.EqualFold(it.Name, label) {
+			label += " (" + it.Name + ")"
+		}
+		lines = append(lines, b.t(lang, "finance.ocr_item_line", map[string]any{"Item": label, "Amount": money(it.Amount, cur)}))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// --- the card --------------------------------------------------------------------
+
+// receiptCard shows the receipt read from p for the user's check: the
+// services or the total, the month, the date, the notes on the currency and
+// on how sure the model is, who read it; saved as one bill or per service,
+// edited, moved to another month or read again by Gemini.
+func (b *Bot) receiptCard(user *domain.User, s *domain.HomeSettings, p *domain.Photo) (string, *models.InlineKeyboardMarkup) {
+	lang := user.Lang()
+	r := p.Receipt
+	loc := user.Location()
+	now := b.now()
+	period := b.periodName(lang, receiptPeriodOf(r, domain.PeriodOf(now.In(loc))))
+	date := b.formatDate(lang, receiptDateOf(r, loc, now))
+	itemised := len(r.Items) >= 2
+	var sb strings.Builder
+	if itemised {
+		sb.WriteString(b.t(lang, "finance.ocr_receipt_items", map[string]any{
+			"Items": b.itemLines(lang, r.Items, r.Currency), "Total": money(r.Amount, r.Currency), "Period": period, "Date": date,
+		}))
+		if sum := itemsSum(r.Items); sum != r.Amount {
+			sb.WriteString("\n" + b.t(lang, "finance.ocr_items_mismatch", map[string]any{
+				"Sum": money(sum, r.Currency), "Total": money(r.Amount, r.Currency),
+			}))
+		}
+	} else {
+		sb.WriteString(b.t(lang, "finance.ocr_receipt", map[string]any{
+			"Amount": money(r.Amount, r.Currency), "Category": b.categoryName(lang, string(r.Category)), "Period": period, "Date": date,
+		}))
+	}
+	if r.Photos > 1 {
+		sb.WriteString("\n" + b.n(lang, "finance.receipt_photos", r.Photos))
+	}
+	switch home := homeCurrencyOf(s); {
+	case r.Foreign != "":
+		sb.WriteString("\n" + b.t(lang, "finance.ocr_currency_unknown", map[string]any{"Printed": r.Foreign, "Currency": string(r.Currency)}))
+	case r.Currency != home:
+		// The bill keeps the currency of the receipt; reports sum it apart
+		// from the household currency.
+		sb.WriteString("\n" + b.t(lang, "finance.ocr_currency_mismatch", map[string]any{"Recognised": string(r.Currency), "Home": string(home)}))
+	}
+	if p.Confidence > 0 && p.Confidence < 0.5 {
+		sb.WriteString("\n" + b.t(lang, "finance.ocr_low_confidence"))
+	}
+	if p.ReadBy != "" {
+		sb.WriteString("\n" + b.t(lang, "finance.photo_read_by", map[string]any{"Reader": readerTitle(p.ReadBy), "Model": p.Model}))
+	}
+	if notes := b.failureLines(lang, p.Failures); notes != "" {
+		sb.WriteString("\n" + notes)
+	}
+	id := strconv.FormatInt(p.ID, 10)
+	var rows [][]models.InlineKeyboardButton
+	if itemised {
+		sb.WriteString("\n\n" + b.t(lang, "finance.receipt_save_items_q"))
+		rows = append(rows, row(btn(b.t(lang, "finance.btn_save_items"), cbPhoto+"ri:"+id), btn(b.t(lang, "finance.btn_save_total"), cbPhoto+"rs:"+id)))
+	} else {
+		sb.WriteString("\n\n" + b.t(lang, "finance.receipt_save_q"))
+		rows = append(rows, row(btn(b.t(lang, "finance.btn_save"), cbPhoto+"rs:"+id)))
+	}
+	rows = append(rows,
+		row(btn(b.t(lang, "finance.btn_edit"), cbPhoto+"re:"+id), btn(b.t(lang, "finance.btn_photo_delete"), cbPhoto+"del:"+id)),
+		b.photoPeriodRow(lang, user, p))
+	if p.ReadBy != ocr.ReaderGemini && b.readerReady(s, ocr.ReaderGemini) {
+		rows = append(rows, row(btn(b.t(lang, "finance.btn_photo_gemini"), cbPhoto+"gemini:"+id)))
+	}
+	return sb.String(), keyboard(rows...)
+}
+
+// --- saving ----------------------------------------------------------------------
+
+// saveReceipt records the receipt of p from its card: one bill for the
+// total, or one per service (perService). When a bill cannot be stored the
+// card comes back without the services saved already.
+func (b *Bot) saveReceipt(ctx context.Context, c *call, s *domain.HomeSettings, p *domain.Photo, perService bool) error {
+	perService = perService && len(p.Receipt.Items) >= 2
+	pays, err := b.deps.Photos.SaveReceipt(ctx, p, b.receiptBills(c, p, perService), perService)
+	if service.ValidationReason(err) == service.ReasonPhoto && len(pays) == 0 {
+		b.answer(ctx, c, b.t(c.lang, "finance.photo_already"), false)
+		return nil
+	}
 	if err != nil {
-		period = domain.PeriodOf(date).Prev()
+		// The receipt waits again, without the services saved already.
+		if fresh, gerr := b.deps.Photos.Get(ctx, c.user.ID, p.ID); gerr == nil && fresh.Status == domain.PhotoReview {
+			text, kb := b.photoCard(ctx, c.user, s, fresh)
+			b.edit(ctx, c, text, kb)
+		}
+		return err
 	}
-	pay, err := b.deps.Bills.Add(ctx, c.user.ID, cat, s.Int64(keyOCRAmount), b.ocrCurrency(ctx, c, s), period, date, s.String(keyOCRNote), domain.SourceOCR)
-	if err != nil {
-		return s.State, err
-	}
-	b.log.Info("telegram: OCR bill recorded", "user", c.user.ID, "category", cat, "amount", pay.Amount, "period", pay.Period.String())
+	b.log.Info("telegram: receipt saved", "user", c.user.ID, "photo", p.ID, "bills", len(pays), "period", pays[0].Period.String())
 	b.answer(ctx, c, b.t(c.lang, "finance.saved_toast"), false)
-	b.edit(ctx, c, b.billSavedText(c, pay), nil)
-	return fsm.StateIdle, nil
+	b.edit(ctx, c, b.receiptSavedText(c, pays), nil)
+	return nil
 }
 
-// ocrEdit hands the recognised receipt to the bill_* steps with "Keep"
-// buttons, for its month and in its currency (the amount step can switch
-// both). The FSM lock is held, so the handler switches the session data and
-// returns the next state itself.
-func (b *Bot) ocrEdit(ctx context.Context, c *call, s *fsm.Session) (fsm.State, error) {
-	if s.String(keyOCRKind) != ocr.KindReceipt {
-		b.answer(ctx, c, b.t(c.lang, "core.invalid_choice"), false)
-		return fsm.StateIdle, nil
+// receiptBills are the bills of the receipt of p: one per service, or one
+// for the total (the caption is the note, as it is of a service without a
+// name).
+func (b *Bot) receiptBills(c *call, p *domain.Photo, perService bool) []service.ReceiptBill {
+	r := p.Receipt
+	period := receiptPeriodOf(r, b.currentPeriod(c))
+	paidAt := receiptDateOf(r, c.user.Location(), b.now())
+	if !perService {
+		return []service.ReceiptBill{{Category: r.Category, Amount: r.Amount, Currency: r.Currency, Period: period, PaidAt: paidAt, Note: p.Caption}}
 	}
-	s.Data = map[string]any{
-		keyBillCategory:  s.String(keyOCRCategory),
-		keyBillAmount:    s.Int64(keyOCRAmount),
-		keyBillCurrency:  string(b.ocrCurrency(ctx, c, s)),
-		keyBillPeriod:    s.String(keyOCRPeriod),
-		keyBillDate:      s.String(keyOCRDate),
-		keyBillNote:      s.String(keyOCRNote),
+	bills := make([]service.ReceiptBill, 0, len(r.Items))
+	for _, it := range r.Items {
+		note := it.Name
+		if note == "" {
+			note = p.Caption
+		}
+		bills = append(bills, service.ReceiptBill{Category: it.Category, Amount: it.Amount, Currency: r.Currency, Period: period, PaidAt: paidAt, Note: note})
+	}
+	return bills
+}
+
+// receiptSavedText confirms the bills recorded from a receipt.
+func (b *Bot) receiptSavedText(c *call, pays []*domain.Payment) string {
+	if len(pays) == 1 {
+		return b.billSavedText(c, pays[0])
+	}
+	items := make([]domain.ReceiptItem, 0, len(pays))
+	var total int64
+	for _, pay := range pays {
+		items = append(items, domain.ReceiptItem{Name: pay.Note, Category: domain.UtilityCategory(pay.Category), Amount: pay.Amount})
+		total += pay.Amount
+	}
+	first := pays[0]
+	return b.t(c.lang, "finance.bills_saved_items", map[string]any{
+		"Period": b.periodName(c.lang, first.Period),
+		"Total":  money(total, first.Currency),
+		"Date":   b.formatDate(c.lang, first.PaidAt.In(c.user.Location())),
+		"Items":  b.itemLines(c.lang, items, first.Currency),
+	})
+}
+
+// --- editing ---------------------------------------------------------------------
+
+// editReceipt hands the receipt of p to the bill dialogue, every recognised
+// value (its month and currency included) a "Keep" button away. The card
+// keeps its buttons: the bill is recorded through the photo, so either of
+// them saves it once, and the card says so.
+func (b *Bot) editReceipt(ctx context.Context, c *call, p *domain.Photo) {
+	if !b.dialogueGivesWay(ctx, c) {
+		return
+	}
+	r := p.Receipt
+	data := map[string]any{
+		keyBillCategory:  string(r.Category),
+		keyBillAmount:    r.Amount,
+		keyBillCurrency:  string(r.Currency),
+		keyBillPeriod:    r.Period,
+		keyBillPeriodSet: true,
+		keyBillDate:      r.Date,
+		keyBillNote:      p.Caption,
 		keyBillSource:    string(domain.SourceOCR),
 		keyBillPrefilled: true,
+		keyBillPhoto:     p.ID,
+	}
+	if err := b.fsm.Start(ctx, c.user.ID, stBillCategory, data); err != nil {
+		b.reportError(ctx, c, err)
+		return
 	}
 	b.answer(ctx, c, "", false)
-	b.edit(ctx, c, b.t(c.lang, "finance.ocr_edit_receipt"), nil)
+	s := &fsm.Session{UserID: c.user.ID, State: stBillCategory, Data: data}
 	text, kb := b.billCategoryPrompt(ctx, c, s)
-	b.reply(ctx, c, text, kb)
-	return stBillCategory, nil
+	b.reply(ctx, c, b.t(c.lang, "finance.ocr_edit_receipt")+"\n\n"+text, kb)
+}
+
+// dialogueGivesWay reports whether a card button may start a dialogue: the
+// user is idle, or answering the value prompt of a photo (which gives way).
+// Any other dialogue is not replaced: the user is asked to finish it first.
+func (b *Bot) dialogueGivesWay(ctx context.Context, c *call) bool {
+	sess, err := b.fsm.Current(ctx, c.user.ID)
+	if err != nil {
+		b.reportError(ctx, c, err)
+		return false
+	}
+	if sess == nil || sess.State == fsm.StateIdle || sess.State == stPhotoValue {
+		return true
+	}
+	b.dialogueBusy(ctx, c)
+	return false
+}
+
+// dialogueBusy tells the user that a dialogue in progress keeps a button
+// from starting another: as the alert of the button, or as a message when
+// the button was answered already (a meter picked on the card).
+func (b *Bot) dialogueBusy(ctx context.Context, c *call) {
+	msg := b.t(c.lang, "bot.dialog_active")
+	if c.in.kind == inputCallback && !c.answered {
+		b.answer(ctx, c, msg, true)
+		return
+	}
+	b.reply(ctx, c, msg, nil)
 }

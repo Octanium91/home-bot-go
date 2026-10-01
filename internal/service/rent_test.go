@@ -10,7 +10,7 @@ import (
 )
 
 func rentSettings(userID int64, day, remind int) *domain.HomeSettings {
-	return &domain.HomeSettings{UserID: userID, RentAmount: 1200000, RentCurrency: domain.CurrencyUAH,
+	return &domain.HomeSettings{UserID: userID, RentAmount: 1200000, RentCurrency: domain.CurrencyUAH, RentEnabled: true,
 		RentDay: day, RentRemindDays: remind, MeterDay: 31, MeterRemindDays: 3, NotifyHour: 9}
 }
 

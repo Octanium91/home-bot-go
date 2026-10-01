@@ -43,10 +43,16 @@ type input struct {
 	// (empty when Telegram reports it as inaccessible).
 	cbText string
 	// fileID and fileUniqueID identify the largest size of a photo
-	// (inputPhoto).
+	// (inputPhoto); groupID is the album it was sent in ("" for none).
 	fileID       string
 	fileUniqueID string
+	groupID      string
+	// badImage marks an image file the readers cannot take (HEIC, GIF, ...).
+	badImage bool
 }
+
+// readableImages are the image files the readers take besides photos.
+var readableImages = map[string]bool{"image/jpeg": true, "image/jpg": true, "image/png": true, "image/webp": true}
 
 // parseUpdate extracts the input from an update; ok is false for update
 // types the bot ignores (edits, reactions, non-text messages, ...).
@@ -86,7 +92,15 @@ func parseUpdate(upd *models.Update) (in input, ok bool) {
 			in.kind = inputPhoto
 			best := largestPhoto(m.Photo)
 			in.fileID, in.fileUniqueID = best.FileID, best.FileUniqueID
-			in.text = strings.TrimSpace(m.Caption)
+			in.text, in.groupID = strings.TrimSpace(m.Caption), m.MediaGroupID
+			return in, true
+		}
+		// A screenshot sent as a file is a photo too.
+		if d := m.Document; d != nil && strings.HasPrefix(d.MimeType, "image/") {
+			in.kind = inputPhoto
+			in.fileID, in.fileUniqueID = d.FileID, d.FileUniqueID
+			in.text, in.groupID = strings.TrimSpace(m.Caption), m.MediaGroupID
+			in.badImage = !readableImages[strings.ToLower(d.MimeType)]
 			return in, true
 		}
 		text := strings.TrimSpace(m.Text)
@@ -276,6 +290,10 @@ func (b *Bot) route(ctx context.Context, c *call) {
 	if c.in.kind == inputCallback && b.handleGlobalCallback(ctx, c) {
 		return
 	}
+	if c.in.kind == inputPhoto && c.in.badImage {
+		b.replyT(ctx, c, "finance.photo_format")
+		return
+	}
 	if !c.user.Onboarded {
 		sess, err := b.fsm.Current(ctx, c.user.ID)
 		if err != nil {
@@ -294,6 +312,9 @@ func (b *Bot) route(ctx context.Context, c *call) {
 			// Stale state after a deploy: the session was cleared already.
 			b.log.Warn("telegram: cleared unknown dialogue state", "user", c.user.ID, "err", err)
 			b.reply(ctx, c, b.t(c.lang, "core.cancelled"), nil)
+			if c.in.kind == inputPhoto && c.user.Onboarded {
+				b.handlePhoto(ctx, c)
+			}
 			return
 		}
 		b.reportError(ctx, c, err)
