@@ -508,6 +508,130 @@ func TestEvaluate_FullLoadHysteresis(t *testing.T) {
 	})
 }
 
+// drainRun feeds one sample per minute, minutes from..to of the fake clock,
+// through Evaluate and returns the final state and the battery drain events.
+// mods builds the sample of minute m.
+func drainRun(t *testing.T, st *domain.InverterState, from, to int, mods func(m int) []func(*domain.Telemetry)) (*domain.InverterState, []domain.InverterEvent) {
+	t.Helper()
+	cfg := domain.MonitorConfig{PollInterval: time.Minute}.WithDefaults()
+	var drains []domain.InverterEvent
+	for m := from; m <= to; m++ {
+		var evs []domain.InverterEvent
+		st, evs = Evaluate(st, testInverter(), sample(mods(m)...), base.Add(time.Duration(m)*time.Minute), cfg)
+		for _, e := range evs {
+			if e.Type == domain.EventBatteryDrain {
+				drains = append(drains, e)
+			}
+		}
+	}
+	return st, drains
+}
+
+// outage is a sample of an outage at minute m: the battery delivers w watts
+// and the SOC falls from soc0 by one percent every minutesPerPct minutes,
+// counted from minute start.
+func outage(w, soc0, start, minutesPerPct int) func(m int) []func(*domain.Telemetry) {
+	return func(m int) []func(*domain.Telemetry) {
+		return []func(*domain.Telemetry){gridOff, battery(-w), soc(soc0 - (m-start)/minutesPerPct)}
+	}
+}
+
+// charging is a sample with the grid back, charging the battery at SOC soc(m).
+func charging(socAt func(m int) int) func(m int) []func(*domain.Telemetry) {
+	return func(m int) []func(*domain.Telemetry) {
+		return []func(*domain.Telemetry){battery(2000), soc(socAt(m))}
+	}
+}
+
+func TestEvaluate_BatteryDrainForecast(t *testing.T) {
+	st, drains := drainRun(t, nil, 0, 0, charging(func(int) int { return 90 }))
+	// The grid goes at minute 1; 2500 W take 1% every 3 minutes: 90% -> 80%
+	// after 30 minutes, so the remaining 80% last 240 minutes.
+	st, drains = drainRun(t, st, 1, 45, outage(2500, 90, 1, 3))
+	if len(drains) != 1 {
+		t.Fatalf("drain events = %d, want exactly 1", len(drains))
+	}
+	ev := drains[0]
+	if want := base.Add(31 * time.Minute); !ev.OccurredAt.Equal(want) {
+		t.Errorf("fired at %v, want 30 min into the outage (%v)", ev.OccurredAt, want)
+	}
+	want := map[string]any{detailPowerW: 2500, detailSOC: 80, detailMinutes: 30, detailThreshold: 1000, detailLeft: 240}
+	if !reflect.DeepEqual(ev.Details, want) {
+		t.Errorf("details = %v, want %v", ev.Details, want)
+	}
+	if !st.DrainAlerted || st.OffGridSince == nil || len(st.DrainWindow) == 0 || len(st.DrainWindow) > 31 {
+		t.Errorf("state after the forecast: alerted=%v since=%v window=%d", st.DrainAlerted, st.OffGridSince, len(st.DrainWindow))
+	}
+}
+
+func TestEvaluate_BatteryDrainRearmsOnlyAfterRecharge(t *testing.T) {
+	st, _ := drainRun(t, nil, 0, 0, charging(func(int) int { return 95 }))
+	st, drains := drainRun(t, st, 1, 40, outage(2500, 95, 1, 3))
+	if len(drains) != 1 {
+		t.Fatalf("first outage: %d drain events, want 1", len(drains))
+	}
+	// The grid returns but the battery only reaches 85% before the next
+	// outage: that outage gets no second warning.
+	st, _ = drainRun(t, st, 41, 50, charging(func(m int) int { return 76 + (m - 41) }))
+	if !st.DrainAlerted || st.OffGridSince != nil || st.DrainWindow != nil {
+		t.Fatalf("grid back below 90%%: alerted=%v since=%v window=%v", st.DrainAlerted, st.OffGridSince, st.DrainWindow)
+	}
+	st, drains = drainRun(t, st, 51, 100, outage(2500, 85, 51, 3))
+	if len(drains) != 0 {
+		t.Fatalf("outage before recharging to 90%%: %d drain events, want none", len(drains))
+	}
+	// Grid back and charged to 90%: re-armed, the next fast discharge warns.
+	st, _ = drainRun(t, st, 101, 125, charging(func(m int) int { return 70 + (m - 101) }))
+	if st.DrainAlerted {
+		t.Fatal("not re-armed after charging to 90% with the grid back")
+	}
+	_, drains = drainRun(t, st, 126, 160, outage(2500, 94, 126, 3))
+	if len(drains) != 1 || !drains[0].OccurredAt.Equal(base.Add(156*time.Minute)) {
+		t.Fatalf("after recharge: drains = %v, want one at minute 156", eventTypes(drains))
+	}
+}
+
+func TestEvaluate_BatteryDrainNeedsHighAverage(t *testing.T) {
+	cases := []struct {
+		name  string
+		mods  func(m int) []func(*domain.Telemetry)
+		fires bool
+	}{
+		{name: "900 W is below the limit", mods: outage(900, 90, 1, 10)},
+		{name: "panels cover the load", mods: func(int) []func(*domain.Telemetry) {
+			return []func(*domain.Telemetry){gridOff, battery(0), pv(1500), soc(90)}
+		}},
+		// 3000 W and 200 W in turns average 1600 W: dips below the limit do
+		// not restart the 30 minutes.
+		{name: "load swinging around the limit", fires: true, mods: func(m int) []func(*domain.Telemetry) {
+			w := 3000
+			if m%2 == 0 {
+				w = 200
+			}
+			return []func(*domain.Telemetry){gridOff, battery(-w), soc(90 - m/4)}
+		}},
+	}
+	for _, tc := range cases {
+		st, _ := drainRun(t, nil, 0, 0, charging(func(int) int { return 90 }))
+		if _, drains := drainRun(t, st, 1, 90, tc.mods); (len(drains) == 1) != tc.fires || len(drains) > 1 {
+			t.Errorf("%s: %d drain events, want fires=%v", tc.name, len(drains), tc.fires)
+		}
+	}
+}
+
+func TestEvaluate_BatteryDrainWithoutForecast(t *testing.T) {
+	// A large battery: 30 minutes at 1500 W do not move the SOC, so there is
+	// no pace to project from; the warning goes out without a forecast.
+	st, _ := drainRun(t, nil, 0, 0, charging(func(int) int { return 80 }))
+	_, drains := drainRun(t, st, 1, 40, outage(1500, 80, 1, 1000))
+	if len(drains) != 1 {
+		t.Fatalf("drain events = %d, want 1", len(drains))
+	}
+	if _, ok := drains[0].Details[detailLeft]; ok {
+		t.Errorf("forecast without a SOC fall: %v", drains[0].Details)
+	}
+}
+
 func TestOutputPower(t *testing.T) {
 	cases := []struct {
 		name string
@@ -735,13 +859,18 @@ func TestCloneState_DeepCopies(t *testing.T) {
 		InverterID:    1,
 		OverheatSince: &now,
 		LastSeenAt:    &now,
+		OffGridSince:  &now,
+		DrainWindow:   []domain.DrainSample{{At: now, SOC: 80, Wh: 10, Secs: 60}},
 		Last:          &domain.Telemetry{Raw: map[string]float64{"a": 1}},
 	}
 	cp := cloneState(orig, 1)
 	*cp.OverheatSince = now.Add(time.Hour)
+	*cp.OffGridSince = now.Add(time.Hour)
+	cp.DrainWindow[0].Wh = 99
 	cp.Last.Raw["a"] = 2
 	cp.Last.BatterySOC = 9
-	if !orig.OverheatSince.Equal(now) || orig.Last.Raw["a"] != 1 || orig.Last.BatterySOC != 0 {
+	if !orig.OverheatSince.Equal(now) || !orig.OffGridSince.Equal(now) || orig.DrainWindow[0].Wh != 10 ||
+		orig.Last.Raw["a"] != 1 || orig.Last.BatterySOC != 0 {
 		t.Error("cloneState shares memory with the original")
 	}
 	if cloneState(nil, 5).InverterID != 5 {

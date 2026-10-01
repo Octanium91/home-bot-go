@@ -37,6 +37,7 @@
   "event.grid_restored": "Grid restored",
   "event.on_battery": "Switched to battery",
   "event.battery_low": "Battery low",
+  "event.battery_drain": "Battery drain forecast during an outage",
   "event.charging_started": "Battery charging started",
   "event.battery_full": "Battery fully charged",
   "event.generator_started": "Generator started",

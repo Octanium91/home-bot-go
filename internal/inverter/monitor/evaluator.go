@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"math"
 	"time"
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
@@ -33,6 +34,7 @@ const (
 	detailThreshold = "threshold"
 	detailSince     = "since"
 	detailMinutes   = "minutes"
+	detailLeft      = "minutes_left"
 	detailError     = "error"
 	detailErrors    = "consecutive_errors"
 )
@@ -78,6 +80,9 @@ func Evaluate(prev *domain.InverterState, inv *domain.Inverter, t *domain.Teleme
 	next.Online = true
 	next.ConsecutiveErrors = 0
 	next.LastError = ""
+	// The previous successful read bounds the time this sample covers in the
+	// battery drain window.
+	prevSeen := next.LastSeenAt
 	seen := now
 	next.LastSeenAt = &seen
 	next.Last = cloneTelemetry(t)
@@ -135,6 +140,40 @@ func Evaluate(prev *domain.InverterState, inv *domain.Inverter, t *domain.Teleme
 		})
 	}
 	next.BatteryLow = low
+
+	// --- Battery drain forecast (outage, once per discharge) ----------------
+	// While the grid is absent the battery use of the last DrainWindow is
+	// kept per minute. Once the outage lasted that long and the battery gave
+	// more than DrainMinWatts on average, one forecast goes out; the next one
+	// only after the grid is back and the battery recharged to DrainRearmSOC.
+	if gridPresent {
+		next.OffGridSince = nil
+		next.DrainWindow = nil
+		if next.DrainAlerted && t.BatterySOC >= cfg.DrainRearmSOC {
+			next.DrainAlerted = false
+		}
+	} else {
+		if next.OffGridSince == nil {
+			since := now
+			next.OffGridSince = &since
+		}
+		next.DrainWindow = recordDrain(next.DrainWindow, prevSeen, now, t, cfg)
+		if emit && !next.DrainAlerted && now.Sub(*next.OffGridSince) >= cfg.DrainWindow {
+			if avg, ok := drainAverage(next.DrainWindow, cfg); ok && avg > float64(cfg.DrainMinWatts) {
+				next.DrainAlerted = true
+				details := map[string]any{
+					detailPowerW:    int(math.Round(avg)),
+					detailSOC:       t.BatterySOC,
+					detailMinutes:   int(cfg.DrainWindow / time.Minute),
+					detailThreshold: cfg.DrainMinWatts,
+				}
+				if left, ok := drainMinutesLeft(next.DrainWindow, now, t.BatterySOC); ok {
+					details[detailLeft] = left
+				}
+				fire(domain.EventBatteryDrain, details)
+			}
+		}
+	}
 
 	// --- Charging ---------------------------------------------------------
 	charging := t.BatteryPowerW > chargeThresholdW
@@ -347,6 +386,70 @@ func outputPower(t *domain.Telemetry) int {
 	return est
 }
 
+// recordDrain adds the battery discharge of one off-grid sample to the
+// per-minute window and drops minutes older than cfg.DrainWindow. The sample
+// stands for the time since the previous successful read, capped at two poll
+// intervals so that a gap in the readings is neither guessed nor credited.
+func recordDrain(window []domain.DrainSample, prevSeen *time.Time, now time.Time, t *domain.Telemetry, cfg domain.MonitorConfig) []domain.DrainSample {
+	if n := len(window); n == 0 || !window[n-1].At.Truncate(time.Minute).Equal(now.Truncate(time.Minute)) {
+		window = append(window, domain.DrainSample{At: now, SOC: t.BatterySOC})
+	}
+	if prevSeen != nil {
+		dt := now.Sub(*prevSeen)
+		if limit := 2 * cfg.PollInterval; dt > limit {
+			dt = limit
+		}
+		if dt > 0 {
+			last := &window[len(window)-1]
+			if discharge := -t.BatteryPowerW; discharge > 0 {
+				last.Wh += float64(discharge) * dt.Hours()
+			}
+			last.Secs += dt.Seconds()
+		}
+	}
+	cutoff := now.Add(-cfg.DrainWindow)
+	i := 0
+	for i < len(window) && window[i].At.Before(cutoff) {
+		i++
+	}
+	return window[i:]
+}
+
+// drainAverage returns the mean battery discharge of the window in watts. It
+// reports false while the readings cover less than half of the window, so a
+// mostly unreachable inverter does not produce a forecast from a few samples.
+func drainAverage(window []domain.DrainSample, cfg domain.MonitorConfig) (float64, bool) {
+	var wh, secs float64
+	for _, s := range window {
+		wh += s.Wh
+		secs += s.Secs
+	}
+	if secs <= 0 || secs < cfg.DrainWindow.Seconds()/2 {
+		return 0, false
+	}
+	return wh * 3600 / secs, true
+}
+
+// drainMinutesLeft projects when the battery runs empty at the pace the SOC
+// fell over the window, rounded to ten minutes. It reports false when the SOC
+// did not fall (a large battery and a short window), as no pace can be told.
+func drainMinutesLeft(window []domain.DrainSample, now time.Time, soc int) (int, bool) {
+	if len(window) == 0 {
+		return 0, false
+	}
+	first := window[0]
+	drop := first.SOC - soc
+	elapsed := now.Sub(first.At).Minutes()
+	if drop <= 0 || elapsed <= 0 {
+		return 0, false
+	}
+	left := int(math.Round(float64(soc)*elapsed/float64(drop)/10)) * 10
+	if left < 10 {
+		left = 10
+	}
+	return left, true
+}
+
 // cloneState returns a deep copy of prev (or a fresh state for inverterID when
 // prev is nil) so that evaluation never aliases the caller's value.
 func cloneState(prev *domain.InverterState, inverterID int64) *domain.InverterState {
@@ -359,6 +462,10 @@ func cloneState(prev *domain.InverterState, inverterID int64) *domain.InverterSt
 	cp.OverheatSince = cloneTime(prev.OverheatSince)
 	cp.FullLoadSince = cloneTime(prev.FullLoadSince)
 	cp.PVStoppedSince = cloneTime(prev.PVStoppedSince)
+	cp.OffGridSince = cloneTime(prev.OffGridSince)
+	if prev.DrainWindow != nil {
+		cp.DrainWindow = append(make([]domain.DrainSample, 0, len(prev.DrainWindow)), prev.DrainWindow...)
+	}
 	cp.LastHistoryAt = cloneTime(prev.LastHistoryAt)
 	cp.Last = cloneTelemetry(prev.Last)
 	return &cp

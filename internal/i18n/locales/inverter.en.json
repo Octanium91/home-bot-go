@@ -11,6 +11,8 @@
   "inverter.alert.grid_restored": "✅ Grid restored at {{.Name}}. Battery {{.SOC}}%.",
   "inverter.alert.on_battery": "🔋 {{.Name}} switched to battery power. Battery {{.SOC}}%, discharging {{.Power}} W.",
   "inverter.alert.battery_low": "🪫 Battery low at {{.Name}}: {{.SOC}}% (threshold {{.Threshold}}%).",
+  "inverter.alert.battery_drain": "⏳ {{.Name}} has been taking {{.Power}} W from the battery on average for {{.Minutes}} min (over {{.Threshold}} W). {{.SOC}}% left: at this rate the battery will be empty in about {{.Left}}.",
+  "inverter.alert.battery_drain_no_eta": "⏳ {{.Name}} has been taking {{.Power}} W from the battery on average for {{.Minutes}} min (over {{.Threshold}} W). {{.SOC}}% left.",
   "inverter.alert.charging_started": "🔌 Battery charging started at {{.Name}}: {{.SOC}}%, {{.Power}} W (grid {{.Grid}}, solar {{.PV}} W).",
   "inverter.alert.battery_full": "✅ Battery fully charged at {{.Name}} (100%).",
   "inverter.alert.generator_started": "⛽ Generator started at {{.Name}}: {{.Power}} W. Battery {{.SOC}}%.",

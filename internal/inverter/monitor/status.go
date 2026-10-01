@@ -12,8 +12,8 @@ import (
 )
 
 // FormatStatus renders a multi-line, plain-text status summary of an
-// inverter for the given language. It is appended to every alert and is what
-// the Telegram /status command and the "Status" button display.
+// inverter for the given language. It is what the Telegram /status command
+// and the "Status" button under alerts display.
 //
 // st may be nil (no sample taken yet); the summary then only shows the
 // header and a "no telemetry yet" line. Every line is an i18n message under

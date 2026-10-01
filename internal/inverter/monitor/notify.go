@@ -81,16 +81,22 @@ func (m *Monitor) notifyEvent(ctx context.Context, inv *domain.Inverter, st *dom
 // error text, say) is turned into a space.
 func alertText(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, st *domain.InverterState, ev *domain.InverterEvent) string {
 	data := alertData(tr, lang, inv, st, ev)
-	return strings.ReplaceAll(tr.T(lang, "inverter.alert."+string(ev.Type), data), "\n", " ")
+	id := "inverter.alert." + string(ev.Type)
+	if _, ok := ev.Details[detailLeft]; ev.Type == domain.EventBatteryDrain && !ok {
+		// The SOC did not fall over the window: no pace to project from.
+		id += "_no_eta"
+	}
+	return strings.ReplaceAll(tr.T(lang, id, data), "\n", " ")
 }
 
 // alertData assembles the template variables available to every alert
 // message: Name, SOC, Temp, Power, Rated, Percent, Load, PV, Grid, Minutes,
-// Threshold and Error. Values start from the latest telemetry sample and are
-// then overridden by the event's own Details (for example Power means
-// "discharge watts" for on_battery but "generator watts" for
-// generator_started). Percent is Power as a share of Rated, derived last so
-// that the three numbers of a full-load alert always agree.
+// Left (a duration such as "4 h 10 min"), Threshold and Error. Values start
+// from the latest telemetry sample and are then overridden by the event's own
+// Details (for example Power means "discharge watts" for on_battery but
+// "generator watts" for generator_started). Percent is Power as a share of
+// Rated, derived last so that the three numbers of a full-load alert always
+// agree.
 func alertData(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, st *domain.InverterState, ev *domain.InverterEvent) map[string]any {
 	data := map[string]any{
 		"Name":      displayName(inv),
@@ -103,6 +109,7 @@ func alertData(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, 
 		"PV":        "?",
 		"Grid":      "?",
 		"Minutes":   "0",
+		"Left":      "?",
 		"Threshold": "?",
 		"Error":     "",
 	}
@@ -145,6 +152,11 @@ func alertData(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, 
 	if v, ok := ev.Details[detailGrid]; ok {
 		if b, isBool := v.(bool); isBool {
 			data["Grid"] = gridWord(tr, lang, b)
+		}
+	}
+	if v, ok := ev.Details[detailLeft]; ok {
+		if mins, err := strconv.Atoi(detailString(v)); err == nil {
+			data["Left"] = humanDuration(tr, lang, time.Duration(mins)*time.Minute)
 		}
 	}
 	power, perr := strconv.Atoi(fmt.Sprint(data["Power"]))

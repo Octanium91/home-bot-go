@@ -39,6 +39,7 @@
   "event.grid_restored": "Мережу відновлено",
   "event.on_battery": "Перехід на батарею",
   "event.battery_low": "Низький заряд батареї",
+  "event.battery_drain": "Прогноз розряду батареї без мережі",
   "event.charging_started": "Почалась зарядка батареї",
   "event.battery_full": "Батарея повністю заряджена",
   "event.generator_started": "Запущено генератор",

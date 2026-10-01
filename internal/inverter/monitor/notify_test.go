@@ -37,6 +37,25 @@ func TestAlertText_StaysOneLine(t *testing.T) {
 	}
 }
 
+func TestAlertText_BatteryDrain(t *testing.T) {
+	tr := newTestTranslator(t)
+	st := &domain.InverterState{Initialized: true, Online: true, Last: sample(gridOff, battery(-2500), soc(60))}
+	// Details as they come back from the inverter_events JSONB: numbers are
+	// float64 there.
+	ev := &domain.InverterEvent{Type: domain.EventBatteryDrain, Details: map[string]any{
+		detailPowerW: 2500.0, detailSOC: 60.0, detailMinutes: 30.0, detailThreshold: 1000.0, detailLeft: 250.0,
+	}}
+	want := "⏳ Garage: від батареї в середньому 2500 Вт протягом 30 хв (понад 1000 Вт). Залишилось 60%, з таким споживанням батарея розрядиться приблизно за 4 год 10 хв."
+	if got := alertText(tr, domain.LangUK, testInverter(), st, ev); got != want {
+		t.Errorf("alert = %q, want %q", got, want)
+	}
+	delete(ev.Details, detailLeft)
+	want = "⏳ Garage: от батареи в среднем 2500 Вт на протяжении 30 мин (больше 1000 Вт). Осталось 60%."
+	if got := alertText(tr, domain.LangRU, testInverter(), st, ev); got != want {
+		t.Errorf("alert without a forecast = %q, want %q", got, want)
+	}
+}
+
 func TestAlertText_DetailsOverrideTelemetry(t *testing.T) {
 	tr := newTestTranslator(t)
 	inv := testInverter()

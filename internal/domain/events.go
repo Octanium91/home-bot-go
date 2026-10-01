@@ -17,6 +17,10 @@ const (
 	EventOnBattery EventType = "on_battery"
 	// EventBatteryLow: SOC dropped below Inverter.BatteryLowPct.
 	EventBatteryLow EventType = "battery_low"
+	// EventBatteryDrain: during an outage the battery delivered more than
+	// MonitorConfig.DrainMinWatts on average over MonitorConfig.DrainWindow;
+	// the alert projects when it runs empty. Sent once per discharge.
+	EventBatteryDrain EventType = "battery_drain"
 	// EventChargingStarted: battery started charging.
 	EventChargingStarted EventType = "charging_started"
 	// EventBatteryFull: SOC reached 100%.
@@ -37,15 +41,16 @@ const (
 	EventOnline EventType = "online"
 )
 
-// AllEvents lists every event type in the order shown in settings menus.
-// The first eleven are the triggers required by the specification; offline /
-// online are additional connectivity alerts.
+// AllEvents lists every event type in the order shown in settings menus: the
+// triggers of the specification with the battery drain forecast next to the
+// other battery alerts, then the offline / online connectivity alerts.
 var AllEvents = []EventType{
 	EventOverheat,
 	EventGridLost,
 	EventGridRestored,
 	EventOnBattery,
 	EventBatteryLow,
+	EventBatteryDrain,
 	EventChargingStarted,
 	EventBatteryFull,
 	EventGeneratorStarted,
@@ -122,10 +127,31 @@ type InverterState struct {
 	// PVStoppedSince debounces the "panels stopped" event (clouds).
 	PVStoppedSince *time.Time `json:"pv_stopped_since,omitempty"`
 
+	// Battery drain forecast. OffGridSince is when the grid was lost (nil
+	// while it is present) and DrainWindow the battery use of the last
+	// MonitorConfig.DrainWindow, one entry per minute. DrainAlerted is set
+	// once the forecast went out for the current discharge and cleared when
+	// the grid is back and the SOC reached MonitorConfig.DrainRearmSOC.
+	OffGridSince *time.Time    `json:"off_grid_since,omitempty"`
+	DrainWindow  []DrainSample `json:"drain_window,omitempty"`
+	DrainAlerted bool          `json:"drain_alerted"`
+
 	// LastHistoryAt is when the last down-sampled telemetry row was written.
 	LastHistoryAt *time.Time `json:"last_history_at,omitempty"`
 
 	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// DrainSample is one minute of battery use while the grid is absent.
+type DrainSample struct {
+	// At is the time of the first reading of the minute, SOC the state of
+	// charge it reported.
+	At  time.Time `json:"at"`
+	SOC int       `json:"soc"`
+	// Wh is the energy drawn from the battery and Secs the time the readings
+	// of the minute cover.
+	Wh   float64 `json:"wh"`
+	Secs float64 `json:"secs"`
 }
 
 // MonitorConfig tunes the telemetry FSM. Zero values are replaced by defaults
@@ -151,6 +177,15 @@ type MonitorConfig struct {
 	// FullLoadHysteresisRatio is subtracted from FullLoadRatio before the
 	// full-load alert re-arms.
 	FullLoadHysteresisRatio float64
+	// DrainWindow is how long an outage must last, and the span the battery
+	// discharge is averaged over, before the drain forecast is considered.
+	DrainWindow time.Duration
+	// DrainMinWatts is the average battery discharge above which the drain
+	// forecast is sent.
+	DrainMinWatts int
+	// DrainRearmSOC is the SOC the battery must reach with the grid back
+	// before another drain forecast can be sent.
+	DrainRearmSOC int
 	// OfflineAfterErrors is how many consecutive read failures mark offline.
 	OfflineAfterErrors int
 	// HistoryInterval is the down-sampling interval for inverter_telemetry rows.
@@ -168,6 +203,9 @@ func DefaultMonitorConfig() MonitorConfig {
 		OverheatHysteresisC:     5,
 		FullLoadRatio:           0.9,
 		FullLoadHysteresisRatio: 0.1,
+		DrainWindow:             30 * time.Minute,
+		DrainMinWatts:           1000,
+		DrainRearmSOC:           90,
 		OfflineAfterErrors:      3,
 		HistoryInterval:         time.Minute,
 	}
@@ -199,6 +237,15 @@ func (c MonitorConfig) WithDefaults() MonitorConfig {
 	}
 	if c.FullLoadHysteresisRatio <= 0 {
 		c.FullLoadHysteresisRatio = d.FullLoadHysteresisRatio
+	}
+	if c.DrainWindow <= 0 {
+		c.DrainWindow = d.DrainWindow
+	}
+	if c.DrainMinWatts <= 0 {
+		c.DrainMinWatts = d.DrainMinWatts
+	}
+	if c.DrainRearmSOC <= 0 {
+		c.DrainRearmSOC = d.DrainRearmSOC
 	}
 	if c.OfflineAfterErrors <= 0 {
 		c.OfflineAfterErrors = d.OfflineAfterErrors

@@ -11,6 +11,8 @@
   "inverter.alert.grid_restored": "✅ Сеть восстановлена на {{.Name}}. Батарея {{.SOC}}%.",
   "inverter.alert.on_battery": "🔋 {{.Name}} перешёл на питание от батареи. Батарея {{.SOC}}%, разряд {{.Power}} Вт.",
   "inverter.alert.battery_low": "🪫 Низкий заряд батареи на {{.Name}}: {{.SOC}}% (порог {{.Threshold}}%).",
+  "inverter.alert.battery_drain": "⏳ {{.Name}}: от батареи в среднем {{.Power}} Вт на протяжении {{.Minutes}} мин (больше {{.Threshold}} Вт). Осталось {{.SOC}}%, с таким потреблением батарея разрядится примерно через {{.Left}}.",
+  "inverter.alert.battery_drain_no_eta": "⏳ {{.Name}}: от батареи в среднем {{.Power}} Вт на протяжении {{.Minutes}} мин (больше {{.Threshold}} Вт). Осталось {{.SOC}}%.",
   "inverter.alert.charging_started": "🔌 Началась зарядка батареи на {{.Name}}: {{.SOC}}%, {{.Power}} Вт (сеть {{.Grid}}, солнце {{.PV}} Вт).",
   "inverter.alert.battery_full": "✅ Батарея полностью заряжена на {{.Name}} (100%).",
   "inverter.alert.generator_started": "⛽ Запущен генератор на {{.Name}}: {{.Power}} Вт. Батарея {{.SOC}}%.",
