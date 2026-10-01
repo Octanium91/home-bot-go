@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
 )
@@ -141,6 +142,52 @@ func TestInvertersAddDiscovered(t *testing.T) {
 			t.Fatalf("Name = %q", inv.Name)
 		}
 	})
+
+	t.Run("long detected model does not block the add", func(t *testing.T) {
+		// The model as the Deye driver reports it for an AI-W5.1 (80
+		// characters): the default name is shortened, the model kept whole.
+		model := "Deye SUN-xK-SG0xLP1 / AI-W5.1 single-phase hybrid [Single-Phase Hybrid Inverter]"
+		d := discovered("192.168.1.54", 8899, domain.ProtocolSolarmanV5, &domain.DeviceInfo{
+			Model: model, RatedPowerW: 6000, LoggerSerial: 1234567890})
+		inv, err := svc.AddDiscovered(ctx, user.ID, d, "")
+		if err != nil {
+			t.Fatalf("AddDiscovered: %v", err)
+		}
+		if inv.Name != "Deye SUN-xK-SG0xLP1 / AI-W5.1 single-phase hybrid" {
+			t.Fatalf("Name = %q", inv.Name)
+		}
+		if inv.Model != model {
+			t.Fatalf("Model = %q, want the full detected model", inv.Model)
+		}
+	})
+}
+
+func TestDefaultInverterName(t *testing.T) {
+	cases := []struct {
+		name  string
+		model string
+		want  string
+	}{
+		{"empty model", "  ", DefaultInverterName},
+		{"short model kept", " Deye SUN-6K-SG04LP1 ", "Deye SUN-6K-SG04LP1"},
+		{"short qualifier kept", "Deye SUN-6K-SG04LP1 [Single-Phase Hybrid Inverter]", "Deye SUN-6K-SG04LP1 [Single-Phase Hybrid Inverter]"},
+		{"long qualifier dropped", "Deye SUN-xK-SG01HP3 three-phase HV hybrid [HV 3-Phase Hybrid Inverter 6-15kW]", "Deye SUN-xK-SG01HP3 three-phase HV hybrid"},
+		{"space right after the limit", strings.Repeat("abcd ", 20), strings.TrimSpace(strings.Repeat("abcd ", 13))},
+		{"cut inside a word", strings.Repeat("abcdefg ", 10), strings.TrimSpace(strings.Repeat("abcdefg ", 8))},
+		{"one long word", strings.Repeat("я", MaxNameLen+10), strings.Repeat("я", MaxNameLen)},
+	}
+	for _, tc := range cases {
+		got := defaultInverterName(&domain.DeviceInfo{Model: tc.model})
+		if got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+		if n := utf8.RuneCountInString(got); n > MaxNameLen {
+			t.Errorf("%s: %d characters, limit %d", tc.name, n, MaxNameLen)
+		}
+	}
+	if got := defaultInverterName(nil); got != DefaultInverterName {
+		t.Errorf("no info: got %q", got)
+	}
 }
 
 func TestInvertersAddManualProbesFirst(t *testing.T) {

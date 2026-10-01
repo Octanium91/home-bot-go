@@ -108,11 +108,8 @@ func (s *Inverters) AddDiscovered(ctx context.Context, userID int64, d domain.Di
 	}
 
 	name = strings.TrimSpace(name)
-	if name == "" && d.Info != nil {
-		name = strings.TrimSpace(d.Info.Model)
-	}
 	if name == "" {
-		name = DefaultInverterName
+		name = defaultInverterName(d.Info)
 	}
 	if utf8.RuneCountInString(name) > MaxNameLen {
 		return nil, invalid(ReasonName)
@@ -160,6 +157,40 @@ func (s *Inverters) AddDiscovered(ctx context.Context, userID int64, d domain.Di
 		"user_id", userID, "inverter_id", inv.ID, "address", inv.Address(),
 		"protocol", inv.Protocol, "rated_power_w", inv.RatedPowerW)
 	return inv, nil
+}
+
+// defaultInverterName derives the label of an inverter the user did not name
+// from the detected model, falling back to DefaultInverterName. Drivers may
+// report models longer than MaxNameLen (the Deye driver appends the device
+// type: "... single-phase hybrid [Single-Phase Hybrid Inverter]"), and a
+// label the user never typed must not make the whole add fail. Such a model
+// loses its trailing bracketed qualifier first and is then cut at the last
+// word boundary that fits; Inverter.Model keeps the full string.
+func defaultInverterName(info *domain.DeviceInfo) string {
+	if info == nil {
+		return DefaultInverterName
+	}
+	name := strings.TrimSpace(info.Model)
+	if utf8.RuneCountInString(name) > MaxNameLen && strings.HasSuffix(name, "]") {
+		if i := strings.LastIndex(name, " ["); i > 0 {
+			name = strings.TrimSpace(name[:i])
+		}
+	}
+	if utf8.RuneCountInString(name) > MaxNameLen {
+		// One rune more than fits, so that a space right after the last
+		// fitting character still counts as a word boundary.
+		head := string([]rune(name)[:MaxNameLen+1])
+		if i := strings.LastIndex(head, " "); i > 0 {
+			name = head[:i]
+		} else {
+			name = string([]rune(name)[:MaxNameLen])
+		}
+		name = strings.TrimSpace(name)
+	}
+	if name == "" {
+		return DefaultInverterName
+	}
+	return name
 }
 
 // AddManual probes a manually entered endpoint and, when it answers, stores
