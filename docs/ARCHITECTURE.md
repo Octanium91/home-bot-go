@@ -361,15 +361,12 @@ See [`.env.example`](../.env.example). Required: `TELEGRAM_BOT_TOKEN`,
 `config.Load` fails fast and reports every problem in one joined error:
 missing required values, unparsable or non-positive numbers and durations
 (`OLLAMA_TIMEOUT=300` without a unit is an error, not the default), bad
-entries in `ALLOWED_TELEGRAM_IDS` / `SCAN_PORTS`, an unknown
-`DEFAULT_TIMEZONE`. Only an *empty* optional variable maps to its default.
+entries in `SCAN_PORTS`, an unknown `DEFAULT_TIMEZONE`. Only an *empty*
+optional variable maps to its default.
 
-`ALLOWED_TELEGRAM_IDS` names who may claim the bot as its superuser (the
-first user, §13); members come in with invitations whatever it says. An
-empty list is valid (the owner usually learns their numeric Telegram id only
-after first contact with the bot) but is not silent: `Load` logs it at
-`WARN` through `slog.Default` and `Config.Warnings()` returns it, because
-whoever reaches the bot first then becomes its superuser.
+Nothing in the configuration names the owner: the first Telegram user who
+writes to the bot becomes its superuser (§13), and `Bot.Run` logs at
+startup while the bot has none.
 
 ## 10. Delivery while Telegram is unreachable (`internal/telegram/link.go`)
 
@@ -477,16 +474,16 @@ Status button of the alerts (`inv:status:<id>`) and in the inverter menu.
 
 **Who gets in.** The bot is private and serves one home. Every update goes
 through `Home.Admit`: a member of the home is let in as they are (their chat
-and Telegram names refreshed); a superuser too, while `ALLOWED_TELEGRAM_IDS`
-names them (a row left from before the list was set does not get past it);
-the first visitor of a bot without a superuser becomes it, when the list
-lets them; a newcomer with an invitation link (`/start <token>`) joins with
-its role; anybody else, and a blocked or removed member, is refused with an
-English message that the bot is private (a link that does not work says
-so). Admissions of newcomers run one at a time and look the visitor up
-again, so two quick updates of one person (a double tap on the link) see
-each other's outcome. `/reset` deletes the home and makes the same account
-its superuser again in one step, so nobody can claim the bot in between.
+and Telegram names refreshed); the first visitor of a bot without a
+superuser becomes it (the startup log says while there is none); a newcomer
+with an invitation link (`/start <token>`) joins with its role; anybody
+else, and a blocked or removed member, is refused with an English message
+that the bot is private (a link that does not work says so). Admissions of
+newcomers run one at a time and look the visitor up again, so two quick
+updates of one person (a double tap on the link, the first user's quick
+second message) see each other's outcome. `/reset` deletes the home and
+makes the same account its superuser again in one step, so nobody can claim
+the bot in between.
 
 A dialogue state needs the role of its dialogue (`statePerm`: the finance
 dialogues record, the settings, the inverter steps and the reset

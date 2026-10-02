@@ -1,7 +1,8 @@
 // Package telegram is the Telegram front-end of the home management bot.
 //
 // It receives updates through long polling (github.com/go-telegram/bot),
-// checks the optional allow-list, registers the user and routes the input:
+// lets the sender in (the first user claims the bot, everybody else needs an
+// invitation, users.go) and routes the input:
 //
 //   - commands are handled outside the dialogue FSM (commands.go);
 //   - stateless "global" callbacks (reminder buttons, inverter status,
@@ -256,6 +257,11 @@ func (b *Bot) Run(ctx context.Context) error {
 		b.username.Lock()
 		b.username.name = me.Username
 		b.username.Unlock()
+	}
+	if has, err := b.deps.Repos.Users.HasSuperuser(ctx); err != nil {
+		b.log.Warn("telegram: look for the superuser", "err", err)
+	} else if !has {
+		b.log.Info("telegram: the bot has no superuser yet: the first Telegram user to write to it becomes the superuser")
 	}
 	var watcher sync.WaitGroup
 	if b.delivery() {

@@ -53,17 +53,15 @@ type Visitor struct {
 // names refreshed); a token makes a newcomer, or a member removed earlier,
 // a member with the invitation's role (somebody who is a member already
 // keeps their role and leaves the invitation unused). The first visitor of
-// the bot becomes its superuser. mayClaim tells whether the allow-list lets
-// the visitor be a superuser: it is needed to claim the bot and, for a
-// superuser, to get in at all. Anybody else gets ErrNoAccess, a token that
-// is unknown, used, withdrawn or expired ErrInviteInvalid.
-func (h *Home) Admit(ctx context.Context, v Visitor, token string, mayClaim bool) (*domain.User, bool, error) {
+// a bot without a superuser becomes it. Anybody else gets ErrNoAccess, a
+// token that is unknown, used, withdrawn or expired ErrInviteInvalid.
+func (h *Home) Admit(ctx context.Context, v Visitor, token string) (*domain.User, bool, error) {
 	u, err := h.lookup(ctx, v.TelegramID)
 	if err != nil {
 		return nil, false, err
 	}
 	if u != nil && u.RemovedAt.IsZero() {
-		return h.letIn(ctx, u, v, mayClaim)
+		return h.letIn(ctx, u, v)
 	}
 	// Not of the home (yet): admissions run one at a time, so that two
 	// updates of one newcomer (a double tap on the link, the first user's
@@ -74,12 +72,12 @@ func (h *Home) Admit(ctx context.Context, v Visitor, token string, mayClaim bool
 		return nil, false, err
 	}
 	if u != nil && u.RemovedAt.IsZero() {
-		return h.letIn(ctx, u, v, mayClaim)
+		return h.letIn(ctx, u, v)
 	}
 	if token != "" {
 		return h.join(ctx, u, v, token)
 	}
-	if u != nil || !mayClaim {
+	if u != nil {
 		// A removed member comes back with a new invitation only.
 		return nil, false, ErrNoAccess
 	}
@@ -98,11 +96,9 @@ func (h *Home) lookup(ctx context.Context, telegramID int64) (*domain.User, erro
 	return u, nil
 }
 
-// letIn admits one of the home: a member unless blocked, a superuser only
-// while the allow-list lets them (a row left from before the list was set
-// does not get past it).
-func (h *Home) letIn(ctx context.Context, u *domain.User, v Visitor, mayClaim bool) (*domain.User, bool, error) {
-	if u.Blocked || (u.Role == domain.RoleSuperuser && !mayClaim) {
+// letIn admits one of the home unless they are blocked.
+func (h *Home) letIn(ctx context.Context, u *domain.User, v Visitor) (*domain.User, bool, error) {
+	if u.Blocked {
 		return nil, false, ErrNoAccess
 	}
 	h.refreshProfile(ctx, u, v)

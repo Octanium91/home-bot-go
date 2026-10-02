@@ -42,22 +42,22 @@ func TestMembers(t *testing.T) {
 
 	// Nobody gets in without a link, a wrong link is refused.
 	ivan := Visitor{TelegramID: 7, ChatID: 70, Name: "Ivan", Language: domain.LangUK}
-	if _, _, err := h.Admit(ctx, ivan, "", true); !errors.Is(err, ErrNoAccess) {
+	if _, _, err := h.Admit(ctx, ivan, ""); !errors.Is(err, ErrNoAccess) {
 		t.Fatalf("no link = %v", err)
 	}
-	if _, _, err := h.Admit(ctx, ivan, "nonsense", true); !errors.Is(err, ErrInviteInvalid) {
+	if _, _, err := h.Admit(ctx, ivan, "nonsense"); !errors.Is(err, ErrInviteInvalid) {
 		t.Fatalf("a wrong link = %v", err)
 	}
-	m, joined, err := h.Admit(ctx, ivan, token, false)
+	m, joined, err := h.Admit(ctx, ivan, token)
 	if err != nil || !joined || m.Role != domain.RoleAdmin || m.HomeID != owner.ID || !m.Onboarded || m.Language != domain.LangUK ||
 		m.InvitedBy != owner.ID || m.Timezone != "Europe/Kyiv" {
 		t.Fatalf("joined = %+v, %v, %v", m, joined, err)
 	}
 	// The link works once; the member is let in as they are.
-	if _, _, err := h.Admit(ctx, Visitor{TelegramID: 8, ChatID: 80}, token, false); !errors.Is(err, ErrInviteInvalid) {
+	if _, _, err := h.Admit(ctx, Visitor{TelegramID: 8, ChatID: 80}, token); !errors.Is(err, ErrInviteInvalid) {
 		t.Errorf("a used link = %v", err)
 	}
-	if again, joined, err := h.Admit(ctx, ivan, token, false); err != nil || joined || again.ID != m.ID {
+	if again, joined, err := h.Admit(ctx, ivan, token); err != nil || joined || again.ID != m.ID {
 		t.Errorf("the member again = %+v, %v, %v", again, joined, err)
 	}
 	if invs, _ := h.Invites(ctx, owner.ID); len(invs) != 0 {
@@ -67,7 +67,7 @@ func TestMembers(t *testing.T) {
 	// An expired or withdrawn link lets nobody in.
 	late, _, _ := h.Invite(ctx, owner, domain.RoleObserver, time.Hour)
 	clock = clock.Add(2 * time.Hour)
-	if _, _, err := h.Admit(ctx, Visitor{TelegramID: 9, ChatID: 90}, late, false); !errors.Is(err, ErrInviteInvalid) {
+	if _, _, err := h.Admit(ctx, Visitor{TelegramID: 9, ChatID: 90}, late); !errors.Is(err, ErrInviteInvalid) {
 		t.Errorf("an expired link = %v", err)
 	}
 	withdrawn, winv, _ := h.Invite(ctx, owner, domain.RoleObserver, time.Hour)
@@ -77,7 +77,7 @@ func TestMembers(t *testing.T) {
 	if err := h.RevokeInvite(ctx, owner.ID, winv.ID); ValidationReason(err) != ReasonInvite {
 		t.Errorf("revoking twice = %v", err)
 	}
-	if _, _, err := h.Admit(ctx, Visitor{TelegramID: 9, ChatID: 90}, withdrawn, false); !errors.Is(err, ErrInviteInvalid) {
+	if _, _, err := h.Admit(ctx, Visitor{TelegramID: 9, ChatID: 90}, withdrawn); !errors.Is(err, ErrInviteInvalid) {
 		t.Errorf("a withdrawn link = %v", err)
 	}
 
@@ -94,19 +94,19 @@ func TestMembers(t *testing.T) {
 	if _, err := h.SetBlocked(ctx, owner.ID, m.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := h.Admit(ctx, ivan, "", true); !errors.Is(err, ErrNoAccess) {
+	if _, _, err := h.Admit(ctx, ivan, ""); !errors.Is(err, ErrNoAccess) {
 		t.Errorf("a blocked member = %v", err)
 	}
 	if _, err := h.SetBlocked(ctx, owner.ID, m.ID, false); err != nil {
 		t.Fatal(err)
 	}
-	if u, _, err := h.Admit(ctx, ivan, "", true); err != nil || u.Role != domain.RoleObserver {
+	if u, _, err := h.Admit(ctx, ivan, ""); err != nil || u.Role != domain.RoleObserver {
 		t.Errorf("an unblocked member = %+v, %v", u, err)
 	}
 	if _, err := h.RemoveMember(ctx, owner.ID, m.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := h.Admit(ctx, ivan, "", true); !errors.Is(err, ErrNoAccess) {
+	if _, _, err := h.Admit(ctx, ivan, ""); !errors.Is(err, ErrNoAccess) {
 		t.Errorf("a removed member = %v", err)
 	}
 	people, _ := h.Members(ctx, owner.ID, false)
@@ -117,7 +117,7 @@ func TestMembers(t *testing.T) {
 
 	// Back with a new invitation: the same row, the new role.
 	back, _, _ := h.Invite(ctx, owner, domain.RoleAdmin, time.Hour)
-	u, joined, err := h.Admit(ctx, ivan, back, false)
+	u, joined, err := h.Admit(ctx, ivan, back)
 	if err != nil || !joined || u.ID != m.ID || u.Role != domain.RoleAdmin || !u.RemovedAt.IsZero() {
 		t.Fatalf("back = %+v, %v, %v", u, joined, err)
 	}
@@ -174,33 +174,6 @@ func TestRecordsNameTheActor(t *testing.T) {
 	}
 }
 
-// TestAdmitKeepsTheAllowList: a superuser row left from before the
-// allow-list was set (or since dropped from it) does not get in; members
-// come in whatever the list says.
-func TestAdmitKeepsTheAllowList(t *testing.T) {
-	ctx := context.Background()
-	repos := newRepos()
-	h := NewHome(repos, "Europe/Kyiv")
-	owner := seedUser(t, repos, "Europe/Kyiv")
-	if _, _, err := h.Admit(ctx, Visitor{TelegramID: owner.TelegramID, ChatID: owner.ChatID}, "", false); !errors.Is(err, ErrNoAccess) {
-		t.Errorf("a superuser the list does not name = %v", err)
-	}
-	if u, _, err := h.Admit(ctx, Visitor{TelegramID: owner.TelegramID, ChatID: owner.ChatID}, "", true); err != nil || u.ID != owner.ID {
-		t.Errorf("the superuser = %+v, %v", u, err)
-	}
-	token, _, err := h.Invite(ctx, owner, domain.RoleObserver, time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m, joined, err := h.Admit(ctx, Visitor{TelegramID: 9, ChatID: 9}, token, false)
-	if err != nil || !joined {
-		t.Fatalf("a newcomer with a link = %+v, %v", m, err)
-	}
-	if again, _, err := h.Admit(ctx, Visitor{TelegramID: 9, ChatID: 9}, "", false); err != nil || again.ID != m.ID {
-		t.Errorf("a member the list does not name = %+v, %v", again, err)
-	}
-}
-
 // TestAdmitTwoUpdatesAtOnce: the first user's two quick updates both get
 // in, as do a newcomer's two taps on the link.
 func TestAdmitTwoUpdatesAtOnce(t *testing.T) {
@@ -211,7 +184,7 @@ func TestAdmitTwoUpdatesAtOnce(t *testing.T) {
 		done := make(chan error, 2)
 		for i := 0; i < 2; i++ {
 			go func() {
-				_, _, err := h.Admit(ctx, v, token, true)
+				_, _, err := h.Admit(ctx, v, token)
 				done <- err
 			}()
 		}

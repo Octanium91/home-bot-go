@@ -5,7 +5,6 @@ package config
 import (
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"strconv"
 	"strings"
@@ -16,12 +15,6 @@ import (
 type Config struct {
 	// TelegramToken is the bot token from @BotFather.
 	TelegramToken string
-	// AllowedTelegramIDs are the Telegram users who may claim the bot as its
-	// superuser (the first user); everybody else comes in with an
-	// invitation of the superuser. Empty = whoever reaches the bot first
-	// may use the bot; Load reports that as a startup warning because any
-	// Telegram user can then trigger LAN scans, inverter probes and OCR jobs.
-	AllowedTelegramIDs []int64
 
 	// DatabaseURL is a pgx/libpq connection string.
 	DatabaseURL string
@@ -59,12 +52,8 @@ type Config struct {
 // Every variable is checked and all problems are reported together in one
 // joined error: missing required values, unparsable or non-positive numbers
 // and durations (OLLAMA_TIMEOUT=300 without a unit is an error, not the
-// default), bad ids or ports in the comma-separated lists, an unknown time
-// zone. Empty optional variables fall back to their defaults.
-//
-// Non-fatal misconfigurations (see Config.Warnings) are logged through
-// slog.Default so they are visible in the startup log even though the
-// application logger is not configured yet.
+// default), bad ports in SCAN_PORTS, an unknown time zone. Empty optional
+// variables fall back to their defaults.
 func Load() (*Config, error) {
 	var errs []error
 	duration := func(key string, def time.Duration) time.Duration {
@@ -97,15 +86,6 @@ func Load() (*Config, error) {
 		LogLevel:                  strings.ToLower(getenv("LOG_LEVEL", "info")),
 	}
 
-	for _, s := range splitList(os.Getenv("ALLOWED_TELEGRAM_IDS")) {
-		id, err := strconv.ParseInt(s, 10, 64)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("ALLOWED_TELEGRAM_IDS: bad id %q", s))
-			continue
-		}
-		cfg.AllowedTelegramIDs = append(cfg.AllowedTelegramIDs, id)
-	}
-
 	for _, s := range splitList(getenv("SCAN_PORTS", "502,8899")) {
 		p, err := strconv.Atoi(s)
 		if err != nil || p <= 0 || p > 65535 {
@@ -132,43 +112,11 @@ func Load() (*Config, error) {
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
-
-	for _, w := range cfg.Warnings() {
-		slog.Warn("config: " + w)
-	}
 	return cfg, nil
-}
-
-// Warnings lists non-fatal misconfigurations: settings that are valid but
-// almost certainly not what an operator wants in production. Load logs them
-// at startup; callers may surface them elsewhere as well.
-func (c *Config) Warnings() []string {
-	var out []string
-	if len(c.AllowedTelegramIDs) == 0 {
-		out = append(out, "ALLOWED_TELEGRAM_IDS is empty: whoever reaches the bot first becomes its superuser, "+
-			"with network scans, inverter probes and OCR jobs on your hardware; "+
-			"set it to your own Telegram user id")
-	}
-	return out
 }
 
 // OCREnabled reports whether the Ollama integration is configured.
 func (c *Config) OCREnabled() bool { return c.OllamaURL != "" }
-
-// Allowed reports whether the Telegram user may claim the bot as its
-// superuser. An empty allow-list lets anyone (Load warns about that at
-// startup); members come in with invitations whatever the list.
-func (c *Config) Allowed(telegramID int64) bool {
-	if len(c.AllowedTelegramIDs) == 0 {
-		return true
-	}
-	for _, id := range c.AllowedTelegramIDs {
-		if id == telegramID {
-			return true
-		}
-	}
-	return false
-}
 
 func getenv(key, def string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {

@@ -769,17 +769,9 @@ func TestSettingsMenus(t *testing.T) {
 	tb.press(t, menu.messageID, cbSet+"close")
 }
 
-func TestNotAllowedAndPanicRecovery(t *testing.T) {
+// TestPanicRecovery: a panicking handler is recovered and does not leak.
+func TestPanicRecovery(t *testing.T) {
 	tb := newTestBot(t)
-	tb.cfg.AllowedTelegramIDs = []int64{1}
-	tb.text(t, "/start")
-	tb.expectLast(t, "private")
-	if _, err := tb.db.repos().Users.GetByTelegramID(context.Background(), tgUser); err == nil {
-		t.Error("rejected user must not be registered")
-	}
-	tb.cfg.AllowedTelegramIDs = nil
-
-	// A panicking handler is recovered and does not leak.
 	tb.callbacks.add("boom:", func(context.Context, *call, string) { panic("kaboom") }, permAll, true)
 	tb.press(t, 1, "boom:1")
 }

@@ -247,7 +247,7 @@ func (b *Bot) handleUpdate(ctx context.Context, upd *models.Update) {
 		}
 	}()
 
-	actor, joined, err := b.deps.Home.Admit(ctx, visitorOf(in), inviteToken(in), b.cfg.Allowed(in.from.ID))
+	actor, joined, err := b.deps.Home.Admit(ctx, visitorOf(in), inviteToken(in))
 	if err != nil {
 		b.refuse(ctx, in, err)
 		return

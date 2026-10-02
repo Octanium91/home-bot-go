@@ -10,18 +10,15 @@ import (
 	"github.com/Octanium91/home-bot-go/internal/domain"
 )
 
-// TestHomeAdmitTheFirstUser: the first visitor claims the bot (when the
-// allow-list lets them) and is let in again later with their stored
-// preferences, their chat and names refreshed; nobody else gets in.
+// TestHomeAdmitTheFirstUser: the first visitor claims the bot and is let in
+// again later with their stored preferences, their chat and names
+// refreshed; nobody else gets in.
 func TestHomeAdmitTheFirstUser(t *testing.T) {
 	ctx := context.Background()
 	repos := newRepos()
 	h := NewHome(repos, "Europe/Kyiv")
 
-	if _, _, err := h.Admit(ctx, Visitor{TelegramID: 42, ChatID: 4242}, "", false); !errors.Is(err, ErrNoAccess) {
-		t.Fatalf("a visitor the allow-list refuses = %v", err)
-	}
-	u, joined, err := h.Admit(ctx, Visitor{TelegramID: 42, ChatID: 4242, Name: "Ann"}, "", true)
+	u, joined, err := h.Admit(ctx, Visitor{TelegramID: 42, ChatID: 4242, Name: "Ann"}, "")
 	if err != nil || joined {
 		t.Fatalf("Admit = %+v, %v, %v", u, joined, err)
 	}
@@ -43,7 +40,7 @@ func TestHomeAdmitTheFirstUser(t *testing.T) {
 	if err := h.CompleteOnboarding(ctx, u); err != nil {
 		t.Fatalf("CompleteOnboarding: %v", err)
 	}
-	again, _, err := h.Admit(ctx, Visitor{TelegramID: 42, ChatID: 9999, Name: "Anna", Username: "anna"}, "", true)
+	again, _, err := h.Admit(ctx, Visitor{TelegramID: 42, ChatID: 9999, Name: "Anna", Username: "anna"}, "")
 	if err != nil {
 		t.Fatalf("Admit again: %v", err)
 	}
@@ -54,8 +51,8 @@ func TestHomeAdmitTheFirstUser(t *testing.T) {
 		t.Fatalf("stored preferences lost: %+v", again)
 	}
 
-	// The bot has its superuser: no second one, whatever the allow-list.
-	if _, _, err := h.Admit(ctx, Visitor{TelegramID: 43, ChatID: 43}, "", true); !errors.Is(err, ErrNoAccess) {
+	// The bot has its superuser: no second one.
+	if _, _, err := h.Admit(ctx, Visitor{TelegramID: 43, ChatID: 43}, ""); !errors.Is(err, ErrNoAccess) {
 		t.Errorf("a second first user = %v", err)
 	}
 }
@@ -260,10 +257,10 @@ func TestHomeReset(t *testing.T) {
 		t.Fatalf("fresh = %+v", fresh)
 	}
 	// The ex-member writing right after the reset does not get the bot.
-	if _, _, err := h.Admit(ctx, Visitor{TelegramID: 7, ChatID: 7}, "", true); !errors.Is(err, ErrNoAccess) {
+	if _, _, err := h.Admit(ctx, Visitor{TelegramID: 7, ChatID: 7}, ""); !errors.Is(err, ErrNoAccess) {
 		t.Errorf("ex-member after the reset = %v", err)
 	}
-	if again, _, err := h.Admit(ctx, Visitor{TelegramID: u.TelegramID, ChatID: u.ChatID}, "", true); err != nil || again.ID != fresh.ID {
+	if again, _, err := h.Admit(ctx, Visitor{TelegramID: u.TelegramID, ChatID: u.ChatID}, ""); err != nil || again.ID != fresh.ID {
 		t.Errorf("the owner after the reset = %+v, %v", again, err)
 	}
 }

@@ -22,19 +22,15 @@ connection were.
 ## Quick start
 
 ```bash
-cp .env.example .env        # set TELEGRAM_BOT_TOKEN, ALLOWED_TELEGRAM_IDS, SCAN_SUBNETS, OLLAMA_URL
+cp .env.example .env        # set TELEGRAM_BOT_TOKEN, SCAN_SUBNETS, OLLAMA_URL
 docker compose up -d --build
 docker compose logs -f bot
 ```
 
-* `ALLOWED_TELEGRAM_IDS` — comma-separated Telegram user ids that may claim
-  the bot (ask `@userinfobot` for yours): the first of them who writes to it
-  becomes its superuser, the owner of the home. Everybody else needs an
-  invitation link of the superuser (`/users`). Strongly recommended: while it
-  is empty whoever reaches the bot first becomes its superuser, and the bot
-  logs a `WARN` line at startup. Malformed values anywhere in `.env` (for example a duration
-  without a unit, `INVERTER_PROLONGED_DURATION=45`) stop the bot with a
-  message naming the variable instead of silently using the default.
+Malformed values anywhere in `.env` (for example a duration without a unit,
+`INVERTER_PROLONGED_DURATION=45`) stop the bot with a message naming the
+variable instead of silently using the default.
+
 * `OLLAMA_URL` / `OLLAMA_MODEL` — the default address and vision model of
   the Ollama photo reader (each user can switch it off or point it elsewhere
   in `/settings` → 📷 Photo recognition, where the Gemini API key is entered
@@ -50,9 +46,13 @@ docker compose logs -f bot
   PostgreSQL already uses 5432, otherwise `docker compose up` fails with
   "port is already allocated".
 
-Open the bot in Telegram and send `/start` — the cold-start wizard walks
-through language, address, whether the home is rented (and the rent), the
-meters of the home and their day, inverter discovery and alerts.
+Open the bot in Telegram and send `/start` right after the first start:
+the first Telegram user who writes to it becomes its superuser, the owner of
+the home (until somebody does, the startup log says that the bot has no
+superuser), and everybody else needs an invitation link of the superuser
+(`/users`). The cold-start wizard walks through language, address, whether
+the home is rented (and the rent), the meters of the home and their day,
+inverter discovery and alerts.
 
 ## Commands
 

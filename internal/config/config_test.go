@@ -1,8 +1,6 @@
 package config
 
 import (
-	"bytes"
-	"log/slog"
 	"reflect"
 	"strings"
 	"testing"
@@ -12,14 +10,14 @@ import (
 // envKeys are all variables Load reads; setEnv clears every one of them so
 // the host's environment cannot leak into a test.
 var envKeys = []string{
-	"TELEGRAM_BOT_TOKEN", "ALLOWED_TELEGRAM_IDS", "DATABASE_URL",
+	"TELEGRAM_BOT_TOKEN", "DATABASE_URL",
 	"OLLAMA_URL", "OLLAMA_MODEL", "OLLAMA_TIMEOUT",
 	"SCAN_SUBNETS", "SCAN_PORTS", "SCAN_TIMEOUT", "SCAN_CONCURRENCY",
 	"INVERTER_POLL_INTERVAL", "INVERTER_PROLONGED_DURATION",
 	"DEFAULT_TIMEZONE", "LOG_LEVEL",
 }
 
-// setEnv installs a minimal valid environment (token, database, allow-list)
+// setEnv installs a minimal valid environment (token, database)
 // and applies overrides on top. Everything else is empty so defaults apply.
 func setEnv(t *testing.T, overrides map[string]string) {
 	t.Helper()
@@ -28,26 +26,13 @@ func setEnv(t *testing.T, overrides map[string]string) {
 	}
 	t.Setenv("TELEGRAM_BOT_TOKEN", "123:abc")
 	t.Setenv("DATABASE_URL", "postgres://u:p@localhost/db")
-	t.Setenv("ALLOWED_TELEGRAM_IDS", "42")
 	for k, v := range overrides {
 		t.Setenv(k, v)
 	}
 }
 
-// captureLog routes slog.Default into a buffer for the test's duration so
-// the startup warnings Load emits can be asserted on.
-func captureLog(t *testing.T) *bytes.Buffer {
-	t.Helper()
-	var buf bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-	return &buf
-}
-
 func TestLoadDefaults(t *testing.T) {
 	setEnv(t, nil)
-	logs := captureLog(t)
 
 	cfg, err := Load()
 	if err != nil {
@@ -55,7 +40,6 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	want := &Config{
 		TelegramToken:             "123:abc",
-		AllowedTelegramIDs:        []int64{42},
 		DatabaseURL:               "postgres://u:p@localhost/db",
 		OllamaModel:               "qwen2.5vl",
 		OllamaTimeout:             120 * time.Second,
@@ -73,14 +57,10 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.OCREnabled() {
 		t.Error("OCR must be disabled when OLLAMA_URL is empty")
 	}
-	if logs.Len() != 0 {
-		t.Errorf("no warning expected with an allow-list set, got:\n%s", logs)
-	}
 }
 
 func TestLoadParsesValues(t *testing.T) {
 	setEnv(t, map[string]string{
-		"ALLOWED_TELEGRAM_IDS":        " 1, 2 ",
 		"OLLAMA_URL":                  " http://ollama:11434/ ",
 		"OLLAMA_MODEL":                "llama3.2-vision",
 		"OLLAMA_TIMEOUT":              "5m",
@@ -100,7 +80,6 @@ func TestLoadParsesValues(t *testing.T) {
 	}
 	want := &Config{
 		TelegramToken:             "123:abc",
-		AllowedTelegramIDs:        []int64{1, 2},
 		DatabaseURL:               "postgres://u:p@localhost/db",
 		OllamaURL:                 "http://ollama:11434",
 		OllamaModel:               "llama3.2-vision",
@@ -161,13 +140,12 @@ func TestLoadRejectsMalformedNumbers(t *testing.T) {
 // can fix the whole .env in a single round trip.
 func TestLoadReportsAllErrorsTogether(t *testing.T) {
 	setEnv(t, map[string]string{
-		"TELEGRAM_BOT_TOKEN":   "",
-		"DATABASE_URL":         "",
-		"ALLOWED_TELEGRAM_IDS": "7,x",
-		"SCAN_PORTS":           "502,70000",
-		"SCAN_CONCURRENCY":     "many",
-		"OLLAMA_TIMEOUT":       "300",
-		"DEFAULT_TIMEZONE":     "Mars/Olympus_Mons",
+		"TELEGRAM_BOT_TOKEN": "",
+		"DATABASE_URL":       "",
+		"SCAN_PORTS":         "502,70000",
+		"SCAN_CONCURRENCY":   "many",
+		"OLLAMA_TIMEOUT":     "300",
+		"DEFAULT_TIMEZONE":   "Mars/Olympus_Mons",
 	})
 
 	cfg, err := Load()
@@ -178,7 +156,6 @@ func TestLoadReportsAllErrorsTogether(t *testing.T) {
 	for _, want := range []string{
 		"TELEGRAM_BOT_TOKEN is required",
 		"DATABASE_URL is required",
-		`ALLOWED_TELEGRAM_IDS: bad id "x"`,
 		`SCAN_PORTS: bad port "70000"`,
 		`SCAN_CONCURRENCY: invalid value "many"`,
 		`OLLAMA_TIMEOUT: invalid value "300"`,
@@ -187,42 +164,5 @@ func TestLoadReportsAllErrorsTogether(t *testing.T) {
 		if !strings.Contains(msg, want) {
 			t.Errorf("joined error is missing %q:\n%s", want, msg)
 		}
-	}
-}
-
-// An empty allow-list is deliberately not fatal (the owner usually learns
-// their numeric Telegram id only after first contact) but it must be loud.
-func TestLoadWarnsOnEmptyAllowList(t *testing.T) {
-	setEnv(t, map[string]string{"ALLOWED_TELEGRAM_IDS": ""})
-	logs := captureLog(t)
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("an empty allow-list must not be fatal: %v", err)
-	}
-	if ws := cfg.Warnings(); len(ws) != 1 || !strings.Contains(ws[0], "ALLOWED_TELEGRAM_IDS") {
-		t.Errorf("Warnings() = %q, want one entry about ALLOWED_TELEGRAM_IDS", ws)
-	}
-	out := logs.String()
-	if !strings.Contains(out, "level=WARN") || !strings.Contains(out, "ALLOWED_TELEGRAM_IDS") {
-		t.Errorf("Load must log the empty allow-list at WARN level, got:\n%s", out)
-	}
-	if !cfg.Allowed(12345) {
-		t.Error("an empty allow-list admits everyone")
-	}
-}
-
-func TestAllowed(t *testing.T) {
-	cfg := &Config{AllowedTelegramIDs: []int64{1, 2}}
-	for id, want := range map[int64]bool{1: true, 2: true, 3: false, 0: false} {
-		if got := cfg.Allowed(id); got != want {
-			t.Errorf("Allowed(%d) = %v, want %v", id, got, want)
-		}
-	}
-	if ws := cfg.Warnings(); len(ws) != 0 {
-		t.Errorf("no warnings expected with an allow-list, got %q", ws)
-	}
-	if !(&Config{}).Allowed(3) {
-		t.Error("an empty allow-list must admit everyone")
 	}
 }
