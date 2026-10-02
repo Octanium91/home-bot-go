@@ -194,23 +194,36 @@ func Evaluate(prev *domain.InverterState, inv *domain.Inverter, t *domain.Teleme
 		}
 	}
 
-	// --- Charging ---------------------------------------------------------
+	// --- Battery cycle: discharge, charging, full ---------------------------
+	// The inverter tops up a full battery every few hours (a few hundred
+	// watts at 100% for some minutes); that is no news. The charging is told
+	// only after the battery gave power (the house ran on it, with or
+	// without the grid), while it is below 100%, and the full battery only
+	// at the end of that charge. A battery that reads full otherwise just
+	// ends the cycle: after an outage too short to move the SOC, or a charge
+	// that went by while the inverter was not read.
 	charging := t.BatteryPowerW > chargeThresholdW
-	if emit && !next.Charging && charging {
-		fire(domain.EventChargingStarted, map[string]any{
-			detailSOC:    t.BatterySOC,
-			detailPowerW: t.BatteryPowerW,
-			detailPVW:    t.PVPowerW,
-			detailGrid:   gridPresent,
-		})
+	full := t.BatterySOC >= 100
+	switch {
+	case t.BatteryPowerW < dischargeThresholdW:
+		next.Cycle = domain.CycleDischarged
+	case full:
+		if emit && next.Cycle == domain.CycleCharging {
+			fire(domain.EventBatteryFull, map[string]any{detailSOC: t.BatterySOC})
+		}
+		next.Cycle = domain.CycleIdle
+	case charging && next.Cycle == domain.CycleDischarged:
+		if emit {
+			fire(domain.EventChargingStarted, map[string]any{
+				detailSOC:    t.BatterySOC,
+				detailPowerW: t.BatteryPowerW,
+				detailPVW:    t.PVPowerW,
+				detailGrid:   gridPresent,
+			})
+		}
+		next.Cycle = domain.CycleCharging
 	}
 	next.Charging = charging
-
-	// --- Battery full -----------------------------------------------------
-	full := t.BatterySOC >= 100
-	if emit && !next.BatteryFull && full {
-		fire(domain.EventBatteryFull, map[string]any{detailSOC: t.BatterySOC})
-	}
 	next.BatteryFull = full
 
 	// --- Generator --------------------------------------------------------

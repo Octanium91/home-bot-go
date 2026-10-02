@@ -156,6 +156,9 @@ func TestEvaluate_FirstSampleSuppressesEdgesButSetsLevels(t *testing.T) {
 			if st.GridPresent || !st.OnBattery || !st.BatteryLow || !st.PVProducing || !st.GeneratorRunning {
 				t.Errorf("level states not updated on first sample: %+v", st)
 			}
+			if st.Cycle != domain.CycleDischarged {
+				t.Errorf("Cycle = %q after a discharging first sample", st.Cycle)
+			}
 			if st.LastSeenAt == nil || !st.LastSeenAt.Equal(base) {
 				t.Errorf("LastSeenAt = %v, want %v", st.LastSeenAt, base)
 			}
@@ -264,25 +267,162 @@ func TestEvaluate_BatteryLowHysteresis(t *testing.T) {
 	})
 }
 
-func TestEvaluate_BatteryFullChargingGenerator(t *testing.T) {
+func TestEvaluate_Generator(t *testing.T) {
 	runScenario(t, testInverter(), domain.MonitorConfig{}, nil, []step{
 		{name: "init", t: sample()},
 		{
-			name: "full and generator on",
+			name: "generator on",
 			at:   time.Minute,
-			t:    sample(soc(100), gen(500)),
-			want: []domain.EventType{domain.EventBatteryFull, domain.EventGeneratorStarted},
+			t:    sample(gen(500)),
+			want: []domain.EventType{domain.EventGeneratorStarted},
 			check: func(t *testing.T, _ *domain.InverterState, evs []domain.InverterEvent) {
 				if got := detail(t, evs, domain.EventGeneratorStarted, detailPowerW); got != 500 {
 					t.Errorf("generator power_w = %v, want 500", got)
 				}
 			},
 		},
-		{name: "steady", at: 2 * time.Minute, t: sample(soc(100), gen(500))},
-		{name: "generator noise below 100 W does not count", at: 3 * time.Minute, t: sample(soc(99), gen(50))},
-		{name: "full again", at: 4 * time.Minute, t: sample(soc(100), gen(50)), want: []domain.EventType{domain.EventBatteryFull}},
-		{name: "charging edge needs > 50 W", at: 5 * time.Minute, t: sample(soc(100), battery(50))},
-		{name: "charging", at: 6 * time.Minute, t: sample(soc(100), battery(51)), want: []domain.EventType{domain.EventChargingStarted}},
+		{name: "steady", at: 2 * time.Minute, t: sample(gen(500))},
+		{name: "generator noise below 100 W does not count", at: 3 * time.Minute, t: sample(gen(50))},
+		{name: "on again", at: 4 * time.Minute, t: sample(gen(500)), want: []domain.EventType{domain.EventGeneratorStarted}},
+	})
+}
+
+// cycle checks the step of the battery cycle a scenario step leaves.
+func cycle(want domain.BatteryCycle) func(*testing.T, *domain.InverterState, []domain.InverterEvent) {
+	return func(t *testing.T, st *domain.InverterState, _ []domain.InverterEvent) {
+		t.Helper()
+		if st.Cycle != want {
+			t.Errorf("cycle = %q, want %q", st.Cycle, want)
+		}
+	}
+}
+
+// TestEvaluate_BatteryCycle: the charging and the full battery are told
+// within a cycle of discharge, charging and full only, not when the inverter
+// tops its battery up (the figures of a Deye on 1 and 2 October 2026); the
+// cycle survives a restart.
+func TestEvaluate_BatteryCycle(t *testing.T) {
+	inv := testInverter()
+	st := runScenario(t, inv, domain.MonitorConfig{}, nil, []step{
+		{name: "init: full, floating", t: sample(soc(100), battery(20))},
+		{name: "the inverter tops the full battery up", at: time.Minute, t: sample(soc(100), battery(484)), check: cycle(domain.CycleIdle)},
+		{name: "floating again", at: 9 * time.Minute, t: sample(soc(100), battery(24))},
+		{name: "a top-up below 100% without a discharge", at: 10 * time.Minute, t: sample(soc(99), battery(300))},
+		{name: "full again after it: no news", at: 11 * time.Minute, t: sample(soc(100), battery(25))},
+		{
+			name:  "grid lost, the house runs on the battery",
+			at:    12 * time.Minute,
+			t:     sample(gridOff, soc(100), battery(-975)),
+			want:  []domain.EventType{domain.EventGridLost, domain.EventOnBattery},
+			check: cycle(domain.CycleDischarged),
+		},
+		{name: "on the battery", at: 27 * time.Minute, t: sample(gridOff, soc(97), battery(-1000))},
+		{
+			name:  "grid back, the inverter waits before it takes it",
+			at:    28 * time.Minute,
+			t:     sample(soc(97), battery(-836)),
+			want:  []domain.EventType{domain.EventGridRestored},
+			check: cycle(domain.CycleDischarged),
+		},
+		{
+			name: "charging after the discharge",
+			at:   29 * time.Minute,
+			t:    sample(soc(97), battery(1986)),
+			want: []domain.EventType{domain.EventChargingStarted},
+			check: func(t *testing.T, st *domain.InverterState, evs []domain.InverterEvent) {
+				if got := detail(t, evs, domain.EventChargingStarted, detailSOC); got != 97 {
+					t.Errorf("charging_started soc = %v, want 97", got)
+				}
+				cycle(domain.CycleCharging)(t, st, evs)
+			},
+		},
+		{name: "the charge slows down", at: 40 * time.Minute, t: sample(soc(99), battery(30))},
+		{name: "and picks up again: the same charge", at: 41 * time.Minute, t: sample(soc(99), battery(500))},
+	})
+
+	// The bot restarts in the middle of the charge.
+	raw, err := json.Marshal(st)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var restored domain.InverterState
+	if err := json.Unmarshal(raw, &restored); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	runScenario(t, inv, domain.MonitorConfig{}, &restored, []step{
+		{
+			name:  "full at the end of the charge",
+			at:    55 * time.Minute,
+			t:     sample(soc(100), battery(26)),
+			want:  []domain.EventType{domain.EventBatteryFull},
+			check: cycle(domain.CycleIdle),
+		},
+		{name: "a top-up after the cycle", at: 9 * time.Hour, t: sample(soc(100), battery(490))},
+		{name: "floating", at: 9*time.Hour + 8*time.Minute, t: sample(soc(100), battery(24))},
+	})
+}
+
+// TestEvaluate_BatteryCycleOutages: an outage too short to move the SOC
+// tells no charging; another outage during a charge starts a new one.
+func TestEvaluate_BatteryCycleOutages(t *testing.T) {
+	runScenario(t, testInverter(), domain.MonitorConfig{}, nil, []step{
+		{name: "init", t: sample(soc(100), battery(20))},
+		{
+			name: "a short outage",
+			at:   time.Minute,
+			t:    sample(gridOff, soc(100), battery(-6472)),
+			want: []domain.EventType{domain.EventGridLost, domain.EventOnBattery},
+		},
+		{
+			name:  "grid back, the battery still reads full",
+			at:    3 * time.Minute,
+			t:     sample(soc(100), battery(1986)),
+			want:  []domain.EventType{domain.EventGridRestored},
+			check: cycle(domain.CycleIdle),
+		},
+		{name: "a later top-up", at: time.Hour, t: sample(soc(99), battery(300))},
+		{
+			name: "a long outage",
+			at:   2 * time.Hour,
+			t:    sample(gridOff, soc(95), battery(-800)),
+			want: []domain.EventType{domain.EventGridLost, domain.EventOnBattery},
+		},
+		{
+			name: "charging",
+			at:   3 * time.Hour,
+			t:    sample(soc(80), battery(1500)),
+			want: []domain.EventType{domain.EventGridRestored, domain.EventChargingStarted},
+		},
+		{
+			name:  "another outage during the charge",
+			at:    3*time.Hour + 10*time.Minute,
+			t:     sample(gridOff, soc(85), battery(-800)),
+			want:  []domain.EventType{domain.EventGridLost, domain.EventOnBattery},
+			check: cycle(domain.CycleDischarged),
+		},
+		{
+			name: "charging again",
+			at:   3*time.Hour + 20*time.Minute,
+			t:    sample(soc(84), battery(1500)),
+			want: []domain.EventType{domain.EventGridRestored, domain.EventChargingStarted},
+		},
+		{name: "full", at: 4 * time.Hour, t: sample(soc(100), battery(25)), want: []domain.EventType{domain.EventBatteryFull}},
+	})
+}
+
+// TestEvaluate_BatteryCycleOnTheGrid: a battery that powers the house while
+// the grid is there (a solar system's night) starts a cycle too.
+func TestEvaluate_BatteryCycleOnTheGrid(t *testing.T) {
+	runScenario(t, testInverter(), domain.MonitorConfig{}, nil, []step{
+		{name: "init", t: sample(soc(100))},
+		{name: "night: the battery powers the house", at: time.Hour, t: sample(soc(60), battery(-400)), check: cycle(domain.CycleDischarged)},
+		{
+			name: "morning: the sun charges it",
+			at:   8 * time.Hour,
+			t:    sample(soc(55), battery(1200), pv(1800)),
+			want: []domain.EventType{domain.EventChargingStarted, domain.EventPVStarted},
+		},
+		{name: "noon: full", at: 12 * time.Hour, t: sample(soc(100), battery(30), pv(2500)), want: []domain.EventType{domain.EventBatteryFull}},
 	})
 }
 

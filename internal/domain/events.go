@@ -22,9 +22,11 @@ const (
 	// the alert projects when it runs empty. Sent once per discharge and once
 	// more when the SOC falls below MonitorConfig.DrainLowSOC.
 	EventBatteryDrain EventType = "battery_drain"
-	// EventChargingStarted: battery started charging.
+	// EventChargingStarted: the battery started charging below 100% after
+	// it gave power (InverterState.Cycle); the inverter topping up a full
+	// battery is not one.
 	EventChargingStarted EventType = "charging_started"
-	// EventBatteryFull: SOC reached 100%.
+	// EventBatteryFull: SOC reached 100% at the end of such a charge.
 	EventBatteryFull EventType = "battery_full"
 	// EventGeneratorStarted: generator input became active.
 	EventGeneratorStarted EventType = "generator_started"
@@ -139,6 +141,11 @@ type InverterState struct {
 	DrainAlerted    bool          `json:"drain_alerted"`
 	DrainLowAlerted bool          `json:"drain_low_alerted"`
 
+	// Cycle is where the battery is in a cycle of giving power, charging and
+	// getting full: the charging and the full battery are told within one
+	// only, never for the inverter topping up a battery it keeps full.
+	Cycle BatteryCycle `json:"cycle,omitempty"`
+
 	// LastHistoryAt is when the last down-sampled telemetry row was written.
 	LastHistoryAt *time.Time `json:"last_history_at,omitempty"`
 
@@ -156,6 +163,18 @@ type DrainSample struct {
 	Wh   float64 `json:"wh"`
 	Secs float64 `json:"secs"`
 }
+
+// BatteryCycle is the step of a battery cycle (InverterState.Cycle).
+type BatteryCycle string
+
+const (
+	// CycleIdle: the battery is full, or has not given power since it was.
+	CycleIdle BatteryCycle = ""
+	// CycleDischarged: the battery gave power since it was last full.
+	CycleDischarged BatteryCycle = "discharged"
+	// CycleCharging: it charges after that, and the start was told.
+	CycleCharging BatteryCycle = "charging"
+)
 
 // MonitorConfig tunes the telemetry FSM. Zero values are replaced by defaults
 // (see DefaultMonitorConfig).

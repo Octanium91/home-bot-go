@@ -184,8 +184,8 @@ One poller goroutine per enabled inverter. Each sample goes through a pure
 | `on_battery` | edge: grid absent **and** battery discharging (< −50 W) |
 | `battery_low` | SOC < threshold; re-arms above threshold + hysteresis |
 | `battery_drain` | grid absent ≥ `DrainWindow` (30 min) **and** average battery discharge over that window > `DrainMinWatts` (1000 W); projects the time to empty from the SOC fall over the window. Once per discharge, repeated once with fresh figures when SOC < `DrainLowSOC` (50%) whatever the drain is by then (not repeated if the first one already showed it below); both re-arm only with the grid back and SOC ≥ `DrainRearmSOC` (90%) |
-| `charging_started` | edge: battery power > +50 W |
-| `battery_full` | edge: SOC == 100 |
+| `charging_started` | within a battery cycle only (`InverterState.Cycle`): the battery charges (> +50 W) below 100% after it gave power (< −50 W: the house ran on it, with the grid or without); once per discharge. The inverter topping up a full battery (a few hundred watts at 100% for some minutes, every few hours) is no news |
+| `battery_full` | SOC reaches 100% at the end of that charge; a full reading ends the cycle silently otherwise (an outage too short to move the SOC, a charge that went by while the inverter was not read) |
 | `generator_started` | edge: gen power > 100 W |
 | `pv_started` | edge: PV > `PVStartWatts` |
 | `pv_stopped` | PV ≤ `PVStartWatts` continuously for `PVStopDebounce` after producing |
