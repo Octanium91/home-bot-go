@@ -211,13 +211,14 @@ func TestApplyInverterDefaults(t *testing.T) {
 	t.Run("fills zero values from the column defaults", func(t *testing.T) {
 		inv := &domain.Inverter{Host: "10.0.0.5", Protocol: domain.ProtocolSolarmanV5}
 		applyInverterDefaults(inv)
-		if inv.Name != "Inverter" || inv.Port != 8899 || inv.UnitID != 1 || inv.BatteryLowPct != 30 || inv.OverheatTempC != 65 {
+		if inv.Name != "Inverter" || inv.Port != 8899 || inv.UnitID != 1 || inv.BatteryLowPct != 30 || inv.OverheatTempC != 65 ||
+			inv.Mode != domain.ModeAuto {
 			t.Errorf("defaults not applied: %+v", inv)
 		}
 	})
 	t.Run("keeps explicit values", func(t *testing.T) {
 		inv := &domain.Inverter{Name: "Garage", Host: "10.0.0.5", Port: 1502, Protocol: domain.ProtocolModbusTCP,
-			UnitID: 3, BatteryLowPct: 20, OverheatTempC: 70}
+			UnitID: 3, BatteryLowPct: 20, OverheatTempC: 70, Mode: domain.ModeSolar}
 		before := *inv
 		applyInverterDefaults(inv)
 		if *inv != before {

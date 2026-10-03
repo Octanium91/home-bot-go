@@ -20,6 +20,7 @@ import (
 //	inv:menu:<id>            submenu of one inverter
 //	inv:alerts:<id>          alert toggles
 //	inv:alert:<id>:<event>   flip one toggle
+//	inv:mode:<id>            operating mode, inv:mode:<mode>:<id> sets it
 //	inv:edit:<field>:<id>    start a text input (name|power|threshold|overheat)
 //	inv:refresh:<id>         re-read the rated power from the registers
 //	inv:toggle:<id>          enable / disable monitoring
@@ -100,12 +101,14 @@ func (b *Bot) inverterMenu(c *call, inv *domain.Inverter) (string, *models.Inlin
 		"Rated":     rated,
 		"Threshold": inv.BatteryLowPct,
 		"Overheat":  formatTemp(inv.OverheatTempC),
+		"Mode":      b.inverterModeLabel(lang, inv),
 		"Enabled":   enabled,
 		"LastSeen":  lastSeen,
 	})
 	kb := keyboard(
 		row(btn(b.t(lang, "bot.invset.btn_alerts"), cbInv+"alerts:"+id),
 			btn(b.t(lang, "bot.invset.btn_status"), domain.CBInverterStatus+id)),
+		row(btn(b.t(lang, "bot.invset.btn_mode"), cbInv+"mode:"+id)),
 		row(btn(b.t(lang, "bot.invset.btn_rename"), cbInv+"edit:name:"+id),
 			btn(b.t(lang, "bot.invset.btn_power"), cbInv+"edit:power:"+id)),
 		row(btn(b.t(lang, "bot.invset.btn_threshold"), cbInv+"edit:threshold:"+id),
@@ -116,6 +119,40 @@ func (b *Bot) inverterMenu(c *call, inv *domain.Inverter) (string, *models.Inlin
 		row(btn(b.t(lang, "bot.invset.btn_list"), cbInv+"list")),
 	)
 	return text, kb
+}
+
+// inverterModeLabel names the operating mode of inv; for ModeAuto with what
+// it makes of the inverter now (a solar station once it produced solar
+// power).
+func (b *Bot) inverterModeLabel(lang domain.Language, inv *domain.Inverter) string {
+	mode := inv.ModeOrAuto()
+	label := b.t(lang, "bot.invset.mode."+string(mode))
+	if mode != domain.ModeAuto {
+		return label
+	}
+	st, _ := b.deps.Monitor.State(inv.ID)
+	now := "bot.invset.mode_now.backup"
+	if inv.SolarStation(st) {
+		now = "bot.invset.mode_now.solar"
+	}
+	return label + " " + b.t(lang, now)
+}
+
+// modeMenu explains the operating modes of inv and offers them, the
+// current one marked.
+func (b *Bot) modeMenu(lang domain.Language, inv *domain.Inverter) (string, *models.InlineKeyboardMarkup) {
+	sid := strconv.FormatInt(inv.ID, 10)
+	var rows [][]models.InlineKeyboardButton
+	for _, m := range domain.InverterModes {
+		label := b.t(lang, "bot.invset.mode."+string(m))
+		if m == inv.ModeOrAuto() {
+			label = markOn + " " + label
+		}
+		rows = append(rows, row(btn(label, cbInv+"mode:"+string(m)+":"+sid)))
+	}
+	rows = append(rows, b.backRow(lang, cbInv+"menu:"+sid))
+	text := b.t(lang, "bot.invset.mode_title", map[string]any{"Name": inv.Name, "Now": b.inverterModeLabel(lang, inv)})
+	return text, keyboard(rows...)
 }
 
 // formatTemp renders a temperature without trailing zeros ("65", "62.5").
@@ -172,6 +209,20 @@ func (b *Bot) cbInverter(ctx context.Context, c *call, arg string) {
 		show(b.inverterMenu(c, inv))
 	case "alerts":
 		b.showAlerts(ctx, c, inv)
+	case "mode":
+		if len(parts) == 2 {
+			show(b.modeMenu(lang, inv))
+			return
+		}
+		mode := domain.InverterMode(parts[1])
+		if err := b.deps.Inverters.SetMode(ctx, c.home.ID, id, mode); err != nil {
+			b.answer(ctx, c, b.errorMessage(lang, err), true)
+			return
+		}
+		b.reloadMonitor(ctx, c)
+		inv.Mode = mode
+		b.answer(ctx, c, b.t(lang, "bot.invset.mode_saved", map[string]any{"Mode": b.inverterModeLabel(lang, inv)}), false)
+		b.showMenu(ctx, c, id)
 	case "alert":
 		if len(parts) != 3 {
 			invalid()

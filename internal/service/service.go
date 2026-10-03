@@ -129,6 +129,8 @@ const (
 	ReasonBatteryThreshold = "battery_threshold"
 	// ReasonOverheatTemp: overheat temperature outside the sane range.
 	ReasonOverheatTemp = "overheat_temp"
+	// ReasonInverterMode: not one of domain.InverterModes.
+	ReasonInverterMode = "inverter_mode"
 	// ReasonEvent: unknown inverter event type.
 	ReasonEvent = "event"
 	// ReasonAlreadyExists: an inverter with the same host:port is configured.

@@ -158,9 +158,8 @@ func TestDetailString(t *testing.T) {
 	}
 }
 
-func TestNotifyEvent_Outcomes(t *testing.T) {
+func TestTell_Outcomes(t *testing.T) {
 	inv := testInverter()
-	ev := &domain.InverterEvent{InverterID: inv.ID, Type: domain.EventGridLost, Details: map[string]any{detailSOC: 80}}
 	st := &domain.InverterState{Initialized: true, Online: true, Last: sample(gridOff)}
 
 	cases := []struct {
@@ -217,9 +216,10 @@ func TestNotifyEvent_Outcomes(t *testing.T) {
 			h := newHarness(t, fastConfig())
 			h.addInverter(inv, &fakeDriver{})
 			tc.setup(h)
-			got := h.mon.notifyEvent(context.Background(), inv, st, ev)
-			if got != tc.want {
-				t.Errorf("delivered = %v, want %v", got, tc.want)
+			ev := &domain.InverterEvent{InverterID: inv.ID, Type: domain.EventGridLost, Details: map[string]any{detailSOC: 80}}
+			h.mon.tell(context.Background(), inv, st, ev)
+			if ev.Notified != tc.want {
+				t.Errorf("delivered = %v, want %v", ev.Notified, tc.want)
 			}
 			msgs := h.notifier.messages()
 			if len(msgs) != tc.sent {
@@ -262,7 +262,8 @@ func TestNotifyEvent_EveryoneOfTheHome(t *testing.T) {
 		RemovedAt: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}
 	h.users.mu.Unlock()
 
-	if !h.mon.notifyEvent(context.Background(), inv, st, ev) {
+	h.mon.tell(context.Background(), inv, st, ev)
+	if !ev.Notified {
 		t.Fatal("the alert was not delivered")
 	}
 	msgs := h.notifier.messages()
@@ -271,5 +272,121 @@ func TestNotifyEvent_EveryoneOfTheHome(t *testing.T) {
 	}
 	if !strings.HasPrefix(msgs[0].text, "⚡ Зникла мережа") || !strings.HasPrefix(msgs[1].text, "⚡ Grid lost") {
 		t.Errorf("texts = %q / %q", msgs[0].text, msgs[1].text)
+	}
+}
+
+// TestMessageText_GridLostOnBattery: the grid lost and the battery taking
+// over in one sample make one line in every language, with the battery's
+// figures; one event alone keeps its own line.
+func TestMessageText_GridLostOnBattery(t *testing.T) {
+	tr := newTestTranslator(t)
+	st := &domain.InverterState{Initialized: true, Online: true, Last: sample(gridOff, battery(-846), soc(100), load(805))}
+	lost := &domain.InverterEvent{Type: domain.EventGridLost, Details: map[string]any{detailSOC: 100, detailLoadW: 805, detailPowerW: -846}}
+	onBattery := &domain.InverterEvent{Type: domain.EventOnBattery, Details: map[string]any{detailSOC: 100, detailPowerW: 846, detailLoadW: 805}}
+	want := map[domain.Language]string{
+		domain.LangEN: "⚡ Grid lost, Garage switched to the battery. Battery 100%, load 805 W.",
+		domain.LangUK: "⚡ Зникла мережа, Garage перейшов на батарею. Батарея 100%, навантаження 805 Вт.",
+		domain.LangRU: "⚡ Пропала сеть, Garage перешёл на батарею. Батарея 100%, нагрузка 805 Вт.",
+	}
+	for _, lang := range domain.Languages {
+		if got := messageText(tr, lang, testInverter(), st, []*domain.InverterEvent{lost, onBattery}); got != want[lang] {
+			t.Errorf("%s: %q, want %q", lang, got, want[lang])
+		}
+	}
+	if got := messageText(tr, domain.LangEN, testInverter(), st, []*domain.InverterEvent{lost}); got != "⚡ Grid lost at Garage. Battery 100%, load 805 W." {
+		t.Errorf("alone = %q", got)
+	}
+}
+
+// TestTell_TogetherWithAToggleOff: of the grid lost and the battery taking
+// over, an alert switched off is left out and the other keeps its own line.
+func TestTell_TogetherWithAToggleOff(t *testing.T) {
+	inv := testInverter()
+	st := &domain.InverterState{Initialized: true, Online: true, Last: sample(gridOff, battery(-800))}
+	h := newHarness(t, fastConfig())
+	h.addInverter(inv, &fakeDriver{})
+	h.addUser(7, 4242, domain.LangEN)
+	_ = h.invs.SetAlert(context.Background(), inv.ID, domain.EventOnBattery, false)
+	lost := &domain.InverterEvent{InverterID: inv.ID, Type: domain.EventGridLost, Details: map[string]any{detailSOC: 80, detailLoadW: 800}}
+	onBattery := &domain.InverterEvent{InverterID: inv.ID, Type: domain.EventOnBattery, Details: map[string]any{detailSOC: 80, detailPowerW: 800}}
+	h.mon.tell(context.Background(), inv, st, lost, onBattery)
+	if !lost.Notified || onBattery.Notified {
+		t.Errorf("notified = %v / %v, want true / false", lost.Notified, onBattery.Notified)
+	}
+	if msgs := h.notifier.messages(); len(msgs) != 1 || msgs[0].text != "⚡ Grid lost at Garage. Battery 80%, load 800 W." {
+		t.Errorf("messages = %+v", msgs)
+	}
+}
+
+// TestAlertText_GridRestoredTellsTheOutage: the grid's return says how long
+// the grid was gone when the event knows it.
+func TestAlertText_GridRestoredTellsTheOutage(t *testing.T) {
+	tr := newTestTranslator(t)
+	st := &domain.InverterState{Initialized: true, Online: true, Last: sample(soc(98))}
+	cases := []struct {
+		lang    domain.Language
+		details map[string]any
+		want    string
+	}{
+		{domain.LangUK, map[string]any{detailSOC: 98, detailOffMinutes: 27}, "✅ Мережу відновлено на Garage — світла не було 27 хв. Батарея 98%."},
+		// From the journal: numbers come back as float64.
+		{domain.LangRU, map[string]any{detailSOC: 98.0, detailOffMinutes: 65.0}, "✅ Сеть восстановлена на Garage — света не было 1 ч 5 мин. Батарея 98%."},
+		{domain.LangEN, map[string]any{detailSOC: 98, detailOffMinutes: 0}, "✅ Grid restored at Garage after less than a minute without power. Battery 98%."},
+		{domain.LangEN, map[string]any{detailSOC: 98}, "✅ Grid restored at Garage. Battery 98%."},
+	}
+	for _, tc := range cases {
+		ev := &domain.InverterEvent{Type: domain.EventGridRestored, Details: tc.details}
+		if got := alertText(tr, tc.lang, testInverter(), st, ev); got != tc.want {
+			t.Errorf("%s %v: %q, want %q", tc.lang, tc.details, got, tc.want)
+		}
+	}
+}
+
+// TestMessageText_FirstSolar: the first solar power of an inverter in
+// ModeAuto says it counts as a solar station now; otherwise it is the
+// usual line.
+func TestMessageText_FirstSolar(t *testing.T) {
+	tr := newTestTranslator(t)
+	st := &domain.InverterState{Initialized: true, Online: true, Solar: true, Last: sample(pv(1800))}
+	first := &domain.InverterEvent{Type: domain.EventPVStarted, Details: map[string]any{detailPVW: 1800, detailFirst: true}}
+	inv := testInverter()
+	if got := messageText(tr, domain.LangUK, inv, st, []*domain.InverterEvent{first}); !strings.HasPrefix(got, "☀️ Garage: з'явилась сонячна генерація, 1800 Вт. Режим «Авто»") {
+		t.Errorf("auto = %q", got)
+	}
+	inv.Mode = domain.ModeBackup
+	if got := messageText(tr, domain.LangEN, inv, st, []*domain.InverterEvent{first}); got != "☀️ Solar generation started at Garage: 1800 W." {
+		t.Errorf("backup = %q", got)
+	}
+}
+
+func TestSolarRoutine(t *testing.T) {
+	onGrid := &domain.InverterState{GridPresent: true}
+	offGrid := &domain.InverterState{}
+	first := map[string]any{detailFirst: true}
+	cases := []struct {
+		name    string
+		typ     domain.EventType
+		details map[string]any
+		st      *domain.InverterState
+		mode    domain.InverterMode
+		want    bool
+	}{
+		{"charging", domain.EventChargingStarted, nil, onGrid, domain.ModeSolar, true},
+		{"full", domain.EventBatteryFull, nil, onGrid, domain.ModeSolar, true},
+		{"the sun stops", domain.EventPVStopped, nil, onGrid, domain.ModeSolar, true},
+		{"the sun starts", domain.EventPVStarted, nil, onGrid, domain.ModeAuto, true},
+		{"the first sun in auto", domain.EventPVStarted, first, onGrid, domain.ModeAuto, false},
+		{"the first sun when set solar", domain.EventPVStarted, first, onGrid, domain.ModeSolar, true},
+		{"battery low with the grid", domain.EventBatteryLow, nil, onGrid, domain.ModeSolar, true},
+		{"battery low in an outage", domain.EventBatteryLow, nil, offGrid, domain.ModeSolar, false},
+		{"grid lost", domain.EventGridLost, nil, offGrid, domain.ModeSolar, false},
+		{"the drain forecast", domain.EventBatteryDrain, nil, offGrid, domain.ModeSolar, false},
+		{"overheat", domain.EventOverheat, nil, onGrid, domain.ModeSolar, false},
+	}
+	for _, tc := range cases {
+		ev := &domain.InverterEvent{Type: tc.typ, Details: tc.details}
+		if got := solarRoutine(ev, tc.st, tc.mode); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

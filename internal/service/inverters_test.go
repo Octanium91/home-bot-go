@@ -502,6 +502,13 @@ func TestInvertersSetters(t *testing.T) {
 		}
 	}
 
+	if err := svc.SetMode(ctx, user.ID, inv.ID, domain.ModeSolar); err != nil {
+		t.Fatalf("SetMode: %v", err)
+	}
+	if err := svc.SetMode(ctx, user.ID, inv.ID, "sometimes"); ValidationReason(err) != ReasonInverterMode {
+		t.Errorf("SetMode(sometimes) = %v", err)
+	}
+
 	if err := svc.Rename(ctx, user.ID, inv.ID, "  Basement  "); err != nil {
 		t.Fatalf("Rename: %v", err)
 	}
@@ -525,7 +532,7 @@ func TestInvertersSetters(t *testing.T) {
 	}
 
 	got, _ = svc.Get(ctx, user.ID, inv.ID)
-	if got.BatteryLowPct != 25 || got.OverheatTempC != 70.5 || got.Name != "Basement" || got.Enabled {
+	if got.BatteryLowPct != 25 || got.OverheatTempC != 70.5 || got.Name != "Basement" || got.Enabled || got.Mode != domain.ModeSolar {
 		t.Fatalf("setters not persisted: %+v", got)
 	}
 	enabled, _ := repos.Inverters.ListEnabled(ctx)

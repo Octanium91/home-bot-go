@@ -1080,3 +1080,43 @@ func TestCloneState_DeepCopies(t *testing.T) {
 		t.Error("cloneState(nil) must return a fresh state with the id set")
 	}
 }
+
+// TestEvaluate_SolarSeen: the first solar power marks the inverter as one
+// with panels and says so; the sun's next start is not the first.
+func TestEvaluate_SolarSeen(t *testing.T) {
+	cfg := domain.MonitorConfig{PVStopDebounce: 10 * time.Minute}
+	runScenario(t, testInverter(), cfg, nil, []step{
+		{name: "init: no sun", t: sample(), check: func(t *testing.T, st *domain.InverterState, _ []domain.InverterEvent) {
+			if st.Solar {
+				t.Error("Solar without any sun")
+			}
+		}},
+		{
+			name: "the first sun",
+			at:   time.Hour,
+			t:    sample(pv(800)),
+			want: []domain.EventType{domain.EventPVStarted},
+			check: func(t *testing.T, st *domain.InverterState, evs []domain.InverterEvent) {
+				if got := detail(t, evs, domain.EventPVStarted, detailFirst); got != true {
+					t.Errorf("first = %v", got)
+				}
+				if !st.Solar {
+					t.Error("Solar not set")
+				}
+			},
+		},
+		{name: "sunset", at: 10 * time.Hour, t: sample(pv(0))},
+		{name: "after the debounce", at: 10*time.Hour + 11*time.Minute, t: sample(pv(0)), want: []domain.EventType{domain.EventPVStopped}},
+		{
+			name: "the next morning",
+			at:   24 * time.Hour,
+			t:    sample(pv(900)),
+			want: []domain.EventType{domain.EventPVStarted},
+			check: func(t *testing.T, st *domain.InverterState, evs []domain.InverterEvent) {
+				if _, ok := evs[0].Details[detailFirst]; ok || !st.Solar {
+					t.Errorf("the next sun = %v, Solar = %v", evs[0].Details, st.Solar)
+				}
+			},
+		},
+	})
+}

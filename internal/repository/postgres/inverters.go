@@ -34,21 +34,21 @@ const (
 // that a database created from the earlier REAL definition of the column
 // still scans straight into float64.
 const inverterColumns = `id, user_id, name, model, serial, host, port, protocol, logger_serial, unit_id,
-       rated_power_w, rated_power_source, battery_low_pct, overheat_temp_c::float8, enabled,
+       rated_power_w, rated_power_source, battery_low_pct, overheat_temp_c::float8, enabled, mode,
        created_at, updated_at, last_seen_at`
 
 const (
 	sqlInverterInsert = `
 INSERT INTO inverters (user_id, name, model, serial, host, port, protocol, logger_serial, unit_id,
-                       rated_power_w, rated_power_source, battery_low_pct, overheat_temp_c, enabled)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                       rated_power_w, rated_power_source, battery_low_pct, overheat_temp_c, enabled, mode)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 RETURNING id, created_at, updated_at`
 
 	sqlInverterUpdate = `
 UPDATE inverters
    SET name = $2, model = $3, serial = $4, host = $5, port = $6, protocol = $7, logger_serial = $8,
        unit_id = $9, rated_power_w = $10, rated_power_source = $11, battery_low_pct = $12,
-       overheat_temp_c = $13, enabled = $14, updated_at = now()
+       overheat_temp_c = $13, enabled = $14, mode = $15, updated_at = now()
  WHERE id = $1
 RETURNING updated_at`
 
@@ -97,16 +97,19 @@ func applyInverterDefaults(inv *domain.Inverter) {
 	if inv.OverheatTempC == 0 {
 		inv.OverheatTempC = defaultOverheatTempC
 	}
+	if inv.Mode == "" {
+		inv.Mode = domain.ModeAuto
+	}
 }
 
-// inverterArgs returns the insert / update parameters ($2..$14 of the
+// inverterArgs returns the insert / update parameters ($2..$15 of the
 // statements above) with the Go types mapped onto the column types:
 // uint32 logger serial -> BIGINT, uint8 unit id -> SMALLINT.
 func inverterArgs(inv *domain.Inverter) []any {
 	return []any{
 		inv.Name, inv.Model, inv.Serial, inv.Host, inv.Port, inv.Protocol,
 		int64(inv.LoggerSerial), int16(inv.UnitID),
-		inv.RatedPowerW, inv.RatedPowerSource, inv.BatteryLowPct, inv.OverheatTempC, inv.Enabled,
+		inv.RatedPowerW, inv.RatedPowerSource, inv.BatteryLowPct, inv.OverheatTempC, inv.Enabled, inv.Mode,
 	}
 }
 
@@ -119,7 +122,7 @@ func scanInverter(r rowScanner) (*domain.Inverter, error) {
 	)
 	err := r.Scan(&inv.ID, &inv.UserID, &inv.Name, &inv.Model, &inv.Serial, &inv.Host, &inv.Port, &inv.Protocol,
 		&loggerSerial, &unitID, &inv.RatedPowerW, &inv.RatedPowerSource, &inv.BatteryLowPct, &inv.OverheatTempC,
-		&inv.Enabled, &inv.CreatedAt, &inv.UpdatedAt, &inv.LastSeenAt)
+		&inv.Enabled, &inv.Mode, &inv.CreatedAt, &inv.UpdatedAt, &inv.LastSeenAt)
 	if err != nil {
 		return nil, err
 	}

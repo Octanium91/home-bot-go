@@ -63,7 +63,7 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 | `meter_readings` | one row per meter per period; `submitted_at` set on confirmation (`submitted_by` who confirmed); `created_by` who recorded it |
 | `photos` | every photo sent to the bot with its downloaded copy, the queue of the background reader (`status`, `retry_at`, `attempts`), the value or the receipt (`receipt JSONB`) read and by whom, whether its card still has to reach the user (`card_pending`), its album (`group_id`, `lead_id`: the photo whose card carries the album's receipt), the reading recorded from it (§6) |
 | `reminder_log` | idempotency ledger `(user, kind, period, stage)` for the scheduler |
-| `inverters` | host/port/protocol/logger serial, rated power (+ source), thresholds, enabled |
+| `inverters` | host/port/protocol/logger serial, rated power (+ source), thresholds, enabled, `mode` (`auto` / `backup` / `solar`, §4.4) |
 | `inverter_alerts` | `(inverter_id, event) → enabled` toggles |
 | `inverter_state` | serialized `domain.InverterState` (FSM state + timers) |
 | `event_log` | the house event journal (§11): every event, inverter ones included, kept for the owner's `history_months` |
@@ -187,7 +187,7 @@ One poller goroutine per enabled inverter. Each sample goes through a pure
 | `charging_started` | within a battery cycle only (`InverterState.Cycle`): the battery charges (> +50 W) below 100% after it gave power (< −50 W: the house ran on it, with the grid or without); once per discharge. The inverter topping up a full battery (a few hundred watts at 100% for some minutes, every few hours) is no news |
 | `battery_full` | SOC reaches 100% at the end of that charge; a full reading ends the cycle silently otherwise (an outage too short to move the SOC, a charge that went by while the inverter was not read) |
 | `generator_started` | edge: gen power > 100 W |
-| `pv_started` | edge: PV > `PVStartWatts` |
+| `pv_started` | edge: PV > `PVStartWatts`; the first one of the inverter carries `first` and sets `InverterState.Solar` (it has panels) |
 | `pv_stopped` | PV ≤ `PVStartWatts` continuously for `PVStopDebounce` after producing |
 | `overheat` | temp > `OverheatTempC` continuously ≥ `ProlongedDuration` (2 min); fires once until temp < threshold − hysteresis |
 | `full_load` | inverter output ≥ `FullLoadRatio` (90%) × `RatedPowerW` continuously ≥ `ProlongedDuration`; fires once until output < ratio − `FullLoadHysteresisRatio` (80%). Output is the inverter's own conversion power (Deye reg 175), so load the grid passes through in bypass never counts; nominal power from registers or user, never hard-coded |
@@ -195,9 +195,29 @@ One poller goroutine per enabled inverter. Each sample goes through a pure
 
 Edge events are suppressed on the first sample after start (`Initialized`).
 State (including the `*Since` timers) is persisted after every sample so a
-restart does not reset a running overheat timer. Events are stored in the
-journal (`event_log`, §11), then
-sent through `domain.Notifier` if the per-inverter toggle is on.
+restart does not reset a running overheat timer. Every event is stored in
+the journal (`event_log`, §11) and told through `domain.Notifier` when its
+per-inverter toggle is on, the events that always come together in one
+message (`poller.handleEvents`): the grid lost and the battery taking over
+in one sample make one line (`inverter.alert.grid_lost_on_battery`), and
+the charging that starts within 10 min after the people were told the grid
+is back is journaled only (`notified` false): the inverter takes the grid a
+minute or so after it returns, and charging the battery that carried the
+house is what follows. An outage thus makes three messages: the grid lost,
+the grid back (with how long it was gone, `off_minutes`), the battery full.
+
+**Operating mode** (`inverters.mode`, `/settings` → inverter → 🔀): what
+the inverter is for. A **backup supply** (`backup`) tells everything above.
+A **solar station** (`solar`) charges and empties its battery every day, so
+its routine is journaled only (`solarRoutine`): the charging, the full
+battery, the start and end of solar generation and the battery low while
+the grid is there; outages, and the battery low and the drain forecast
+during them, are told as ever. **Auto** (the default) is a backup supply
+until the inverter produced solar power (`InverterState.Solar`) and a solar
+station from then on; its first solar power is told once with a line that
+says so (`inverter.alert.pv_first`). The inverter's own work mode (selling
+first, zero export, time of use) does not tell whether panels are there,
+hence the setting.
 
 ## 5. Scheduler (`internal/scheduler`)
 

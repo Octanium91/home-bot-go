@@ -129,6 +129,10 @@ type InverterState struct {
 	FullLoadAlerted bool       `json:"full_load_alerted"`
 	// PVStoppedSince debounces the "panels stopped" event (clouds).
 	PVStoppedSince *time.Time `json:"pv_stopped_since,omitempty"`
+	// Solar is set once the inverter produced solar power (PV above
+	// MonitorConfig.PVStartWatts): it has panels, which makes it a solar
+	// station in ModeAuto (Inverter.SolarStation).
+	Solar bool `json:"solar,omitempty"`
 
 	// Battery drain forecast. OffGridSince is when the grid was lost (nil
 	// while it is present) and DrainWindow the battery use of the last

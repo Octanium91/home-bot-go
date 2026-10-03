@@ -737,6 +737,24 @@ func TestSettingsMenus(t *testing.T) {
 	if re := tb.api.last(); !re.edit || !strings.Contains(re.text, "Alerts for Garage") {
 		t.Errorf("toggle should re-render the alert keyboard, got %+v", re)
 	}
+
+	// The operating mode: the menu explains the modes, the choice is stored
+	// and the monitor reloaded.
+	tb.press(t, sub.messageID, cbInv+"mode:1")
+	modes := tb.expectLast(t, "Operating mode of Garage: 🔄 Auto (now: backup supply).")
+	if !modes.hasButton(cbInv+"mode:solar:1") || !modes.hasButton(cbInv+"mode:backup:1") || !modes.hasButton(cbInv+"menu:1") {
+		t.Fatalf("mode buttons = %v", modes.inlineData())
+	}
+	before := tb.mon.reloads.Load()
+	tb.press(t, modes.messageID, cbInv+"mode:solar:1")
+	if inv, _ := tb.db.repos().Inverters.Get(context.Background(), 1); inv.Mode != domain.ModeSolar || tb.mon.reloads.Load() != before+1 {
+		t.Errorf("mode = %q, reloads = %d", inv.Mode, tb.mon.reloads.Load())
+	}
+	tb.expectLast(t, "Operating mode: ☀️ Solar station")
+	tb.press(t, modes.messageID, cbInv+"mode:sometimes:1")
+	if got := tb.lastAnswer(); !strings.Contains(got, "Unknown operating mode") {
+		t.Errorf("an unknown mode = %q", got)
+	}
 	reloads := tb.mon.reloads.Load()
 	tb.press(t, sub.messageID, cbInv+"toggle:1")
 	inv, _ := tb.db.repos().Inverters.Get(context.Background(), 1)

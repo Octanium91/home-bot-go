@@ -26,23 +26,22 @@ func TestMonitor_RunPollsPersistsAndNotifies(t *testing.T) {
 
 	stop := h.run(t)
 
-	waitFor(t, waitTimeout, "two alerts", func() bool { return len(h.notifier.messages()) >= 2 })
+	waitFor(t, waitTimeout, "events stored", func() bool { return len(h.events.list()) >= 2 })
 	msgs := h.notifier.messages()
+	if len(msgs) != 1 {
+		t.Fatalf("sent %+v, want one alert for the grid lost and the battery taking over", msgs)
+	}
 	if msgs[0].chatID != 4242 {
 		t.Errorf("chat = %d, want 4242", msgs[0].chatID)
 	}
 	// Alerts carry only the trigger line; the status is behind the button.
-	if msgs[0].text != "⚡ Зникла мережа на Garage. Батарея 80%, навантаження 800 Вт." {
-		t.Errorf("first alert = %q", msgs[0].text)
-	}
-	if msgs[1].text != "🔋 Garage перейшов на живлення від батареї. Батарея 80%, розряд 800 Вт." {
-		t.Errorf("second alert = %q", msgs[1].text)
+	if msgs[0].text != "⚡ Зникла мережа, Garage перейшов на батарею. Батарея 80%, навантаження 800 Вт." {
+		t.Errorf("alert = %q", msgs[0].text)
 	}
 	if b := msgs[0].buttons; len(b) != 1 || len(b[0]) != 1 || b[0][0].Data != "inv:status:1" || b[0][0].Text != "📊 Стан" {
 		t.Errorf("buttons = %v", b)
 	}
 
-	waitFor(t, waitTimeout, "events stored", func() bool { return len(h.events.list()) >= 2 })
 	evs := h.events.list()
 	if got := eventTypes(evs); !reflect.DeepEqual(got, []domain.EventType{domain.EventGridLost, domain.EventOnBattery}) {
 		t.Errorf("stored events = %v", got)
@@ -155,10 +154,13 @@ func TestMonitor_NotifierErrorDoesNotStopPoller(t *testing.T) {
 	// events are delivered.
 	h.notifier.setErr(nil)
 	drv.reset(readResult{t: sample(battery(300))})
-	waitFor(t, waitTimeout, "recovery alerts", func() bool { return len(h.notifier.messages()) >= 2 })
-	msgs := h.notifier.messages()
-	if !strings.HasPrefix(msgs[0].text, "✅ Grid restored at Garage.") || !strings.HasPrefix(msgs[1].text, "🔌 Battery charging started at Garage") {
-		t.Errorf("recovery messages = %q / %q", msgs[0].text, msgs[1].text)
+	waitFor(t, waitTimeout, "recovery events stored", func() bool { return len(h.events.list()) >= 4 })
+	// The charging that comes with the grid's return is journaled only.
+	if msgs := h.notifier.messages(); len(msgs) != 1 || !strings.HasPrefix(msgs[0].text, "✅ Grid restored at Garage after") {
+		t.Errorf("recovery messages = %+v", msgs)
+	}
+	if ev := h.events.list()[3]; ev.Type != domain.EventChargingStarted || ev.Notified {
+		t.Errorf("charging = %+v", ev)
 	}
 }
 
@@ -513,5 +515,162 @@ func TestInverterChanged(t *testing.T) {
 		if got := inverterChanged(a, b); got != tc.want {
 			t.Errorf("%s: inverterChanged = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// TestMonitor_OutageMessages: an outage makes three messages: the grid lost
+// with the battery taking over in one line, the grid's return and the full
+// battery; the charging that starts once the inverter takes the grid again
+// is journaled only (the figures of an outage on 3 October 2026).
+func TestMonitor_OutageMessages(t *testing.T) {
+	h := newHarness(t, fastConfig())
+	h.addUser(7, 4242, domain.LangEN)
+	drv := &fakeDriver{}
+	drv.script(
+		readResult{t: sample(soc(100), battery(20))},
+		readResult{t: sample(gridOff, soc(100), battery(-846), load(805))},
+		readResult{t: sample(soc(98), battery(-900))}, // the grid is back, the inverter waits
+		readResult{t: sample(soc(98), battery(175))},  // and takes it
+		readResult{t: sample(soc(100), battery(25))},
+	)
+	h.addInverter(testInverter(), drv)
+	h.run(t)
+
+	waitFor(t, waitTimeout, "events stored", func() bool { return len(h.events.list()) >= 5 })
+	evs := h.events.list()
+	want := []domain.EventType{domain.EventGridLost, domain.EventOnBattery, domain.EventGridRestored, domain.EventChargingStarted, domain.EventBatteryFull}
+	if got := eventTypes(evs); !reflect.DeepEqual(got, want) {
+		t.Fatalf("journal = %v, want %v", got, want)
+	}
+	for i, notified := range []bool{true, true, true, false, true} {
+		if evs[i].Notified != notified {
+			t.Errorf("%s notified = %v, want %v", evs[i].Type, evs[i].Notified, notified)
+		}
+	}
+	var texts []string
+	for _, m := range h.notifier.messages() {
+		texts = append(texts, m.text)
+	}
+	wantTexts := []string{
+		"⚡ Grid lost, Garage switched to the battery. Battery 100%, load 805 W.",
+		"✅ Grid restored at Garage after less than a minute without power. Battery 98%.",
+		"✅ Battery fully charged at Garage (100%).",
+	}
+	if !reflect.DeepEqual(texts, wantTexts) {
+		t.Errorf("messages = %q, want %q", texts, wantTexts)
+	}
+}
+
+// TestMonitor_ChargingWithoutTheGridIsTold: the charging that does not come
+// with the grid's return (a generator during the outage) goes out.
+func TestMonitor_ChargingWithoutTheGridIsTold(t *testing.T) {
+	h := newHarness(t, fastConfig())
+	h.addUser(7, 4242, domain.LangEN)
+	drv := &fakeDriver{}
+	drv.script(
+		readResult{t: sample()},
+		readResult{t: sample(gridOff, battery(-800))},
+		readResult{t: sample(gridOff, gen(3000), battery(1200))},
+	)
+	h.addInverter(testInverter(), drv)
+	h.run(t)
+
+	waitFor(t, waitTimeout, "events stored", func() bool { return len(h.events.list()) >= 4 })
+	msgs := h.notifier.messages()
+	if len(msgs) != 3 || !strings.HasPrefix(msgs[1].text, "🔌 Battery charging started at Garage: 80%, 1200 W (grid off") ||
+		!strings.HasPrefix(msgs[2].text, "⛽ Generator started at Garage") {
+		t.Errorf("messages = %+v", msgs)
+	}
+}
+
+// texts lists the texts of the messages sent so far.
+func (h *harness) texts() []string {
+	var out []string
+	for _, m := range h.notifier.messages() {
+		out = append(out, m.text)
+	}
+	return out
+}
+
+// TestMonitor_SolarStationKeepsTheDayQuiet: a solar station's battery and
+// sun are journaled only; its outages, and the battery low during one, are
+// told as ever.
+func TestMonitor_SolarStationKeepsTheDayQuiet(t *testing.T) {
+	h := newHarness(t, fastConfig())
+	h.addUser(7, 4242, domain.LangEN)
+	inv := testInverter()
+	inv.Mode = domain.ModeSolar
+	drv := &fakeDriver{}
+	drv.script(
+		readResult{t: sample(soc(100), battery(20))},
+		readResult{t: sample(soc(25), battery(-400))},           // night: low, with the grid
+		readResult{t: sample(soc(30), battery(1200), pv(1800))}, // morning: the sun charges
+		readResult{t: sample(soc(100), battery(30), pv(2500))},  // full
+		readResult{t: sample(gridOff, soc(100), battery(-800))}, // an outage
+		readResult{t: sample(gridOff, soc(20), battery(-800))},  // low during it
+		readResult{t: sample(soc(20), battery(1500))},           // the grid is back
+	)
+	h.addInverter(inv, drv)
+	h.run(t)
+
+	waitFor(t, waitTimeout, "events stored", func() bool { return len(h.events.list()) >= 9 })
+	want := []string{
+		"⚡ Grid lost, Garage switched to the battery. Battery 100%, load 800 W.",
+		"🪫 Battery low at Garage: 20% (threshold 30%).",
+		"✅ Grid restored at Garage after less than a minute without power. Battery 20%.",
+	}
+	if got := h.texts(); !reflect.DeepEqual(got, want) {
+		t.Errorf("messages = %q, want %q", got, want)
+	}
+}
+
+// TestMonitor_AutoModeTurnsSolar: in ModeAuto the first solar power tells
+// that the inverter counts as a solar station now, and from then on its
+// battery and sun are journaled only.
+func TestMonitor_AutoModeTurnsSolar(t *testing.T) {
+	h := newHarness(t, fastConfig())
+	h.addUser(7, 4242, domain.LangEN)
+	drv := &fakeDriver{}
+	drv.script(
+		readResult{t: sample(soc(100), battery(20))},
+		readResult{t: sample(soc(60), battery(-400))},
+		readResult{t: sample(soc(55), battery(1200), pv(1800))},
+		readResult{t: sample(soc(100), battery(30), pv(2500))},
+	)
+	h.addInverter(testInverter(), drv)
+	h.run(t)
+
+	waitFor(t, waitTimeout, "events stored", func() bool { return len(h.events.list()) >= 3 })
+	if got := h.texts(); len(got) != 1 || !strings.HasPrefix(got[0], "☀️ Garage: solar generation appeared, 1800 W. Auto mode counts the inverter as a solar station now") {
+		t.Errorf("messages = %q", got)
+	}
+	if st, _ := h.mon.State(1); st == nil || !st.Solar {
+		t.Errorf("state = %+v", st)
+	}
+}
+
+// TestMonitor_BackupModeTellsTheSun: an inverter set as a backup supply
+// tells its battery and sun even with panels.
+func TestMonitor_BackupModeTellsTheSun(t *testing.T) {
+	h := newHarness(t, fastConfig())
+	h.addUser(7, 4242, domain.LangEN)
+	inv := testInverter()
+	inv.Mode = domain.ModeBackup
+	drv := &fakeDriver{}
+	drv.script(
+		readResult{t: sample(soc(100), battery(20))},
+		readResult{t: sample(soc(60), battery(-400))},
+		readResult{t: sample(soc(55), battery(1200), pv(1800))},
+	)
+	h.addInverter(inv, drv)
+	h.run(t)
+
+	waitFor(t, waitTimeout, "events stored", func() bool { return len(h.events.list()) >= 2 })
+	want := []string{
+		"🔌 Battery charging started at Garage: 55%, 1200 W (grid on, solar 1800 W).",
+		"☀️ Solar generation started at Garage: 1800 W.",
+	}
+	if got := h.texts(); !reflect.DeepEqual(got, want) {
+		t.Errorf("messages = %q, want %q", got, want)
 	}
 }

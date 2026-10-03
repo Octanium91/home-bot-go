@@ -37,6 +37,31 @@ const (
 	RatedPowerFromUser     = "user"
 )
 
+// InverterMode is what an inverter is for, which decides the battery and
+// sun alerts worth telling (Inverter.SolarStation).
+type InverterMode string
+
+const (
+	// ModeAuto: a backup supply until the inverter produced solar power, a
+	// solar station from then on.
+	ModeAuto InverterMode = "auto"
+	// ModeBackup: the battery is a reserve for outages; its discharge,
+	// charging and full charge are news.
+	ModeBackup InverterMode = "backup"
+	// ModeSolar: a solar station; the battery charging and getting full
+	// and the sun rising and setting happen every day and are journaled
+	// only, while outages are told as ever.
+	ModeSolar InverterMode = "solar"
+)
+
+// InverterModes lists the modes in the order of the settings menu.
+var InverterModes = []InverterMode{ModeAuto, ModeBackup, ModeSolar}
+
+// Valid reports whether m is a known mode.
+func (m InverterMode) Valid() bool {
+	return m == ModeAuto || m == ModeBackup || m == ModeSolar
+}
+
 // Inverter is a configured inverter. Everything that can change between
 // installations (model, address, protocol, rated power) is data, not code.
 type Inverter struct {
@@ -65,6 +90,8 @@ type Inverter struct {
 	BatteryLowPct int
 	// OverheatTempC is the temperature above which the inverter counts as overheating.
 	OverheatTempC float64
+	// Mode is what the inverter is for (ModeAuto when unset).
+	Mode InverterMode
 
 	Enabled    bool
 	CreatedAt  time.Time
@@ -75,6 +102,26 @@ type Inverter struct {
 // Address returns "host:port".
 func (i *Inverter) Address() string {
 	return i.Host + ":" + itoa(i.Port)
+}
+
+// ModeOrAuto returns the mode of the inverter, ModeAuto when it is unset.
+func (i *Inverter) ModeOrAuto() InverterMode {
+	if i.Mode.Valid() {
+		return i.Mode
+	}
+	return ModeAuto
+}
+
+// SolarStation reports whether the inverter works as a solar station: set
+// so, or in ModeAuto once it produced solar power (st.Solar; st may be nil).
+func (i *Inverter) SolarStation(st *InverterState) bool {
+	switch i.ModeOrAuto() {
+	case ModeSolar:
+		return true
+	case ModeBackup:
+		return false
+	}
+	return st != nil && st.Solar
 }
 
 // Telemetry is one normalised sample read from an inverter.

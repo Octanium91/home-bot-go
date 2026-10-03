@@ -314,6 +314,15 @@ func (s *Inverters) SetOverheatTemp(ctx context.Context, userID, id int64, c flo
 	return s.update(ctx, userID, id, func(inv *domain.Inverter) { inv.OverheatTempC = c })
 }
 
+// SetMode stores what the inverter is for (domain.InverterMode). The caller
+// reloads the monitor afterwards.
+func (s *Inverters) SetMode(ctx context.Context, userID, id int64, mode domain.InverterMode) error {
+	if !mode.Valid() {
+		return invalid(ReasonInverterMode)
+	}
+	return s.update(ctx, userID, id, func(inv *domain.Inverter) { inv.Mode = mode })
+}
+
 // Rename changes the user-facing label (1..MaxNameLen characters).
 func (s *Inverters) Rename(ctx context.Context, userID, id int64, name string) error {
 	name = strings.TrimSpace(name)

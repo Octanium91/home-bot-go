@@ -107,7 +107,7 @@ func TestReferencedKeysExist(t *testing.T) {
 		service.ReasonMeterRemindDays, service.ReasonNotifyHour, service.ReasonHistoryMonths, service.ReasonMeter, service.ReasonValue,
 		service.ReasonNoReadings, service.ReasonName, service.ReasonHost, service.ReasonPort,
 		service.ReasonProtocol, service.ReasonLoggerSerial, service.ReasonRatedPower,
-		service.ReasonBatteryThreshold, service.ReasonOverheatTemp, service.ReasonEvent,
+		service.ReasonBatteryThreshold, service.ReasonOverheatTemp, service.ReasonInverterMode, service.ReasonEvent,
 		service.ReasonAlreadyExists, service.ReasonUser,
 	} {
 		refs["bot.validation."+reason] = struct{}{}
@@ -183,7 +183,9 @@ func TestTemplatesRender(t *testing.T) {
 		"bot.settings.ocr.title":         {"OllamaState": "s", "URL": "u", "OllamaModel": "m", "GeminiState": "s", "Key": "k", "GeminiModel": "m"},
 		"bot.settings.ocr.check_ok":      {"Reader": "r", "Model": "m"},
 		"bot.settings.ocr.check_unready": {"Reader": "r"},
-		"bot.invset.title":               {"Name": "n", "Model": "m", "Serial": "s", "Address": "a", "Protocol": "p", "Rated": "r", "Threshold": 30, "Overheat": "65", "Enabled": "on", "LastSeen": "never"},
+		"bot.invset.title":               {"Name": "n", "Model": "m", "Serial": "s", "Address": "a", "Protocol": "p", "Rated": "r", "Threshold": 30, "Overheat": "65", "Mode": "m", "Enabled": "on", "LastSeen": "never"},
+		"bot.invset.mode_title":          {"Name": "n", "Now": "auto"},
+		"bot.invset.mode_saved":          {"Mode": "m"},
 		"bot.invset.rated_value":         {"Watts": 6000, "Source": "s"},
 		"bot.invset.alerts_title":        {"Name": "n"},
 		"bot.invset.prompt.power":        {"Min": 500, "Max": 200000},

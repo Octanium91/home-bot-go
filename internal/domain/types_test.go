@@ -108,3 +108,35 @@ func TestOverdueStage(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestInverterMode(t *testing.T) {
+	for _, m := range InverterModes {
+		if !m.Valid() {
+			t.Errorf("%q is not valid", m)
+		}
+	}
+	if InverterMode("").Valid() || InverterMode("sometimes").Valid() {
+		t.Error("an unknown mode is valid")
+	}
+	if (&Inverter{}).ModeOrAuto() != ModeAuto {
+		t.Error("an unset mode is not auto")
+	}
+	solar := &InverterState{Solar: true}
+	cases := []struct {
+		mode InverterMode
+		st   *InverterState
+		want bool
+	}{
+		{"", nil, false},
+		{"", solar, true},
+		{ModeAuto, &InverterState{}, false},
+		{ModeAuto, solar, true},
+		{ModeBackup, solar, false},
+		{ModeSolar, nil, true},
+	}
+	for _, tc := range cases {
+		if got := (&Inverter{Mode: tc.mode}).SolarStation(tc.st); got != tc.want {
+			t.Errorf("mode %q, state %+v: SolarStation = %v, want %v", tc.mode, tc.st, got, tc.want)
+		}
+	}
+}

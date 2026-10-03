@@ -18,6 +18,11 @@ const (
 	// the poll interval.
 	minReadTimeout = 2 * time.Second
 	maxReadTimeout = 30 * time.Second
+	// chargeAfterRestore is how long after the people were told the grid is
+	// back the charging that starts is journaled only: the inverter takes
+	// the grid a minute or so after it returns, and charging the battery
+	// that carried the house is what follows.
+	chargeAfterRestore = 10 * time.Minute
 )
 
 // poller owns one inverter: it reads telemetry on a schedule, runs the
@@ -40,6 +45,9 @@ type poller struct {
 
 	// drv is only used by the run goroutine.
 	drv domain.Driver
+	// restoredTold is when the people were last told the grid is back; only
+	// the run goroutine uses it.
+	restoredTold time.Time
 
 	refreshCh chan refreshRequest
 	cancel    context.CancelFunc
@@ -209,7 +217,7 @@ func (p *poller) sample(ctx context.Context) (*domain.Telemetry, error) {
 	// Deliver and store events before persisting the state: if the process
 	// dies in between, a duplicate alert after restart is preferable to a
 	// silently lost "grid lost".
-	p.handleEvents(ctx, events)
+	p.handleEvents(ctx, events, now)
 	if readErr == nil {
 		p.maybeHistory(ctx, t, now)
 	}
@@ -263,16 +271,38 @@ func (p *poller) closeDriver() {
 	p.drv = nil
 }
 
-// handleEvents notifies and stores each event. Notified reflects whether
-// delivery succeeded; storage failures are logged but never fatal.
-func (p *poller) handleEvents(ctx context.Context, events []domain.InverterEvent) {
+// handleEvents tells the people of the home about the events of a sample
+// and stores each with whether it went out; storage failures are logged
+// but never fatal. A solar station's routine (solarRoutine) is journaled
+// only. Events that always come together make one message: the grid lost
+// and the battery taking over in one sample go out as one line, and the
+// charging that starts once the inverter takes the returned grid again is
+// journaled only, the grid's return having been told (chargeAfterRestore).
+func (p *poller) handleEvents(ctx context.Context, events []domain.InverterEvent, now time.Time) {
 	if len(events) == 0 {
 		return
 	}
 	st := p.snapshot()
+	solar := p.inv.SolarStation(st)
+	for i := 0; i < len(events); i++ {
+		ev := &events[i]
+		switch {
+		case solar && solarRoutine(ev, st, p.inv.ModeOrAuto()):
+			// Journaled only: a solar station's every day.
+		case ev.Type == domain.EventGridLost && i+1 < len(events) && events[i+1].Type == domain.EventOnBattery:
+			i++
+			p.m.tell(ctx, p.inv, st, ev, &events[i])
+		case ev.Type == domain.EventChargingStarted && !p.restoredTold.IsZero() && now.Sub(p.restoredTold) < chargeAfterRestore:
+			// Journaled only: the grid's return was told.
+		default:
+			p.m.tell(ctx, p.inv, st, ev)
+			if ev.Type == domain.EventGridRestored && ev.Notified {
+				p.restoredTold = now
+			}
+		}
+	}
 	for i := range events {
 		ev := &events[i]
-		ev.Notified = p.m.notifyEvent(ctx, p.inv, st, ev)
 		if err := p.m.repos.InverterEvents.Create(ctx, ev); err != nil {
 			p.logger.Warn("monitor: store event", "event", ev.Type, "err", err)
 		}

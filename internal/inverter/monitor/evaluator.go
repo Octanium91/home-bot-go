@@ -37,6 +37,7 @@ const (
 	detailLeft       = "minutes_left"
 	detailBelow      = "below_soc"
 	detailOffMinutes = "off_minutes"
+	detailFirst      = "first"
 	detailError      = "error"
 	detailErrors     = "consecutive_errors"
 )
@@ -241,8 +242,14 @@ func Evaluate(prev *domain.InverterState, inv *domain.Inverter, t *domain.Teleme
 	switch {
 	case producing:
 		if emit && !next.PVProducing {
-			fire(domain.EventPVStarted, map[string]any{detailPVW: t.PVPowerW})
+			details := map[string]any{detailPVW: t.PVPowerW}
+			if !next.Solar {
+				// The first solar power of the inverter: it has panels.
+				details[detailFirst] = true
+			}
+			fire(domain.EventPVStarted, details)
 		}
+		next.Solar = true
 		next.PVProducing = true
 		next.PVStoppedSince = nil
 	case next.PVProducing:

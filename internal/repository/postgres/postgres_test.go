@@ -637,7 +637,7 @@ func TestInverters(t *testing.T) {
 	if inv.ID == 0 || inv.CreatedAt.IsZero() || inv.UpdatedAt.IsZero() {
 		t.Fatalf("ids / timestamps not set: %+v", inv)
 	}
-	if inv.Port != 8899 || inv.Name != "Inverter" || inv.UnitID != 1 || inv.BatteryLowPct != 30 || inv.OverheatTempC != 65 {
+	if inv.Port != 8899 || inv.Name != "Inverter" || inv.UnitID != 1 || inv.BatteryLowPct != 30 || inv.OverheatTempC != 65 || inv.Mode != domain.ModeAuto {
 		t.Errorf("defaults not applied: %+v", inv)
 	}
 
@@ -658,10 +658,11 @@ func TestInverters(t *testing.T) {
 	}
 
 	inv.Name, inv.BatteryLowPct, inv.UnitID, inv.OverheatTempC, inv.Enabled = "Garage", 25, 2, 70.5, false
+	inv.Mode = domain.ModeSolar
 	mustNoErr(t, "update", invs.Update(ctx, inv))
 	got, err = invs.Get(ctx, inv.ID)
 	mustNoErr(t, "get after update", err)
-	if got.Name != "Garage" || got.BatteryLowPct != 25 || got.UnitID != 2 || got.OverheatTempC != 70.5 || got.Enabled {
+	if got.Name != "Garage" || got.BatteryLowPct != 25 || got.UnitID != 2 || got.OverheatTempC != 70.5 || got.Enabled || got.Mode != domain.ModeSolar {
 		t.Errorf("update not persisted: %+v", got)
 	}
 
