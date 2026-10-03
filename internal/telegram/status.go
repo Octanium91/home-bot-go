@@ -130,7 +130,7 @@ func (b *Bot) homeStatus(ctx context.Context, c *call, refresh bool) (string, *m
 
 // internetLine says that the bot is online (otherwise the status would not
 // arrive) and, from the journal, when the connection to Telegram last
-// dropped within lastOutageWindow.
+// dropped for a minute or more (minToldOutage) within lastOutageWindow.
 func (b *Bot) internetLine(ctx context.Context, c *call, now time.Time) string {
 	if j := b.deps.Repos.Journal; j != nil {
 		entries, err := j.List(ctx, c.home.ID, now.Add(-lastOutageWindow), now.Add(time.Second))
@@ -146,6 +146,9 @@ func (b *Bot) internetLine(ctx context.Context, c *call, now time.Time) string {
 			since, perr := time.Parse(time.RFC3339, fmt.Sprint(e.Details["since"]))
 			if perr != nil {
 				since = e.OccurredAt.Add(-time.Duration(minutes) * time.Minute)
+			}
+			if e.OccurredAt.Sub(since) < minToldOutage {
+				continue // a blip is no news
 			}
 			return b.t(c.lang, "bot.home.internet_last", map[string]any{
 				"When":     b.clock(c.lang, c.home.Location(), since),

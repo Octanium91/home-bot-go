@@ -443,7 +443,10 @@ Alerts and reminders reach the user through `Bot.Send` (`domain.Notifier`).
   follow one by one with their buttons and a "delivered late" line; the
   inverter Status button is dropped. A send that fails for want of a
   connection stops the flush and what was not delivered stays; a chat
-  Telegram refuses for good is dropped.
+  Telegram refuses for good is dropped. An outage under a minute
+  (`minToldOutage`) is no news: it stays in the journal and is marked
+  reported, but the digest leaves it out (no digest at all when nothing else
+  waits), and so does the internet line of `/status`.
 
 ## 11. Event journal (`event_log`, `internal/journal`)
 

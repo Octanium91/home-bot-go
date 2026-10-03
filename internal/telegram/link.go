@@ -44,6 +44,10 @@ const (
 	downtimeGap = 2 * time.Minute
 	// storeTimeout bounds one database write of the delivery bookkeeping.
 	storeTimeout = 10 * time.Second
+	// minToldOutage is the shortest outage worth telling the people about;
+	// a shorter one is journaled only (the digest and the home status leave
+	// it out).
+	minToldOutage = time.Minute
 )
 
 // link is the connection state shared by Send and the watcher.
@@ -325,10 +329,11 @@ func (b *Bot) lastReadings(ctx context.Context) []domain.OutageReading {
 }
 
 // flush delivers what waits: every onboarded user (and every chat with kept
-// notifications) gets one digest with the unreported outages and the kept
-// informational notifications, then the kept notifications with action
-// buttons one by one. A send that does not reach Telegram stops the flush;
-// what was not delivered stays for the next one.
+// notifications) gets one digest with the unreported outages of a minute or
+// more (minToldOutage) and the kept informational notifications, then the
+// kept notifications with action buttons one by one. A send that does not
+// reach Telegram stops the flush; what was not delivered stays for the next
+// one. Shorter outages are marked reported without a word.
 func (b *Bot) flush(ctx context.Context) {
 	l := b.link
 	l.flushing.Lock()
@@ -348,17 +353,26 @@ func (b *Bot) flush(ctx context.Context) {
 		b.log.Warn("telegram: list kept notifications", "err", err)
 		return
 	}
-	if len(outages) > 0 || len(kept) > 0 {
+	told := make([]*domain.Outage, 0, len(outages))
+	for _, o := range outages {
+		if b.outageLength(o) >= minToldOutage {
+			told = append(told, o)
+		}
+	}
+	if len(told) > 0 || len(kept) > 0 {
 		users, err := repos.Users.ListOnboarded(ctx)
 		if err != nil {
 			b.log.Warn("telegram: list users for the digest", "err", err)
 			return
 		}
 		for _, r := range digestRecipients(users, kept) {
-			if !b.flushChat(ctx, r, outages, kept) {
+			if !b.flushChat(ctx, r, told, kept) {
 				return
 			}
 		}
+		b.log.Info("telegram: digest delivered", "outages", len(told), "notifications", len(kept))
+	}
+	if len(outages) > 0 {
 		ids := make([]int64, 0, len(outages))
 		for _, o := range outages {
 			ids = append(ids, o.ID)
@@ -367,7 +381,6 @@ func (b *Bot) flush(ctx context.Context) {
 			b.log.Warn("telegram: mark outages reported", "err", err)
 			return
 		}
-		b.log.Info("telegram: digest delivered", "outages", len(outages), "notifications", len(kept))
 	}
 	l.mu.Lock()
 	if l.gen == gen {
@@ -375,6 +388,15 @@ func (b *Bot) flush(ctx context.Context) {
 	}
 	l.reportDue = false
 	l.mu.Unlock()
+}
+
+// outageLength is how long o lasted (until now while it goes on).
+func (b *Bot) outageLength(o *domain.Outage) time.Duration {
+	end := b.now()
+	if o.EndedAt != nil {
+		end = *o.EndedAt
+	}
+	return end.Sub(o.StartedAt)
 }
 
 // recipient is one chat the digest goes to; user is nil for a chat with kept
@@ -498,10 +520,7 @@ func (b *Bot) digestText(lang domain.Language, loc *time.Location, userID int64,
 		sb.WriteString(b.t(lang, "bot.link.delayed"))
 	}
 	for _, o := range outages {
-		end := b.now()
-		if o.EndedAt != nil {
-			end = *o.EndedAt
-		}
+		end := o.StartedAt.Add(b.outageLength(o))
 		id := "bot.link.offline"
 		if o.Kind == domain.OutageDown {
 			id = "bot.link.down"

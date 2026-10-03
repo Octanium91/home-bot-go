@@ -12,7 +12,8 @@ import (
 // TestHomeStatus renders /status for a user whose rent and meter readings of
 // February are overdue (the wizard sets rent day 5 and the last day for the
 // meters; the bot clock is 2026-03-10 14:00 in Kyiv), with two inverters, one
-// of them not answering, and a connection outage yesterday in the journal.
+// of them not answering, and a connection outage yesterday in the journal
+// (a blip of 40 s since is no news).
 func TestHomeStatus(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
@@ -39,6 +40,9 @@ func TestHomeStatus(t *testing.T) {
 	_ = journal.Add(ctx, &domain.JournalEntry{Category: domain.JournalConnectivity, Type: domain.EntryTelegramOnline,
 		OccurredAt: now.Add(-23 * time.Hour),
 		Details:    map[string]any{"since": now.Add(-24 * time.Hour).UTC().Format(time.RFC3339), "minutes": float64(60)}})
+	_ = journal.Add(ctx, &domain.JournalEntry{Category: domain.JournalConnectivity, Type: domain.EntryTelegramOnline,
+		OccurredAt: now.Add(-2 * time.Hour),
+		Details:    map[string]any{"since": now.Add(-2*time.Hour - 40*time.Second).UTC().Format(time.RFC3339), "minutes": float64(0)}})
 
 	tb.text(t, "/status")
 	want := "🏠 Home status\n" +

@@ -440,8 +440,9 @@ func TestFlushKeepsWhatCouldNotBeDelivered(t *testing.T) {
 	lb.api.fail(errUnreachable, errUnreachable)
 	_ = lb.Send(ctx, tgChat, "⚡ Зникла мережа", statusButton(1))
 	lb.checkLink(ctx)
-	// getMe answers but sending still fails: nothing is lost.
+	// getMe answers five minutes on but sending still fails: nothing is lost.
 	lb.api.fail(errUnreachable, nil)
+	lb.clock = lb.clock.Add(5 * time.Minute)
 	lb.checkLink(ctx)
 	if lb.outbox.len() != 1 {
 		t.Fatalf("kept = %d after a failed digest, want 1", lb.outbox.len())
@@ -500,5 +501,44 @@ func TestKeptNotificationsFollowAccess(t *testing.T) {
 	}
 	if _, ok := lb.api.find("⚡ Grid lost"); !ok {
 		t.Error("the observer's alert went missing")
+	}
+}
+
+// TestShortOutageIsNotTold: an outage under a minute is no news: it is
+// journaled and marked reported, but the digest leaves it out, and nothing is
+// sent when nothing else waits.
+func TestShortOutageIsNotTold(t *testing.T) {
+	lb := newLinkBot(t)
+	ctx := context.Background()
+	lb.api.fail(errUnreachable, errUnreachable)
+	lb.checkLink(ctx)
+	lb.clock = lb.clock.Add(probeInterval)
+	lb.checkLink(ctx)
+	if !lb.link.offline() {
+		t.Fatal("not offline after two failed probes")
+	}
+	lb.api.fail(nil, nil)
+	lb.clock = lb.clock.Add(20 * time.Second)
+	lb.checkLink(ctx)
+	if msgs := lb.api.all(); len(msgs) != 0 {
+		t.Errorf("told about a 50 s outage: %+v", msgs)
+	}
+	if unreported, _ := lb.outages.Unreported(ctx); len(unreported) != 0 {
+		t.Errorf("unreported = %+v", unreported)
+	}
+	if entries := lb.journal.recorded(); len(entries) != 2 || entries[1].Type != domain.EntryTelegramOnline {
+		t.Errorf("journal = %+v", entries)
+	}
+
+	// A notification kept during a short outage still comes, without it.
+	lb.api.fail(errUnreachable, errUnreachable)
+	_ = lb.Send(ctx, tgChat, "⚡ Зникла мережа", statusButton(1))
+	lb.checkLink(ctx)
+	lb.api.fail(nil, nil)
+	lb.clock = lb.clock.Add(30 * time.Second)
+	lb.checkLink(ctx)
+	want := "📬 Повідомлення, які не вдалося надіслати одразу:\n14:00 ⚡ Зникла мережа"
+	if got := lb.api.last().text; got != want || lb.outbox.len() != 0 {
+		t.Errorf("digest = %q, kept %d; want %q", got, lb.outbox.len(), want)
 	}
 }
