@@ -480,7 +480,11 @@ default 3). The pruner (`journal.Pruner`, every 6 hours and at start-up)
 deletes, as of now, the user's journal entries and the telemetry samples of
 their inverters older than that, bot-wide entries and reported outages older
 than the longest retention of any user. The days of the inverters
-(`inverter_days`, a row a day) are kept for good. Payments and meter readings are
+(`inverter_days`, a row a day) are kept for good. A round is skipped while
+the wall clock disagrees with the elapsed time by more than 10 min: a clock
+running ahead (the server's ran 17 months ahead for 24 minutes on
+2026-10-03; migration 00010 deleted what it dated) would otherwise take the
+whole history with it. Payments and meter readings are
 records, not history, and are never pruned. An entry outlives its inverter
 (`inverter_id` becomes NULL); deleting the user (`/reset`) deletes their
 entries.

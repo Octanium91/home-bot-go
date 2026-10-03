@@ -98,3 +98,37 @@ func TestPrunerRunsAtStartAndStops(t *testing.T) {
 		t.Errorf("pruned as of %v, want %v", repo.prunes[0], at)
 	}
 }
+
+// TestPrunerSkipsAClockJump: a round whose wall clock moved away from the
+// elapsed time prunes nothing, whichever way it jumped; once the clock is
+// back in line the rounds prune again.
+func TestPrunerSkipsAClockJump(t *testing.T) {
+	repo := &fakeRepo{}
+	p := NewPruner(repo, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	start := time.Date(2026, 10, 3, 0, 0, 0, 0, time.UTC)
+	var (
+		wall time.Time
+		ran  time.Duration
+	)
+	p.now = func() time.Time { return wall }
+	p.elapsed = func() time.Duration { return ran }
+	round := func(w time.Time, e time.Duration) {
+		wall, ran = w, e
+		p.prune(context.Background())
+	}
+	round(start, 0)
+	round(start.Add(6*time.Hour), 6*time.Hour)
+	round(time.Date(2028, 3, 10, 4, 8, 0, 0, time.UTC), 6*time.Hour+time.Minute)
+	round(time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC), 7*time.Hour)
+	round(start.Add(12*time.Hour+3*time.Minute), 12*time.Hour)
+
+	want := []time.Time{start, start.Add(6 * time.Hour), start.Add(12*time.Hour + 3*time.Minute)}
+	if len(repo.prunes) != len(want) {
+		t.Fatalf("pruned as of %v, want %v", repo.prunes, want)
+	}
+	for i := range want {
+		if !repo.prunes[i].Equal(want[i]) {
+			t.Errorf("round %d pruned as of %v, want %v", i, repo.prunes[i], want[i])
+		}
+	}
+}

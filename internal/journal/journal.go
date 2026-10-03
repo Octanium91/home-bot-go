@@ -19,6 +19,9 @@ const (
 	writeTimeout = 10 * time.Second
 	// PruneInterval is how often the history is pruned.
 	PruneInterval = 6 * time.Hour
+	// clockJump is how far the wall clock may move away from the elapsed
+	// time before a pruning round is skipped.
+	clockJump = 10 * time.Minute
 )
 
 // Record stores e in the journal. A nil repository (tests, minimal wiring)
@@ -45,7 +48,13 @@ type Pruner struct {
 	repo     domain.JournalRepository
 	logger   *slog.Logger
 	interval time.Duration
-	now      func() time.Time
+	// now is the wall clock, which dates the cutoffs; elapsed is the time
+	// since the pruner was made by a clock that does not jump.
+	now     func() time.Time
+	elapsed func() time.Duration
+	// anchor and anchorElapsed are both clocks at the first round.
+	anchor        time.Time
+	anchorElapsed time.Duration
 }
 
 // NewPruner creates a Pruner; the logger may be nil (slog.Default).
@@ -53,7 +62,11 @@ func NewPruner(repo domain.JournalRepository, logger *slog.Logger) *Pruner {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Pruner{repo: repo, logger: logger.With("component", "journal"), interval: PruneInterval, now: time.Now}
+	made := time.Now()
+	return &Pruner{
+		repo: repo, logger: logger.With("component", "journal"), interval: PruneInterval,
+		now: time.Now, elapsed: func() time.Duration { return time.Since(made) },
+	}
 }
 
 // Run prunes once right away and then every PruneInterval until ctx is
@@ -73,9 +86,21 @@ func (p *Pruner) Run(ctx context.Context) error {
 	}
 }
 
-// prune runs one round.
+// prune runs one round, unless the wall clock moved away from the elapsed
+// time since the first round: a clock running ahead would take the whole
+// history with it (on 2026-10-03 the server's ran 17 months ahead for 24
+// minutes). Rounds are skipped until the clock is back in line; a clock
+// already wrong at the first round goes unnoticed.
 func (p *Pruner) prune(ctx context.Context) {
-	removed, err := p.repo.Prune(ctx, p.now())
+	now, elapsed := p.now().Round(0), p.elapsed()
+	if p.anchor.IsZero() {
+		p.anchor, p.anchorElapsed = now, elapsed
+	}
+	if drift := now.Sub(p.anchor) - (elapsed - p.anchorElapsed); drift > clockJump || drift < -clockJump {
+		p.logger.Warn("journal: the wall clock jumped, pruning skipped", "drift", drift.Round(time.Second))
+		return
+	}
+	removed, err := p.repo.Prune(ctx, now)
 	switch {
 	case err != nil && ctx.Err() == nil:
 		p.logger.Warn("journal: prune history", "removed", removed, "err", err)
