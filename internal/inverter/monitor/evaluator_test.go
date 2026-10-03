@@ -1120,3 +1120,72 @@ func TestEvaluate_SolarSeen(t *testing.T) {
 		},
 	})
 }
+
+func TestAcceptEnergy(t *testing.T) {
+	load := func(v float64) map[domain.EnergyCounter]float64 {
+		return map[domain.EnergyCounter]float64{domain.CounterLoad: v}
+	}
+	// The first reading is taken.
+	got, b := acceptEnergy(nil, load(6851.3), base, 6000)
+	if got[domain.CounterLoad] != 6851.3 || b[domain.CounterLoad].KWh != 6851.3 {
+		t.Fatalf("first = %v, base %+v", got, b)
+	}
+	// A minute on, a tenth of a kWh more.
+	got, b = acceptEnergy(b, load(6851.4), base.Add(time.Minute), 6000)
+	if got[domain.CounterLoad] != 6851.4 {
+		t.Fatalf("next = %v", got)
+	}
+	// A reading below the last one, and one far beyond what 30 kW could add
+	// in ten seconds: left out, the base stays.
+	for _, v := range []float64{0, 429496144.4} {
+		got, b = acceptEnergy(b, load(v), base.Add(70*time.Second), 6000)
+		if _, ok := got[domain.CounterLoad]; ok || b[domain.CounterLoad].KWh != 6851.4 || b[domain.CounterLoad].Off == nil {
+			t.Errorf("glitch %v: got %v, base %+v", v, got, b[domain.CounterLoad])
+		}
+	}
+	// Back to normal: taken, the disagreement forgotten.
+	got, b = acceptEnergy(b, load(6851.5), base.Add(2*time.Minute), 6000)
+	if got[domain.CounterLoad] != 6851.5 || b[domain.CounterLoad].Off != nil {
+		t.Errorf("after the glitch = %v, base %+v", got, b[domain.CounterLoad])
+	}
+	// A counter that keeps disagreeing (a device reset) is taken after
+	// counterResync.
+	got, b = acceptEnergy(b, load(12.0), base.Add(3*time.Minute), 6000)
+	if _, ok := got[domain.CounterLoad]; ok {
+		t.Errorf("a reset taken at once: %v", got)
+	}
+	got, b = acceptEnergy(b, load(12.3), base.Add(3*time.Minute+counterResync), 6000)
+	if got[domain.CounterLoad] != 12.3 || b[domain.CounterLoad].KWh != 12.3 {
+		t.Errorf("after the resync = %v, base %+v", got, b[domain.CounterLoad])
+	}
+	// A sample without counters keeps the base.
+	if got, kept := acceptEnergy(b, nil, base.Add(4*time.Hour), 6000); got != nil || kept[domain.CounterLoad].KWh != 12.3 {
+		t.Errorf("no counters = %v, base %+v", got, kept)
+	}
+}
+
+// TestEvaluate_EnergyGlitchStaysOut: a counter reading that disagrees with the
+// last accepted one is left out of the sample; the others stay.
+func TestEvaluate_EnergyGlitchStaysOut(t *testing.T) {
+	counters := func(load, imp float64) func(*domain.Telemetry) {
+		return func(t *domain.Telemetry) {
+			t.Energy = map[domain.EnergyCounter]float64{domain.CounterLoad: load, domain.CounterGridImport: imp}
+		}
+	}
+	runScenario(t, testInverter(), domain.MonitorConfig{}, nil, []step{
+		{name: "init", t: sample(counters(6851.3, 7271.7))},
+		{
+			name: "a glitch in the load counter",
+			at:   10 * time.Second,
+			t:    sample(counters(0, 7271.7)),
+			check: func(t *testing.T, st *domain.InverterState, _ []domain.InverterEvent) {
+				if _, ok := st.Last.Energy[domain.CounterLoad]; ok || st.Last.Energy[domain.CounterGridImport] != 7271.7 {
+					t.Errorf("energy = %v", st.Last.Energy)
+				}
+				if st.Counters[domain.CounterLoad].KWh != 6851.3 || st.Counters[domain.CounterLoad].Off == nil {
+					t.Errorf("base = %+v", st.Counters)
+				}
+			},
+		},
+	})
+}

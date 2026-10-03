@@ -137,9 +137,10 @@ type Telemetry struct {
 	BatteryVoltage float64 `json:"battery_voltage"`
 	BatteryTempC   float64 `json:"battery_temp_c"`
 
-	GridPresent bool    `json:"grid_present"`
-	GridVoltage float64 `json:"grid_voltage"`
-	GridPowerW  int     `json:"grid_power_w"`
+	GridPresent     bool    `json:"grid_present"`
+	GridVoltage     float64 `json:"grid_voltage"`
+	GridFrequencyHz float64 `json:"grid_frequency_hz,omitempty"`
+	GridPowerW      int     `json:"grid_power_w"`
 
 	LoadPowerW     int `json:"load_power_w"`
 	PVPowerW       int `json:"pv_power_w"`
@@ -156,8 +157,57 @@ type Telemetry struct {
 	Status     string `json:"status"`
 	FaultCode  int    `json:"fault_code"`
 
+	// Energy holds the lifetime energy counters the device reports, kWh.
+	Energy map[EnergyCounter]float64 `json:"energy,omitempty"`
+
 	// Raw keeps decoded register values by name for debugging / status output.
 	Raw map[string]float64 `json:"raw,omitempty"`
+}
+
+// EnergyCounter names a lifetime energy counter of an inverter; the value is
+// the history column that keeps it.
+type EnergyCounter string
+
+const (
+	CounterGridImport       EnergyCounter = "grid_import_kwh"
+	CounterGridExport       EnergyCounter = "grid_export_kwh"
+	CounterLoad             EnergyCounter = "load_kwh"
+	CounterPV               EnergyCounter = "pv_kwh"
+	CounterBatteryCharge    EnergyCounter = "battery_charge_kwh"
+	CounterBatteryDischarge EnergyCounter = "battery_discharge_kwh"
+)
+
+// EnergyCounters lists the counters in the order of the history columns.
+var EnergyCounters = []EnergyCounter{
+	CounterGridImport, CounterGridExport, CounterLoad, CounterPV, CounterBatteryCharge, CounterBatteryDischarge,
+}
+
+// InverterDay is the summary of one day of the home (its local date) for an
+// inverter, kept for good while the minute history and the journal are
+// pruned (InverterStateRepository.RollUpDay).
+type InverterDay struct {
+	InverterID int64
+	// Day is the date (midnight UTC).
+	Day time.Time
+	// Samples is the number of history rows (minutes) behind the summary.
+	Samples int
+	// Energy is the energy of the day and Totals the lifetime counters at
+	// its end, kWh; a counter the history did not have is missing.
+	Energy map[EnergyCounter]float64
+	Totals map[EnergyCounter]float64
+	// Outages is the number of outages that began this day, OffGridMinutes
+	// the time without the grid within the day and LongestOutageMinutes the
+	// longest of the outages that began this day.
+	Outages              int
+	OffGridMinutes       int
+	LongestOutageMinutes int
+	// The grid's voltage and frequency while it was there and the battery's
+	// voltage and temperature; nil when the history had none.
+	GridVoltageMin, GridVoltageAvg, GridVoltageMax *float64
+	GridFrequencyMin, GridFrequencyMax             *float64
+	BatteryVoltageMin, BatteryVoltageMax           *float64
+	BatteryTempMin, BatteryTempMax                 *float64
+	UpdatedAt                                      time.Time
 }
 
 // DeviceInfo is static information about an inverter.

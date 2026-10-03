@@ -21,6 +21,8 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+
+	"github.com/Octanium91/home-bot-go/internal/domain"
 )
 
 // MaxBlockRegisters is the largest block one profile may read in a single
@@ -32,8 +34,8 @@ const MaxBlockRegisters = 100
 //
 // The decoded value is (raw + Offset) * Scale, where raw is the register
 // content interpreted as signed or unsigned. Count 2 means a 32-bit value
-// stored low word first (Addr) and high word second (Addr+1), which is the
-// Deye / Solarman convention.
+// stored low word first (Addr) and high word second (Addr+1, or HiAddr),
+// which is the Deye / Solarman convention.
 type Field struct {
 	// Name is the key used in Telemetry.Raw and in Mapping.
 	Name string
@@ -41,6 +43,11 @@ type Field struct {
 	Addr uint16
 	// Count is 1 or 2 registers.
 	Count int
+	// HiAddr is the address of the high word of a two-register value that
+	// does not follow the low one (0: Addr+1). The Deye single-phase total
+	// grid import keeps its words in registers 78 and 80, around the grid
+	// frequency in 79.
+	HiAddr uint16
 	// Signed selects two's-complement interpretation (int16 / int32).
 	Signed bool
 	// Scale multiplies the raw value; 0 is treated as 1.
@@ -72,6 +79,14 @@ func (f Field) Value(lo, hi uint16) (value float64, raw int64) {
 		scale = 1
 	}
 	return (float64(raw) + f.Offset) * scale, raw
+}
+
+// hiAddr returns the address of the high word of a two-register field.
+func (f Field) hiAddr() uint16 {
+	if f.HiAddr != 0 {
+		return f.HiAddr
+	}
+	return f.Addr + 1
 }
 
 // Block is a contiguous register range read with one request.
@@ -121,6 +136,10 @@ type Mapping struct {
 	GenPower string
 	// InverterPower is the total inverter output power.
 	InverterPower string
+	// GridFrequency is the grid frequency (Hz).
+	GridFrequency string
+	// Energy names the field of each lifetime energy counter (kWh).
+	Energy map[domain.EnergyCounter]string
 	// FaultWords lists the fault bit-field registers in order (word 1 holds
 	// F1..F16, word 2 F17..F32, ...).
 	FaultWords []string
@@ -238,7 +257,14 @@ func (p *Profile) Validate() error {
 		if f.Count != 1 && f.Count != 2 {
 			errs = append(errs, fmt.Errorf("field %q: count %d must be 1 or 2", f.Name, f.Count))
 		}
-		if !p.covered(f.Addr, f.Count) {
+		switch {
+		case f.HiAddr != 0 && f.Count != 2:
+			errs = append(errs, fmt.Errorf("field %q: a high-word address needs count 2", f.Name))
+		case f.HiAddr != 0:
+			if !p.covered(f.Addr, 1) || !p.covered(f.HiAddr, 1) {
+				errs = append(errs, fmt.Errorf("field %q: registers %d and %d not covered by the blocks", f.Name, f.Addr, f.HiAddr))
+			}
+		case !p.covered(f.Addr, f.Count):
 			errs = append(errs, fmt.Errorf("field %q: registers %d..%d not covered by any block", f.Name, f.Addr, int(f.Addr)+f.Count-1))
 		}
 	}
@@ -267,6 +293,10 @@ func (p *Profile) Validate() error {
 	check("LoadPower", m.LoadPower)
 	check("GenPower", m.GenPower)
 	check("InverterPower", m.InverterPower)
+	check("GridFrequency", m.GridFrequency)
+	for c, n := range m.Energy {
+		check("Energy "+string(c), n)
+	}
 	for _, n := range m.PVPower {
 		check("PVPower", n)
 	}

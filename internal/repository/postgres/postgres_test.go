@@ -15,6 +15,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"math"
 	"os"
 	"reflect"
 	"testing"
@@ -1315,4 +1316,98 @@ func TestMembersMigration(t *testing.T) {
 	}
 	_, err = provider.DownTo(ctx, 6)
 	mustNoErr(t, "migrate down to 6", err)
+}
+
+// TestInverterDays: the days of the home are rolled up from the minute
+// history and the outages of the journal: the energy as the growth of the
+// counters since the previous day, the counters at the end, the outages
+// within the day (one going on counts until now), the extremes of the grid
+// and the battery. Rolling up again changes nothing; the days go with the
+// inverter.
+func TestInverterDays(t *testing.T) {
+	db := newTestDB(t)
+	ctx, states := db.ctx, db.repos.InverterStates
+	u := db.newUser(t, 1)
+	inv := db.newInverter(t, u.ID, "10.0.0.7")
+	kyiv, err := time.LoadLocation("Europe/Kyiv")
+	mustNoErr(t, "zone", err)
+	at := func(day, hour, minute int) time.Time { return time.Date(2026, 10, day, hour, minute, 0, 0, kyiv) }
+	energy := func(imp, load, charge, discharge float64) map[domain.EnergyCounter]float64 {
+		return map[domain.EnergyCounter]float64{domain.CounterGridImport: imp, domain.CounterLoad: load,
+			domain.CounterBatteryCharge: charge, domain.CounterBatteryDischarge: discharge}
+	}
+	row := func(when time.Time, grid bool, gridV, freq, battV, battT float64, e map[domain.EnergyCounter]float64) {
+		t.Helper()
+		mustNoErr(t, "save telemetry", states.SaveTelemetry(ctx, inv.ID, &domain.Telemetry{
+			TakenAt: when, GridPresent: grid, GridVoltage: gridV, GridFrequencyHz: freq,
+			BatteryVoltage: battV, BatteryTempC: battT, BatterySOC: 90, Energy: e,
+		}))
+	}
+	row(at(4, 23, 50), true, 228, 50.0, 53.5, 21, energy(1000.0, 900.0, 100.0, 80.0))
+	row(at(5, 0, 10), true, 225, 50.0, 53.0, 20, energy(1001.0, 900.8, 100.0, 80.0))
+	row(at(5, 12, 0), true, 215, 49.9, 55.0, 24, energy(1005.5, 904.0, 101.5, 80.0))
+	row(at(5, 18, 30), false, 0, 0, 52.0, 26, energy(1005.5, 905.0, 101.5, 81.0))
+	row(at(5, 23, 55), true, 230, 50.1, 54.0, 22, energy(1008.2, 907.0, 101.5, 81.0))
+	row(at(6, 0, 30), true, 226, 50.0, 53.8, 22, energy(1008.9, 907.5, 101.5, 81.0))
+	grid := func(typ domain.EventType, when time.Time) {
+		t.Helper()
+		mustNoErr(t, "grid event", db.repos.InverterEvents.Create(ctx, &domain.InverterEvent{InverterID: inv.ID, Type: typ, OccurredAt: when}))
+	}
+	grid(domain.EventGridLost, at(5, 18, 0))
+	grid(domain.EventGridRestored, at(5, 20, 30)) // 150 min
+	grid(domain.EventGridLost, at(5, 23, 0))
+	grid(domain.EventGridRestored, at(6, 1, 0)) // 120 min: an hour on each day
+	grid(domain.EventGridLost, at(6, 11, 0))    // going on at noon
+	// Stamped by a clock that jumped ahead: no end for the outage going on.
+	grid(domain.EventGridLost, time.Date(2028, 3, 10, 4, 8, 53, 0, time.UTC))
+
+	now := at(6, 12, 0)
+	for _, d := range []int{4, 5, 6} {
+		mustNoErr(t, "roll up", states.RollUpDay(ctx, inv.ID, at(d, 0, 0), at(d+1, 0, 0), now))
+	}
+	days, err := states.Days(ctx, inv.ID, at(4, 0, 0), at(6, 0, 0))
+	mustNoErr(t, "days", err)
+	if len(days) != 3 {
+		t.Fatalf("days = %+v", days)
+	}
+	d4, d5, d6 := days[0], days[1], days[2]
+	if d4.Day.Format(time.DateOnly) != "2026-10-04" || d4.Samples != 1 || d4.Energy[domain.CounterGridImport] != 0 ||
+		d4.Totals[domain.CounterGridImport] != 1000 || d4.Outages != 0 {
+		t.Errorf("the 4th = %+v", d4)
+	}
+	// The 5th: the counters grew since the end of the 4th; no solar or
+	// export counter in the history.
+	want := map[domain.EnergyCounter]float64{domain.CounterGridImport: 8.2, domain.CounterLoad: 7,
+		domain.CounterBatteryCharge: 1.5, domain.CounterBatteryDischarge: 1}
+	if d5.Day.Format(time.DateOnly) != "2026-10-05" || !reflect.DeepEqual(d5.Energy, want) ||
+		d5.Totals[domain.CounterLoad] != 907 || len(d5.Totals) != 4 {
+		t.Errorf("the 5th: energy %v, totals %v", d5.Energy, d5.Totals)
+	}
+	if d5.Samples != 4 || d5.Outages != 2 || d5.OffGridMinutes != 210 || d5.LongestOutageMinutes != 150 {
+		t.Errorf("the 5th: samples %d, outages %d, off %d min, longest %d min",
+			d5.Samples, d5.Outages, d5.OffGridMinutes, d5.LongestOutageMinutes)
+	}
+	if *d5.GridVoltageMin != 215 || *d5.GridVoltageMax != 230 || math.Abs(*d5.GridVoltageAvg-223.333) > 0.01 ||
+		*d5.GridFrequencyMin != 49.9 || *d5.GridFrequencyMax != 50.1 ||
+		*d5.BatteryVoltageMin != 52 || *d5.BatteryVoltageMax != 55 || *d5.BatteryTempMin != 20 || *d5.BatteryTempMax != 26 {
+		t.Errorf("the 5th: grid %v..%v (%v), %v..%v Hz; battery %v..%v V, %v..%v C",
+			*d5.GridVoltageMin, *d5.GridVoltageMax, *d5.GridVoltageAvg, *d5.GridFrequencyMin, *d5.GridFrequencyMax,
+			*d5.BatteryVoltageMin, *d5.BatteryVoltageMax, *d5.BatteryTempMin, *d5.BatteryTempMax)
+	}
+	// The 6th: the last hour of the night's outage and the one going on.
+	if d6.Energy[domain.CounterGridImport] != 0.7 || d6.Outages != 1 || d6.OffGridMinutes != 120 || d6.LongestOutageMinutes != 60 {
+		t.Errorf("the 6th = %+v", d6)
+	}
+
+	mustNoErr(t, "roll up again", states.RollUpDay(ctx, inv.ID, at(5, 0, 0), at(6, 0, 0), now))
+	again, err := states.Days(ctx, inv.ID, at(5, 0, 0), at(5, 0, 0))
+	mustNoErr(t, "the 5th again", err)
+	if len(again) != 1 || !reflect.DeepEqual(again[0], d5) {
+		t.Errorf("rolled up again = %+v, want %+v", again, d5)
+	}
+
+	mustNoErr(t, "delete inverter", db.repos.Inverters.Delete(ctx, u.ID, inv.ID))
+	if n := db.count(t, "inverter_days", "TRUE"); n != 0 {
+		t.Errorf("days left after the inverter = %d", n)
+	}
 }

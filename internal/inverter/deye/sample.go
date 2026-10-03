@@ -61,7 +61,7 @@ func SampleRegisters(p *Profile) map[uint16]uint16 {
 		raw := int64(math.Round(value/scale - f.Offset))
 		if f.Count == 2 {
 			regs[f.Addr] = uint16(uint32(raw))
-			regs[f.Addr+1] = uint16(uint32(raw) >> 16)
+			regs[f.hiAddr()] = uint16(uint32(raw) >> 16)
 			return
 		}
 		regs[f.Addr] = uint16(int16(raw))

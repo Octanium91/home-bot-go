@@ -1018,6 +1018,14 @@ func (f *fakeInverterStates) SaveTelemetry(_ context.Context, _ int64, t *domain
 	return nil
 }
 
+func (f *fakeInverterStates) RollUpDay(context.Context, int64, time.Time, time.Time, time.Time) error {
+	return nil
+}
+
+func (f *fakeInverterStates) Days(context.Context, int64, time.Time, time.Time) ([]*domain.InverterDay, error) {
+	return nil, nil
+}
+
 type fakeInverterEvents struct {
 	mu     sync.Mutex
 	rows   []*domain.InverterEvent

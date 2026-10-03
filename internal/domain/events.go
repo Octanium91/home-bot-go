@@ -145,6 +145,11 @@ type InverterState struct {
 	DrainAlerted    bool          `json:"drain_alerted"`
 	DrainLowAlerted bool          `json:"drain_low_alerted"`
 
+	// Counters are the last accepted readings of the lifetime energy
+	// counters (Telemetry.Energy): a reading that disagrees with them is a
+	// glitch kept out of the history.
+	Counters map[EnergyCounter]CounterBase `json:"counters,omitempty"`
+
 	// Cycle is where the battery is in a cycle of giving power, charging and
 	// getting full: the charging and the full battery are told within one
 	// only, never for the inverter topping up a battery it keeps full.
@@ -166,6 +171,16 @@ type DrainSample struct {
 	// of the minute cover.
 	Wh   float64 `json:"wh"`
 	Secs float64 `json:"secs"`
+}
+
+// CounterBase is the last accepted reading of an energy counter
+// (InverterState.Counters).
+type CounterBase struct {
+	KWh float64   `json:"kwh"`
+	At  time.Time `json:"at"`
+	// Off is when the readings started to disagree with KWh; nil while they
+	// agree.
+	Off *time.Time `json:"off,omitempty"`
 }
 
 // BatteryCycle is the step of a battery cycle (InverterState.Cycle).

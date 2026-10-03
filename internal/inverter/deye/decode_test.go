@@ -5,6 +5,8 @@ import (
 	"math"
 	"testing"
 	"time"
+
+	"github.com/Octanium91/home-bot-go/internal/domain"
 )
 
 func near(a, b float64) bool { return math.Abs(a-b) < 1e-6 }
@@ -19,7 +21,7 @@ func setRaw(t *testing.T, p *Profile, regs map[uint16]uint16, name string, raw i
 	}
 	if f.Count == 2 {
 		regs[f.Addr] = uint16(uint32(raw))
-		regs[f.Addr+1] = uint16(uint32(raw) >> 16)
+		regs[f.hiAddr()] = uint16(uint32(raw) >> 16)
 		return
 	}
 	regs[f.Addr] = uint16(int16(raw))
@@ -436,5 +438,53 @@ func TestDecodeErrors(t *testing.T) {
 	}
 	if len(tel.Raw) != 2 {
 		t.Fatalf("Raw = %v", tel.Raw)
+	}
+}
+
+// TestDecodeEnergyCounters: every profile reports the grid frequency and the
+// six lifetime energy counters of the sample scenario.
+func TestDecodeEnergyCounters(t *testing.T) {
+	want := map[domain.EnergyCounter]float64{
+		domain.CounterGridImport: 987.6, domain.CounterGridExport: 234.5, domain.CounterLoad: 3011.1,
+		domain.CounterPV: SampleTotalPVKWh, domain.CounterBatteryCharge: 1234.5, domain.CounterBatteryDischarge: 1200.0,
+	}
+	for _, p := range Profiles {
+		tel, err := Decode(p, SampleRegisters(p), time.Now())
+		if err != nil {
+			t.Fatalf("%s: %v", p.Name, err)
+		}
+		if !near(tel.GridFrequencyHz, 50.01) {
+			t.Errorf("%s: frequency = %v", p.Name, tel.GridFrequencyHz)
+		}
+		if len(tel.Energy) != len(want) {
+			t.Errorf("%s: energy = %v", p.Name, tel.Energy)
+		}
+		for c, v := range want {
+			if !near(tel.Energy[c], v) {
+				t.Errorf("%s: %s = %v, want %v", p.Name, c, tel.Energy[c], v)
+			}
+		}
+	}
+}
+
+// TestDecodeSinglePhaseRegisters: the total grid import is assembled from
+// registers 78 (low) and 80 (high) around the frequency in 79, and the active
+// energy is signed (the registers an AI-W5.1 without panels reported on
+// 2 October 2026).
+func TestDecodeSinglePhaseRegisters(t *testing.T) {
+	p := ProfileSinglePhase
+	regs := SampleRegisters(p)
+	regs[78], regs[80] = 7181, 1
+	regs[60] = 0xFFF8
+	regs[63], regs[64] = 0xE924, 0xFFFF
+	tel, err := Decode(p, regs, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !near(tel.Energy[domain.CounterGridImport], 7271.7) || !near(tel.GridFrequencyHz, 50.01) {
+		t.Errorf("import = %v, frequency = %v", tel.Energy[domain.CounterGridImport], tel.GridFrequencyHz)
+	}
+	if !near(tel.Raw["daily_active_energy_kwh"], -0.8) || !near(tel.Raw["total_active_energy_kwh"], -585.2) {
+		t.Errorf("active energy = %v / %v", tel.Raw["daily_active_energy_kwh"], tel.Raw["total_active_energy_kwh"])
 	}
 }

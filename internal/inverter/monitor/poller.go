@@ -18,6 +18,9 @@ const (
 	// the poll interval.
 	minReadTimeout = 2 * time.Second
 	maxReadTimeout = 30 * time.Second
+	// rollupInterval is how often the summaries of the home's yesterday and
+	// today are brought up to date (poller.maybeRollUp).
+	rollupInterval = 15 * time.Minute
 	// chargeAfterRestore is how long after the people were told the grid is
 	// back the charging that starts is journaled only: the inverter takes
 	// the grid a minute or so after it returns, and charging the battery
@@ -45,9 +48,11 @@ type poller struct {
 
 	// drv is only used by the run goroutine.
 	drv domain.Driver
-	// restoredTold is when the people were last told the grid is back; only
-	// the run goroutine uses it.
+	// restoredTold is when the people were last told the grid is back, and
+	// rolledAt when the day summaries were last brought up to date; only the
+	// run goroutine uses them.
 	restoredTold time.Time
+	rolledAt     time.Time
 
 	refreshCh chan refreshRequest
 	cancel    context.CancelFunc
@@ -219,8 +224,9 @@ func (p *poller) sample(ctx context.Context) (*domain.Telemetry, error) {
 	// silently lost "grid lost".
 	p.handleEvents(ctx, events, now)
 	if readErr == nil {
-		p.maybeHistory(ctx, t, now)
+		p.maybeHistory(ctx, now)
 	}
+	p.maybeRollUp(ctx, now)
 	if err := p.m.repos.InverterStates.Save(ctx, p.snapshot()); err != nil {
 		p.logger.Warn("monitor: persist state", "err", err)
 	}
@@ -310,23 +316,60 @@ func (p *poller) handleEvents(ctx context.Context, events []domain.InverterEvent
 	}
 }
 
-// maybeHistory writes a down-sampled telemetry row when HistoryInterval has
-// elapsed since the previous one, tracking the moment in state.LastHistoryAt
-// so the cadence survives restarts.
-func (p *poller) maybeHistory(ctx context.Context, t *domain.Telemetry, now time.Time) {
+// maybeHistory writes the last sample (its energy counters checked, see
+// acceptEnergy) as a history row when HistoryInterval has elapsed since the
+// previous one, tracking the moment in state.LastHistoryAt so the cadence
+// survives restarts.
+func (p *poller) maybeHistory(ctx context.Context, now time.Time) {
 	p.mu.Lock()
 	due := p.state.LastHistoryAt == nil || now.Sub(*p.state.LastHistoryAt) >= p.cfg.HistoryInterval
+	var last *domain.Telemetry
 	if due {
 		at := now
 		p.state.LastHistoryAt = &at
+		last = cloneTelemetry(p.state.Last)
 	}
 	p.mu.Unlock()
-	if !due {
+	if last == nil {
 		return
 	}
-	if err := p.m.repos.InverterStates.SaveTelemetry(ctx, p.inv.ID, cloneTelemetry(t)); err != nil {
+	if err := p.m.repos.InverterStates.SaveTelemetry(ctx, p.inv.ID, last); err != nil {
 		p.logger.Warn("monitor: save telemetry history", "err", err)
 	}
+}
+
+// maybeRollUp brings the summaries of the home's yesterday and today up to
+// date every rollupInterval (InverterStateRepository.RollUpDay): yesterday's
+// takes in its last minutes after midnight, and an outage going on keeps
+// counting in both.
+func (p *poller) maybeRollUp(ctx context.Context, now time.Time) {
+	if !p.rolledAt.IsZero() && now.Sub(p.rolledAt) < rollupInterval {
+		return
+	}
+	p.rolledAt = now
+	today := midnight(now, p.homeLocation(ctx))
+	for _, from := range []time.Time{today.AddDate(0, 0, -1), today} {
+		if err := p.m.repos.InverterStates.RollUpDay(ctx, p.inv.ID, from, from.AddDate(0, 0, 1), now); err != nil {
+			p.logger.Warn("monitor: roll up a day", "day", from.Format(time.DateOnly), "err", err)
+		}
+	}
+}
+
+// homeLocation returns the time zone of the home of the inverter (UTC when
+// it cannot be read).
+func (p *poller) homeLocation(ctx context.Context) *time.Location {
+	u, err := p.m.repos.Users.GetByID(ctx, p.inv.UserID)
+	if err != nil {
+		p.logger.Debug("monitor: the home's time zone", "err", err)
+		return time.UTC
+	}
+	return u.Location()
+}
+
+// midnight returns the start of the day of t in loc.
+func midnight(t time.Time, loc *time.Location) time.Time {
+	y, m, d := t.In(loc).Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, loc)
 }
 
 // nextDelay returns the wait before the next scheduled sample. Until the

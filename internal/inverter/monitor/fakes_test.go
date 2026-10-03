@@ -236,6 +236,7 @@ type fakeStates struct {
 	mu      sync.Mutex
 	states  map[int64][]byte
 	history map[int64][]*domain.Telemetry
+	rollUps []rollUp
 	saves   int
 	getErr  error
 }
@@ -277,6 +278,38 @@ func (f *fakeStates) SaveTelemetry(_ context.Context, id int64, t *domain.Teleme
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.history[id] = append(f.history[id], cloneTelemetry(t))
+	return nil
+}
+
+// rollUp is one RollUpDay call.
+type rollUp struct {
+	inverterID     int64
+	from, to, when time.Time
+}
+
+func (f *fakeStates) RollUpDay(_ context.Context, id int64, from, to, now time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rollUps = append(f.rollUps, rollUp{inverterID: id, from: from, to: to, when: now})
+	return nil
+}
+
+func (f *fakeStates) Days(context.Context, int64, time.Time, time.Time) ([]*domain.InverterDay, error) {
+	return nil, nil
+}
+
+func (f *fakeStates) rolledUp() []rollUp {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]rollUp(nil), f.rollUps...)
+}
+
+func (f *fakeStates) lastHistory(id int64) *domain.Telemetry {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if h := f.history[id]; len(h) > 0 {
+		return h[len(h)-1]
+	}
 	return nil
 }
 

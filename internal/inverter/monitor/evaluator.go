@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"maps"
 	"math"
 	"time"
 
@@ -89,6 +90,9 @@ func Evaluate(prev *domain.InverterState, inv *domain.Inverter, t *domain.Teleme
 	seen := now
 	next.LastSeenAt = &seen
 	next.Last = cloneTelemetry(t)
+	// The lifetime energy counters that disagree with their last accepted
+	// readings stay out of the sample, and so out of the history.
+	next.Last.Energy, next.Counters = acceptEnergy(next.Counters, t.Energy, now, ratedPower(inv, t))
 	next.Initialized = true
 	next.UpdatedAt = now
 	if wasOffline {
@@ -517,6 +521,13 @@ func cloneState(prev *domain.InverterState, inverterID int64) *domain.InverterSt
 	if prev.DrainWindow != nil {
 		cp.DrainWindow = append(make([]domain.DrainSample, 0, len(prev.DrainWindow)), prev.DrainWindow...)
 	}
+	if prev.Counters != nil {
+		cp.Counters = make(map[domain.EnergyCounter]domain.CounterBase, len(prev.Counters))
+		for c, b := range prev.Counters {
+			b.Off = cloneTime(b.Off)
+			cp.Counters[c] = b
+		}
+	}
 	cp.LastHistoryAt = cloneTime(prev.LastHistoryAt)
 	cp.Last = cloneTelemetry(prev.Last)
 	return &cp
@@ -543,5 +554,62 @@ func cloneTelemetry(t *domain.Telemetry) *domain.Telemetry {
 			cp.Raw[k] = v
 		}
 	}
+	cp.Energy = maps.Clone(t.Energy)
 	return &cp
+}
+
+// Checks of the lifetime energy counters (acceptEnergy).
+const (
+	// energyRateFloorW is the least power the counters may be credited with
+	// between two readings: the grid feeds the house through the inverter
+	// beyond what the inverter itself converts.
+	energyRateFloorW = 30000
+	// energySlackKWh covers the counters' 0.1 kWh steps.
+	energySlackKWh = 0.2
+	// counterResync is how long a counter may disagree with its last
+	// accepted reading before it is taken as it is (a device reset or
+	// replaced).
+	counterResync = time.Hour
+)
+
+// acceptEnergy checks the lifetime energy counters of a sample against their
+// last accepted readings (base) and returns the plausible ones with the new
+// base. A counter only grows, and no faster than the house can move energy
+// (energyRateFloorW, or three times the rated power when that is more): a
+// reading below the base or beyond that since is a glitch and left out, so
+// that the daily energy built from the history stays sound. A counter that
+// disagrees for counterResync is taken as it is. Counters missing from the
+// sample keep their base.
+func acceptEnergy(base map[domain.EnergyCounter]domain.CounterBase, readings map[domain.EnergyCounter]float64, now time.Time, ratedW int) (map[domain.EnergyCounter]float64, map[domain.EnergyCounter]domain.CounterBase) {
+	if len(readings) == 0 {
+		return nil, base
+	}
+	limitKW := math.Max(energyRateFloorW, 3*float64(ratedW)) / 1000
+	accepted := make(map[domain.EnergyCounter]float64, len(readings))
+	next := make(map[domain.EnergyCounter]domain.CounterBase, len(base)+len(readings))
+	for c, b := range base {
+		next[c] = b
+	}
+	for c, v := range readings {
+		b, known := base[c]
+		ok := !known
+		if known {
+			most := b.KWh + limitKW*now.Sub(b.At).Hours() + energySlackKWh
+			ok = (v >= b.KWh && v <= most) || (b.Off != nil && now.Sub(*b.Off) >= counterResync)
+		}
+		if ok {
+			accepted[c] = v
+			next[c] = domain.CounterBase{KWh: v, At: now}
+			continue
+		}
+		off := now
+		if b.Off != nil {
+			off = *b.Off
+		}
+		next[c] = domain.CounterBase{KWh: b.KWh, At: b.At, Off: &off}
+	}
+	if len(accepted) == 0 {
+		accepted = nil
+	}
+	return accepted, next
 }

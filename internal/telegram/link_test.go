@@ -179,6 +179,14 @@ func (r *memStates) Save(_ context.Context, s *domain.InverterState) error {
 
 func (r *memStates) SaveTelemetry(context.Context, int64, *domain.Telemetry) error { return nil }
 
+func (r *memStates) RollUpDay(context.Context, int64, time.Time, time.Time, time.Time) error {
+	return nil
+}
+
+func (r *memStates) Days(context.Context, int64, time.Time, time.Time) ([]*domain.InverterDay, error) {
+	return nil, nil
+}
+
 // memJournal records journal entries.
 type memJournal struct {
 	mu      sync.Mutex

@@ -194,6 +194,15 @@ type InverterStateRepository interface {
 	Save(ctx context.Context, s *InverterState) error
 	// SaveTelemetry appends one down-sampled history row.
 	SaveTelemetry(ctx context.Context, inverterID int64, t *Telemetry) error
+	// RollUpDay folds the history rows of one day of the home [from, to)
+	// (its local midnights; the date is that of from) and the outages of the
+	// journal into the summary of the day, replacing what was there; now
+	// ends an outage still going on. A day without history rows gets no
+	// summary.
+	RollUpDay(ctx context.Context, inverterID int64, from, to, now time.Time) error
+	// Days returns the summaries from since to until (dates, inclusive),
+	// oldest first.
+	Days(ctx context.Context, inverterID int64, since, until time.Time) ([]*InverterDay, error)
 }
 
 // InverterEventRepository persists detected events.

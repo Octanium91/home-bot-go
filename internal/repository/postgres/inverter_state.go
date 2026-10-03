@@ -12,8 +12,8 @@ import (
 )
 
 // InverterStates implements domain.InverterStateRepository on the
-// inverter_state (serialised FSM state) and inverter_telemetry (down-sampled
-// history) tables.
+// inverter_state (serialised FSM state), inverter_telemetry (down-sampled
+// history) and inverter_days (the days of the home) tables.
 type InverterStates struct {
 	pool *pgxpool.Pool
 }
@@ -31,9 +31,116 @@ ON CONFLICT (inverter_id) DO UPDATE
 	// timestamp) is silently dropped instead of failing the poller.
 	sqlTelemetryInsert = `
 INSERT INTO inverter_telemetry (inverter_id, taken_at, battery_soc, battery_power_w, grid_power_w,
-                                load_power_w, pv_power_w, gen_power_w, temp_c, grid_present)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                                load_power_w, pv_power_w, gen_power_w, temp_c, grid_present,
+                                grid_voltage_v, grid_frequency_hz, battery_voltage_v, battery_temp_c, inverter_power_w,
+                                grid_import_kwh, grid_export_kwh, load_kwh, pv_kwh,
+                                battery_charge_kwh, battery_discharge_kwh)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
 ON CONFLICT (inverter_id, taken_at) DO NOTHING`
+
+	// sqlRollUpDay folds the history rows of [$2, $3) and the outages of the
+	// journal into the summary of the date $4; $5 ends an outage going on.
+	// The energy of a counter is its growth since the end of the previous
+	// summary (or since the first row of the day when there is none); the
+	// counters only grow in the history (monitor.acceptEnergy), so the last
+	// reading of the day is its largest. An outage runs from a grid_lost to
+	// the next grid event, so a missed grid_restored cannot stretch it over
+	// the next one; events stamped after $5 (a clock that jumped ahead) are
+	// left out.
+	sqlRollUpDay = `
+WITH day_rows AS (
+    SELECT * FROM inverter_telemetry
+     WHERE inverter_id = $1 AND taken_at >= $2 AND taken_at < $3
+), agg AS (
+    SELECT count(*)::int AS samples,
+           min(grid_voltage_v)    FILTER (WHERE grid_present AND grid_voltage_v > 0)    AS gv_min,
+           avg(grid_voltage_v)    FILTER (WHERE grid_present AND grid_voltage_v > 0)    AS gv_avg,
+           max(grid_voltage_v)    FILTER (WHERE grid_present AND grid_voltage_v > 0)    AS gv_max,
+           min(grid_frequency_hz) FILTER (WHERE grid_present AND grid_frequency_hz > 0) AS gf_min,
+           max(grid_frequency_hz) FILTER (WHERE grid_present AND grid_frequency_hz > 0) AS gf_max,
+           min(battery_voltage_v) FILTER (WHERE battery_voltage_v > 0)                  AS bv_min,
+           max(battery_voltage_v) FILTER (WHERE battery_voltage_v > 0)                  AS bv_max,
+           min(battery_temp_c) AS bt_min, max(battery_temp_c) AS bt_max,
+           min(grid_import_kwh) AS gi_first, max(grid_import_kwh) AS gi_last,
+           min(grid_export_kwh) AS ge_first, max(grid_export_kwh) AS ge_last,
+           min(load_kwh) AS ld_first, max(load_kwh) AS ld_last,
+           min(pv_kwh) AS pv_first, max(pv_kwh) AS pv_last,
+           min(battery_charge_kwh) AS bc_first, max(battery_charge_kwh) AS bc_last,
+           min(battery_discharge_kwh) AS bd_first, max(battery_discharge_kwh) AS bd_last
+      FROM day_rows
+), prev AS (
+    SELECT * FROM inverter_days
+     WHERE inverter_id = $1 AND day < $4::date
+     ORDER BY day DESC
+     LIMIT 1
+), grid_events AS (
+    SELECT type, occurred_at, lead(occurred_at) OVER (ORDER BY occurred_at, id) AS next_at
+      FROM event_log
+     WHERE inverter_id = $1 AND category = 'inverter' AND type IN ('grid_lost', 'grid_restored')
+       AND occurred_at <= $5
+), lost AS (
+    SELECT occurred_at AS began, COALESCE(next_at, $5) AS ended
+      FROM grid_events
+     WHERE type = 'grid_lost'
+), off_grid AS (
+    SELECT (count(*) FILTER (WHERE began >= $2))::int AS outages,
+           COALESCE(sum(EXTRACT(EPOCH FROM LEAST(ended, $3) - GREATEST(began, $2))), 0) AS off_secs,
+           max(EXTRACT(EPOCH FROM ended - began)) FILTER (WHERE began >= $2) AS longest_secs
+      FROM lost
+     WHERE began < $3 AND ended > $2
+)
+INSERT INTO inverter_days (inverter_id, day, samples,
+       grid_import_kwh, grid_export_kwh, load_kwh, pv_kwh, battery_charge_kwh, battery_discharge_kwh,
+       grid_import_total_kwh, grid_export_total_kwh, load_total_kwh, pv_total_kwh,
+       battery_charge_total_kwh, battery_discharge_total_kwh,
+       outages, off_grid_minutes, longest_outage_minutes,
+       grid_voltage_min, grid_voltage_avg, grid_voltage_max, grid_frequency_min, grid_frequency_max,
+       battery_voltage_min, battery_voltage_max, battery_temp_min, battery_temp_max, updated_at)
+SELECT $1, $4::date, a.samples,
+       CASE WHEN a.gi_last IS NOT NULL THEN round(GREATEST(a.gi_last - COALESCE(p.grid_import_total_kwh, a.gi_first), 0)::numeric, 1)::float8 END,
+       CASE WHEN a.ge_last IS NOT NULL THEN round(GREATEST(a.ge_last - COALESCE(p.grid_export_total_kwh, a.ge_first), 0)::numeric, 1)::float8 END,
+       CASE WHEN a.ld_last IS NOT NULL THEN round(GREATEST(a.ld_last - COALESCE(p.load_total_kwh, a.ld_first), 0)::numeric, 1)::float8 END,
+       CASE WHEN a.pv_last IS NOT NULL THEN round(GREATEST(a.pv_last - COALESCE(p.pv_total_kwh, a.pv_first), 0)::numeric, 1)::float8 END,
+       CASE WHEN a.bc_last IS NOT NULL THEN round(GREATEST(a.bc_last - COALESCE(p.battery_charge_total_kwh, a.bc_first), 0)::numeric, 1)::float8 END,
+       CASE WHEN a.bd_last IS NOT NULL THEN round(GREATEST(a.bd_last - COALESCE(p.battery_discharge_total_kwh, a.bd_first), 0)::numeric, 1)::float8 END,
+       COALESCE(a.gi_last, p.grid_import_total_kwh), COALESCE(a.ge_last, p.grid_export_total_kwh),
+       COALESCE(a.ld_last, p.load_total_kwh), COALESCE(a.pv_last, p.pv_total_kwh),
+       COALESCE(a.bc_last, p.battery_charge_total_kwh), COALESCE(a.bd_last, p.battery_discharge_total_kwh),
+       o.outages, round(o.off_secs / 60)::int, round(o.longest_secs / 60)::int,
+       a.gv_min, a.gv_avg, a.gv_max, a.gf_min, a.gf_max, a.bv_min, a.bv_max, a.bt_min, a.bt_max, $5
+  FROM agg a
+ CROSS JOIN off_grid o
+  LEFT JOIN prev p ON TRUE
+ WHERE a.samples > 0
+ON CONFLICT (inverter_id, day) DO UPDATE SET
+       samples = EXCLUDED.samples,
+       grid_import_kwh = EXCLUDED.grid_import_kwh, grid_export_kwh = EXCLUDED.grid_export_kwh,
+       load_kwh = EXCLUDED.load_kwh, pv_kwh = EXCLUDED.pv_kwh,
+       battery_charge_kwh = EXCLUDED.battery_charge_kwh, battery_discharge_kwh = EXCLUDED.battery_discharge_kwh,
+       grid_import_total_kwh = EXCLUDED.grid_import_total_kwh, grid_export_total_kwh = EXCLUDED.grid_export_total_kwh,
+       load_total_kwh = EXCLUDED.load_total_kwh, pv_total_kwh = EXCLUDED.pv_total_kwh,
+       battery_charge_total_kwh = EXCLUDED.battery_charge_total_kwh,
+       battery_discharge_total_kwh = EXCLUDED.battery_discharge_total_kwh,
+       outages = EXCLUDED.outages, off_grid_minutes = EXCLUDED.off_grid_minutes,
+       longest_outage_minutes = EXCLUDED.longest_outage_minutes,
+       grid_voltage_min = EXCLUDED.grid_voltage_min, grid_voltage_avg = EXCLUDED.grid_voltage_avg,
+       grid_voltage_max = EXCLUDED.grid_voltage_max,
+       grid_frequency_min = EXCLUDED.grid_frequency_min, grid_frequency_max = EXCLUDED.grid_frequency_max,
+       battery_voltage_min = EXCLUDED.battery_voltage_min, battery_voltage_max = EXCLUDED.battery_voltage_max,
+       battery_temp_min = EXCLUDED.battery_temp_min, battery_temp_max = EXCLUDED.battery_temp_max,
+       updated_at = EXCLUDED.updated_at`
+
+	sqlDays = `
+SELECT inverter_id, day, samples,
+       grid_import_kwh, grid_export_kwh, load_kwh, pv_kwh, battery_charge_kwh, battery_discharge_kwh,
+       grid_import_total_kwh, grid_export_total_kwh, load_total_kwh, pv_total_kwh,
+       battery_charge_total_kwh, battery_discharge_total_kwh,
+       outages, off_grid_minutes, COALESCE(longest_outage_minutes, 0),
+       grid_voltage_min, grid_voltage_avg, grid_voltage_max, grid_frequency_min, grid_frequency_max,
+       battery_voltage_min, battery_voltage_max, battery_temp_min, battery_temp_max, updated_at
+  FROM inverter_days
+ WHERE inverter_id = $1 AND day BETWEEN $2::date AND $3::date
+ ORDER BY day`
 )
 
 // encodeState serialises the whole FSM state (including the *Since timers
@@ -97,12 +204,65 @@ func (r *InverterStates) Save(ctx context.Context, s *domain.InverterState) erro
 // SaveTelemetry implements domain.InverterStateRepository by appending one
 // history row; a zero TakenAt is stamped with the current time.
 func (r *InverterStates) SaveTelemetry(ctx context.Context, inverterID int64, t *domain.Telemetry) error {
-	_, err := r.pool.Exec(ctx, sqlTelemetryInsert,
+	args := []any{
 		inverterID, nowIfZero(t.TakenAt), t.BatterySOC, t.BatteryPowerW, t.GridPowerW,
 		t.LoadPowerW, t.PVPowerW, t.GenPowerW, t.TempC, t.GridPresent,
-	)
-	if err != nil {
+		t.GridVoltage, t.GridFrequencyHz, t.BatteryVoltage, t.BatteryTempC, t.InverterPowerW,
+	}
+	for _, c := range domain.EnergyCounters {
+		if v, ok := t.Energy[c]; ok {
+			args = append(args, v)
+		} else {
+			args = append(args, nil)
+		}
+	}
+	if _, err := r.pool.Exec(ctx, sqlTelemetryInsert, args...); err != nil {
 		return wrapErr("save inverter telemetry", err)
 	}
 	return nil
+}
+
+// RollUpDay implements domain.InverterStateRepository.
+func (r *InverterStates) RollUpDay(ctx context.Context, inverterID int64, from, to, now time.Time) error {
+	if _, err := r.pool.Exec(ctx, sqlRollUpDay, inverterID, from, to, from.Format(time.DateOnly), now); err != nil {
+		return wrapErr("roll up an inverter day", err)
+	}
+	return nil
+}
+
+// Days implements domain.InverterStateRepository.
+func (r *InverterStates) Days(ctx context.Context, inverterID int64, since, until time.Time) ([]*domain.InverterDay, error) {
+	return queryAll(ctx, r.pool, "list inverter days", scanInverterDay, sqlDays,
+		inverterID, since.Format(time.DateOnly), until.Format(time.DateOnly))
+}
+
+// scanInverterDay reads one inverter_days row in sqlDays order.
+func scanInverterDay(row rowScanner) (*domain.InverterDay, error) {
+	var (
+		d              domain.InverterDay
+		energy, totals [6]*float64
+	)
+	err := row.Scan(&d.InverterID, &d.Day, &d.Samples,
+		&energy[0], &energy[1], &energy[2], &energy[3], &energy[4], &energy[5],
+		&totals[0], &totals[1], &totals[2], &totals[3], &totals[4], &totals[5],
+		&d.Outages, &d.OffGridMinutes, &d.LongestOutageMinutes,
+		&d.GridVoltageMin, &d.GridVoltageAvg, &d.GridVoltageMax, &d.GridFrequencyMin, &d.GridFrequencyMax,
+		&d.BatteryVoltageMin, &d.BatteryVoltageMax, &d.BatteryTempMin, &d.BatteryTempMax, &d.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	d.Energy, d.Totals = counterMap(energy), counterMap(totals)
+	return &d, nil
+}
+
+// counterMap names the values of the six counter columns (in
+// domain.EnergyCounters order), leaving out the NULL ones.
+func counterMap(vals [6]*float64) map[domain.EnergyCounter]float64 {
+	out := make(map[domain.EnergyCounter]float64, len(vals))
+	for i, c := range domain.EnergyCounters {
+		if vals[i] != nil {
+			out[c] = *vals[i]
+		}
+	}
+	return out
 }

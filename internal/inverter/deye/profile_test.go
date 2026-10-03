@@ -224,3 +224,20 @@ func name(p *Profile) string {
 	}
 	return p.Name
 }
+
+// TestProfileValidateSplitField: a two-register field may keep its high
+// word elsewhere, as long as both registers are read.
+func TestProfileValidateSplitField(t *testing.T) {
+	profile := func(f Field) *Profile {
+		return &Profile{Name: "x", Blocks: []Block{{Start: 0, Count: 10}}, Fields: []Field{f}}
+	}
+	if err := profile(Field{Name: "ok", Addr: 2, HiAddr: 4, Count: 2}).Validate(); err != nil {
+		t.Errorf("a covered split field = %v", err)
+	}
+	if err := profile(Field{Name: "out", Addr: 2, HiAddr: 40, Count: 2}).Validate(); err == nil || !strings.Contains(err.Error(), "registers 2 and 40") {
+		t.Errorf("a high word outside the blocks = %v", err)
+	}
+	if err := profile(Field{Name: "one", Addr: 2, HiAddr: 4, Count: 1}).Validate(); err == nil || !strings.Contains(err.Error(), "needs count 2") {
+		t.Errorf("a high word of one register = %v", err)
+	}
+}

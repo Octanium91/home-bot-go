@@ -37,7 +37,7 @@ func fieldValue(f Field, regs map[uint16]uint16) (value float64, raw int64, ok b
 	}
 	var hi uint16
 	if f.Count == 2 {
-		if hi, ok = regs[f.Addr+1]; !ok {
+		if hi, ok = regs[f.hiAddr()]; !ok {
 			return 0, 0, false
 		}
 	}
@@ -138,6 +138,7 @@ func FaultCode(words []uint16) int {
 //   - GridPresent: grid-connected status != 0 OR grid voltage > GridPresentVoltage.
 //   - TempC: max(DC temperature, AC temperature).
 //   - PVPowerW: sum of every Mapping.PVPower field.
+//   - Energy: the lifetime counters of Mapping.Energy the device reports.
 //   - RatedPowerW: plausibility-checked against Profile.RatedPowerBounds,
 //     see RatedPowerW.
 //   - Raw: every decoded field by name.
@@ -236,6 +237,9 @@ func Decode(p *Profile, regs map[uint16]uint16, now time.Time) (*domain.Telemetr
 		t.GridPowerW = int(math.Round(v))
 		telemetryPresent = true
 	}
+	if v, ok := get(m.GridFrequency); ok {
+		t.GridFrequencyHz = v
+	}
 	connected, okConn := get(m.GridConnected)
 	t.GridPresent = (okConn && connected != 0) || t.GridVoltage > GridPresentVoltage
 
@@ -258,6 +262,15 @@ func Decode(p *Profile, regs map[uint16]uint16, now time.Time) (*domain.Telemetr
 	if v, ok := get(m.InverterPower); ok {
 		t.InverterPowerW = int(math.Round(v))
 		telemetryPresent = true
+	}
+
+	for c, name := range m.Energy {
+		if v, ok := get(name); ok {
+			if t.Energy == nil {
+				t.Energy = make(map[domain.EnergyCounter]float64, len(m.Energy))
+			}
+			t.Energy[c] = v
+		}
 	}
 
 	if !telemetryPresent {

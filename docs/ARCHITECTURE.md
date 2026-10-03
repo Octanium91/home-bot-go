@@ -67,7 +67,8 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 | `inverter_alerts` | `(inverter_id, event) → enabled` toggles |
 | `inverter_state` | serialized `domain.InverterState` (FSM state + timers) |
 | `event_log` | the house event journal (§11): every event, inverter ones included, kept for the owner's `history_months` |
-| `inverter_telemetry` | down-sampled samples (~1/min) |
+| `inverter_telemetry` | the minute history of an inverter (pruned with the journal, `history_months`): SOC, the powers of the battery, grid, load, sun, generator and of the inverter itself, temperature, grid present, the grid's voltage and frequency, the battery's voltage and temperature, the six lifetime energy counters (kWh, NULL where absent or a glitch) |
+| `inverter_days` | one row per inverter and day of the home (its local date), kept for good: the energy of the day and the lifetime counters at its end (grid import / export, load, sun, battery charge / discharge), the outages that began that day, the minutes without the grid and the longest outage, the extremes of the grid's voltage and frequency and of the battery's voltage and temperature (§4.4) |
 | `outbox` | notifications kept while Telegram is unreachable (chat, text, buttons, time) |
 | `bot_outages` | periods without Telegram (`offline`) or without the bot running (`down`, with the last inverter readings before it); `reported` once told |
 | `bot_heartbeat` | when the bot was last alive (one row); a gap at start-up is a `down` outage |
@@ -162,6 +163,15 @@ plausible window decodes as 0 and the wizard asks the user. Drivers normalise
 sign conventions to `domain.Telemetry` (battery +charging / −discharging, grid
 +import / −export).
 
+Besides the powers a sample carries the grid frequency and the six lifetime
+energy counters (`Telemetry.Energy`, kWh: grid import and export, load, sun,
+battery charge and discharge; `Mapping.Energy`). A 32-bit field may keep its
+high word apart from the low one (`Field.HiAddr`): the single-phase total
+grid import is regs 78 (low) and 80 (high) around the frequency in 79. The
+single-phase active energy (reg 60, regs 63-64) is signed: an AI-W5.1 without
+panels charging from the grid gives out less than it takes (it read -0.8
+and -585.2 kWh).
+
 ### 4.3 Discovery (`internal/inverter/discovery`)
 
 1. Determine target subnets: `SCAN_SUBNETS` or the container's own IPv4
@@ -195,7 +205,22 @@ One poller goroutine per enabled inverter. Each sample goes through a pure
 
 Edge events are suppressed on the first sample after start (`Initialized`).
 State (including the `*Since` timers) is persisted after every sample so a
-restart does not reset a running overheat timer. Every event is stored in
+restart does not reset a running overheat timer.
+
+**History and days.** Every `HistoryInterval` (1 min) the last sample becomes
+a row of `inverter_telemetry`. Its energy counters are checked first
+(`acceptEnergy`, the last accepted readings in `InverterState.Counters`): a
+counter only grows, and no faster than 30 kW (or three times the rated
+power) could move it since; a reading below or beyond is a glitch and stays
+out of the row, and a counter that disagrees for an hour is taken as it is
+(a reset device). Every 15 min the poller rolls up the home's yesterday and
+today (`RollUpDay`, local midnights of the owner's time zone) into
+`inverter_days`: the energy of the day as the growth of the counters since
+the end of the previous day, the counters at its end, the outages from the
+journal (an outage runs from `grid_lost` to the next grid event; one going
+on counts until now), the extremes of the grid and the battery. The days are
+kept for good, so the energy, the outages and the battery's wear stay
+known after the minute history and the journal are pruned. Every event is stored in
 the journal (`event_log`, §11) and told through `domain.Notifier` when its
 per-inverter toggle is on, the events that always come together in one
 message (`poller.handleEvents`): the grid lost and the battery taking over
@@ -454,7 +479,8 @@ Retention: each user chooses 1..24 months in `/settings` (`history_months`,
 default 3). The pruner (`journal.Pruner`, every 6 hours and at start-up)
 deletes, as of now, the user's journal entries and the telemetry samples of
 their inverters older than that, bot-wide entries and reported outages older
-than the longest retention of any user. Payments and meter readings are
+than the longest retention of any user. The days of the inverters
+(`inverter_days`, a row a day) are kept for good. Payments and meter readings are
 records, not history, and are never pruned. An entry outlives its inverter
 (`inverter_id` becomes NULL); deleting the user (`/reset`) deletes their
 entries.

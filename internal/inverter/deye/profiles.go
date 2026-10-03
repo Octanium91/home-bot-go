@@ -3,6 +3,7 @@ package deye
 import (
 	"strings"
 
+	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/inverter/protocol"
 )
 
@@ -92,6 +93,13 @@ const (
 	FieldFaultWord2     = "fault_word_2"
 	FieldFaultWord3     = "fault_word_3"
 	FieldFaultWord4     = "fault_word_4"
+
+	FieldTotalGridImport       = "total_grid_import_kwh"
+	FieldTotalGridExport       = "total_grid_export_kwh"
+	FieldTotalLoad             = "total_load_kwh"
+	FieldTotalPV               = "total_pv_kwh"
+	FieldTotalBatteryCharge    = "total_battery_charge_kwh"
+	FieldTotalBatteryDischarge = "total_battery_discharge_kwh"
 )
 
 // Plausible nominal power per family, in watts (Profile.RatedPowerMinW /
@@ -127,6 +135,17 @@ func u32(name string, addr uint16, scale float64, doc string) Field {
 	return Field{Name: name, Addr: addr, Count: 2, Scale: scale, Doc: doc}
 }
 
+// i32 is a signed register pair (low word first) with a scale.
+func i32(name string, addr uint16, scale float64, doc string) Field {
+	return Field{Name: name, Addr: addr, Count: 2, Signed: true, Scale: scale, Doc: doc}
+}
+
+// u32split is an unsigned 32-bit value whose high word does not follow the
+// low one.
+func u32split(name string, lo, hi uint16, scale float64, doc string) Field {
+	return Field{Name: name, Addr: lo, HiAddr: hi, Count: 2, Scale: scale, Doc: doc}
+}
+
 // commonMapping is the Mapping shared by the shipped profiles: they use the
 // same field names, only the addresses, scales and the number of PV strings
 // (pvPower) differ.
@@ -151,7 +170,16 @@ func commonMapping(pvPower ...string) Mapping {
 		PVPower:        pvPower,
 		GenPower:       FieldGenPower,
 		InverterPower:  FieldInverterPower,
-		FaultWords:     []string{FieldFaultWord1, FieldFaultWord2, FieldFaultWord3, FieldFaultWord4},
+		GridFrequency:  FieldGridFrequency,
+		Energy: map[domain.EnergyCounter]string{
+			domain.CounterGridImport:       FieldTotalGridImport,
+			domain.CounterGridExport:       FieldTotalGridExport,
+			domain.CounterLoad:             FieldTotalLoad,
+			domain.CounterPV:               FieldTotalPV,
+			domain.CounterBatteryCharge:    FieldTotalBatteryCharge,
+			domain.CounterBatteryDischarge: FieldTotalBatteryDischarge,
+		},
+		FaultWords: []string{FieldFaultWord1, FieldFaultWord2, FieldFaultWord3, FieldFaultWord4},
 	}
 }
 
@@ -185,22 +213,25 @@ var ProfileSinglePhase = &Profile{
 		u32(FieldRatedPower, 16, 0.1, "Rated power (regs 16-17), 0.1 W, low word first"),
 
 		u16(FieldStatus, 59, 1, "Running status (reg 59): 0 standby, 1 self-check, 2 normal, 3 alarm, 4 fault"),
-		u16("daily_active_energy_kwh", 60, 0.1, "Daily active power generation (reg 60), 0.1 kWh"),
-		u32("total_active_energy_kwh", 63, 0.1, "Total active power generation (regs 63-64), 0.1 kWh"),
+		// The active energy is the inverter's net AC output: negative while it
+		// takes more from the AC side than it gives, as an AI-W5.1 without
+		// panels charging from the grid does (reg 60 read 0xFFF8, -0.8 kWh).
+		i16("daily_active_energy_kwh", 60, 0.1, "Daily active energy (reg 60), signed, 0.1 kWh"),
+		i32("total_active_energy_kwh", 63, 0.1, "Total active energy (regs 63-64), signed, 0.1 kWh"),
 		u16("daily_battery_charge_kwh", 70, 0.1, "Daily battery charge (reg 70), 0.1 kWh"),
 		u16("daily_battery_discharge_kwh", 71, 0.1, "Daily battery discharge (reg 71), 0.1 kWh"),
-		u32("total_battery_charge_kwh", 72, 0.1, "Total battery charge (regs 72-73), 0.1 kWh"),
-		u32("total_battery_discharge_kwh", 74, 0.1, "Total battery discharge (regs 74-75), 0.1 kWh"),
+		u32(FieldTotalBatteryCharge, 72, 0.1, "Total battery charge (regs 72-73), 0.1 kWh"),
+		u32(FieldTotalBatteryDischarge, 74, 0.1, "Total battery discharge (regs 74-75), 0.1 kWh"),
 		u16("daily_grid_import_kwh", 76, 0.1, "Daily energy bought from grid (reg 76), 0.1 kWh"),
 		u16("daily_grid_export_kwh", 77, 0.1, "Daily energy sold to grid (reg 77), 0.1 kWh"),
-		// Total energy bought is split across regs 78 and 80 (79 = frequency) and is not decoded.
+		u32split(FieldTotalGridImport, 78, 80, 0.1, "Total energy bought from grid (reg 78 low word, reg 80 high word), 0.1 kWh"),
 		u16(FieldGridFrequency, 79, 0.01, "Grid frequency (reg 79), 0.01 Hz"),
-		u32("total_grid_export_kwh", 81, 0.1, "Total energy sold to grid (regs 81-82), 0.1 kWh"),
+		u32(FieldTotalGridExport, 81, 0.1, "Total energy sold to grid (regs 81-82), 0.1 kWh"),
 		u16("daily_load_kwh", 84, 0.1, "Daily load consumption (reg 84), 0.1 kWh"),
-		u32("total_load_kwh", 85, 0.1, "Total load consumption (regs 85-86), 0.1 kWh"),
+		u32(FieldTotalLoad, 85, 0.1, "Total load consumption (regs 85-86), 0.1 kWh"),
 		temp(FieldDCTemp, 90, "DC (heatsink) temperature (reg 90), (raw-1000)/10 C"),
 		temp(FieldACTemp, 91, "AC (heatsink) temperature (reg 91), (raw-1000)/10 C"),
-		u32("total_pv_kwh", 96, 0.1, "Total PV production (regs 96-97), 0.1 kWh"),
+		u32(FieldTotalPV, 96, 0.1, "Total PV production (regs 96-97), 0.1 kWh"),
 		u16(FieldFaultWord1, 103, 1, "Fault information word 1 (reg 103), bits F1..F16"),
 		u16(FieldFaultWord2, 104, 1, "Fault information word 2 (reg 104), bits F17..F32"),
 		u16(FieldFaultWord3, 105, 1, "Fault information word 3 (reg 105), bits F33..F48"),
@@ -267,16 +298,16 @@ func threePhaseCommonFields() []Field {
 		u16(FieldStatus, 500, 1, "Running status (reg 500): 0 standby, 1 self-check, 2 normal, 3 alarm, 4 fault"),
 		u16("daily_battery_charge_kwh", 514, 0.1, "Daily battery charge (reg 514), 0.1 kWh"),
 		u16("daily_battery_discharge_kwh", 515, 0.1, "Daily battery discharge (reg 515), 0.1 kWh"),
-		u32("total_battery_charge_kwh", 516, 0.1, "Total battery charge (regs 516-517), 0.1 kWh"),
-		u32("total_battery_discharge_kwh", 518, 0.1, "Total battery discharge (regs 518-519), 0.1 kWh"),
+		u32(FieldTotalBatteryCharge, 516, 0.1, "Total battery charge (regs 516-517), 0.1 kWh"),
+		u32(FieldTotalBatteryDischarge, 518, 0.1, "Total battery discharge (regs 518-519), 0.1 kWh"),
 		u16("daily_grid_import_kwh", 520, 0.1, "Daily energy bought from grid (reg 520), 0.1 kWh"),
 		u16("daily_grid_export_kwh", 521, 0.1, "Daily energy sold to grid (reg 521), 0.1 kWh"),
-		u32("total_grid_import_kwh", 522, 0.1, "Total energy bought from grid (regs 522-523), 0.1 kWh"),
-		u32("total_grid_export_kwh", 524, 0.1, "Total energy sold to grid (regs 524-525), 0.1 kWh"),
+		u32(FieldTotalGridImport, 522, 0.1, "Total energy bought from grid (regs 522-523), 0.1 kWh"),
+		u32(FieldTotalGridExport, 524, 0.1, "Total energy sold to grid (regs 524-525), 0.1 kWh"),
 		u16("daily_load_kwh", 526, 0.1, "Daily load consumption (reg 526), 0.1 kWh"),
-		u32("total_load_kwh", 527, 0.1, "Total load consumption (regs 527-528), 0.1 kWh"),
+		u32(FieldTotalLoad, 527, 0.1, "Total load consumption (regs 527-528), 0.1 kWh"),
 		u16("daily_pv_kwh", 529, 0.1, "Daily PV production (reg 529), 0.1 kWh"),
-		u32("total_pv_kwh", 534, 0.1, "Total PV production (regs 534-535), 0.1 kWh"),
+		u32(FieldTotalPV, 534, 0.1, "Total PV production (regs 534-535), 0.1 kWh"),
 		temp(FieldDCTemp, 540, "DC (heatsink) temperature (reg 540), (raw-1000)/10 C"),
 		temp(FieldACTemp, 541, "AC (heatsink) temperature (reg 541), (raw-1000)/10 C"),
 		u16(FieldGridConnected, 552, 1, "Grid-connected status (reg 552): 0 off-grid, 1 on-grid"),

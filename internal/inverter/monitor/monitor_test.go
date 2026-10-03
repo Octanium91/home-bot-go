@@ -674,3 +674,39 @@ func TestMonitor_BackupModeTellsTheSun(t *testing.T) {
 		t.Errorf("messages = %q, want %q", got, want)
 	}
 }
+
+// TestMonitor_HistoryAndDays: the history row carries the grid's frequency
+// and the checked energy counters; the home's yesterday and today are rolled
+// up at the first sample and then every rollupInterval.
+func TestMonitor_HistoryAndDays(t *testing.T) {
+	h := newHarness(t, fastConfig())
+	h.addUser(7, 4242, domain.LangEN)
+	h.users.mu.Lock()
+	h.users.byID[7].Timezone = "Europe/Kyiv"
+	h.users.mu.Unlock()
+	drv := &fakeDriver{}
+	drv.reset(readResult{t: sample(func(t *domain.Telemetry) {
+		t.GridFrequencyHz = 50.01
+		t.Energy = map[domain.EnergyCounter]float64{domain.CounterGridImport: 7271.7}
+	})})
+	h.addInverter(testInverter(), drv)
+	h.run(t)
+
+	waitFor(t, waitTimeout, "history written", func() bool { return h.states.historyLen(1) >= 2 })
+	if last := h.states.lastHistory(1); last.GridFrequencyHz != 50.01 || last.Energy[domain.CounterGridImport] != 7271.7 {
+		t.Errorf("history row = %+v", last)
+	}
+	ups := h.states.rolledUp()
+	if len(ups) != 2 {
+		t.Fatalf("roll-ups = %+v, want yesterday and today once", ups)
+	}
+	kyiv, err := time.LoadLocation("Europe/Kyiv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	today := midnight(ups[1].when, kyiv)
+	if !ups[0].from.Equal(today.AddDate(0, 0, -1)) || !ups[0].to.Equal(today) ||
+		!ups[1].from.Equal(today) || !ups[1].to.Equal(today.AddDate(0, 0, 1)) {
+		t.Errorf("roll-ups = %+v, today %v", ups, today)
+	}
+}
