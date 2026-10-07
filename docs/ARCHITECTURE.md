@@ -7,7 +7,8 @@ bills, reports) and monitors solar/hybrid inverters on the local network.
 * **Database:** PostgreSQL 18.6 (`postgres:18.6-alpine`).
 * **Containers:** Alpine images only (`golang:1.27.1-alpine` build stage,
   `alpine:3.23` runtime, `postgres:18.6-alpine`).
-* **OCR (optional):** local Ollama vision model over its REST API.
+* **OCR (optional):** a local Ollama vision model first, Google Gemini
+  second, each switched on per home (§6).
 
 ## 1. Layering
 
@@ -41,12 +42,14 @@ bills, reports) and monitors solar/hybrid inverters on the local network.
 │  internal/i18n     go-i18n wrapper + embedded JSON catalogues        │
 │  internal/fsm      persisted per-user dialogue state machine         │
 │  internal/config   environment configuration                         │
+│  internal/journal  journal.Record, the history pruner (Pruner)       │
 │  migrations        embedded SQL (goose)                              │
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
 Dependency rule: arrows only point downwards. `domain` imports nothing from
-the project; every other package may import `domain`, `i18n`, `fsm`, `config`.
+the project; every other package may import `domain`, `i18n`, `fsm`, `config`
+and `journal` (which imports only `domain`).
 
 ## 2. Database schema (PostgreSQL 18.6)
 
@@ -61,7 +64,7 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 | `dialog_states` | persisted FSM session (`state`, `data JSONB`) — the "onboarding params" while the wizard runs |
 | `payments` | rent payments and utility bills; `period` = first day of covered month; `created_by` who recorded it |
 | `meter_readings` | one row per meter per period; `submitted_at` set on confirmation (`submitted_by` who confirmed); `created_by` who recorded it |
-| `photos` | every photo sent to the bot with its downloaded copy, the queue of the background reader (`status`, `retry_at`, `attempts`), the value or the receipt (`receipt JSONB`) read and by whom, whether its card still has to reach the user (`card_pending`), its album (`group_id`, `lead_id`: the photo whose card carries the album's receipt), the reading recorded from it (§6) |
+| `photos` | every photo sent to the bot with its downloaded copy, the queue of the background reader (`status`, `retry_at`, `attempts`), the value or the receipt (`receipt JSONB`) read and by whom, whether its card still has to reach the user (`card_pending`), its album (`group_id`, `lead_id`: the photo whose card carries the album's receipt), the reading recorded from it (§6); the copy goes once the photo is recorded, and with the journal after `history_months` |
 | `reminder_log` | idempotency ledger `(user, kind, period, stage)` for the scheduler |
 | `inverters` | host/port/protocol/logger serial, rated power (+ source), thresholds, enabled, `mode` (`auto` / `backup` / `solar`, §4.4) |
 | `inverter_alerts` | `(inverter_id, event) → enabled` toggles |
@@ -197,7 +200,8 @@ One poller goroutine per enabled inverter. Each sample goes through a pure
 | `charging_started` | within a battery cycle only (`InverterState.Cycle`): the battery charges (> +50 W) below 100% after it gave power (< −50 W: the house ran on it, with the grid or without); once per discharge. The inverter topping up a full battery (a few hundred watts at 100% for some minutes, every few hours) is no news |
 | `battery_full` | SOC reaches 100% at the end of that charge; a full reading ends the cycle silently otherwise (an outage too short to move the SOC, a charge that went by while the inverter was not read) |
 | `generator_started` | edge: gen power > 100 W |
-| `pv_started` | edge: PV > `PVStartWatts`; the first one of the inverter carries `first` and sets `InverterState.Solar` (it has panels) |
+| `pv_started` | edge: PV > `PVStartWatts` |
+| `solar_found` | an inverter not yet known to have panels produces for `SolarConfirm` (10 min) without a break (`InverterState.SolarFrom`; a minute of sun on a mirror, or a misread, does not count): it has panels, `InverterState.Solar` is set. Not a toggle of its own (`AllEvents`): told in auto mode, which turns to a solar station with it, journaled only otherwise |
 | `pv_stopped` | PV ≤ `PVStartWatts` continuously for `PVStopDebounce` after producing |
 | `overheat` | temp > `OverheatTempC` continuously ≥ `ProlongedDuration` (2 min); fires once until temp < threshold − hysteresis |
 | `full_load` | inverter output ≥ `FullLoadRatio` (90%) × `RatedPowerW` continuously ≥ `ProlongedDuration`; fires once until output < ratio − `FullLoadHysteresisRatio` (80%). Output is the inverter's own conversion power (Deye reg 175), so load the grid passes through in bypass never counts; nominal power from registers or user, never hard-coded |
@@ -220,7 +224,30 @@ the end of the previous day, the counters at its end, the outages from the
 journal (an outage runs from `grid_lost` to the next grid event; one going
 on counts until now), the extremes of the grid and the battery. The days are
 kept for good, so the energy, the outages and the battery's wear stay
-known after the minute history and the journal are pruned. Every event is stored in
+known after the minute history and the journal are pruned. Each counter
+counts on its own: its first and last reading of the day are the first and
+last rows that have it, so a counter missing from a row (a glitch kept out)
+does not take the others' readings with it.
+
+**A wrong clock.** The host cannot tell a wrong wall clock by itself: its
+time sync took the time of a broken pool server and ran 17 months ahead,
+"synchronized", for 24 minutes on 2026-10-03 and for hours on 2026-10-07.
+The bot learns Telegram's time from the Date header of its answers
+(`domain.ServerTime`, filled in by the HTTP transport of the bot; a clock
+far enough off makes TLS refuse Telegram's certificate, so no answer, no
+time). A poller dates a history row or rolls up a day only with a wall
+clock within 2 min of Telegram's time, which then anchors its
+`domain.ClockGuard`; while Telegram's time is not known (no internet, when
+an outage makes the history matter most) the guard lets the clock date them
+unless it jumped since the anchor by more than 2 min, and it never takes a
+jump for the time by itself. A stored state's times that lie ahead of now
+are forgotten when the poller starts and when the clock is back in line
+(`sanitizeState`: the last history row, the timers, the drain window, the
+accepted counters), so a state saved while the clock ran ahead does not stop
+the history until it catches up. What a wrong clock dated in the future
+goes with the pruner (§11).
+
+**Telling.** Every event is stored in
 the journal (`event_log`, §11) and told through `domain.Notifier` when its
 per-inverter toggle is on, the events that always come together in one
 message (`poller.handleEvents`): the grid lost and the battery taking over
@@ -239,10 +266,17 @@ battery, the start and end of solar generation and the battery low while
 the grid is there; outages, and the battery low and the drain forecast
 during them, are told as ever. **Auto** (the default) is a backup supply
 until the inverter produced solar power (`InverterState.Solar`) and a solar
-station from then on; its first solar power is told once with a line that
-says so (`inverter.alert.pv_first`). The inverter's own work mode (selling
+station from then on (`solar_found`, told once with a line that says so).
+The alert toggles mark the events a solar station only journals (📓,
+`domain.SolarRoutine`) and say so. The inverter's own work mode (selling
 first, zero export, time of use) does not tell whether panels are there,
 hence the setting.
+
+**A moved inverter.** A device found by `/rescan` (or typed) that has the
+logger serial or the inverter serial of an inverter of the home is that
+inverter at a new address (a DHCP lease ran out): `AddDiscovered` moves it
+(`ErrInverterMoved`, journaled `inverter_moved`) instead of adding a second
+one, so its history, days and settings stay.
 
 ## 5. Scheduler (`internal/scheduler`)
 
@@ -293,7 +327,9 @@ may overlap), unless one of them is known to show a meter; when that yields
 a receipt, the photo with the progress message carries it and the others
 follow it (`lead_id`: no card of their own, deleted with it, read again
 with it). Otherwise (meter photos) every photo is read on its own and gets
-its own card.
+its own card. A page that arrives after its album was read (Telegram may
+deliver it late) joins the album's card (`lead_id`, nothing read) and the
+user is told to read the album again with it.
 
 **Read in the background.** One worker (`runPhotos`) serves the queue
 oldest first, one photo at a time (a local GPU reads one image at a time
@@ -346,7 +382,9 @@ of photos can wait at once:
   printed currency is not one the bot keeps). The photo is claimed before a
   bill is recorded (`Photos.SaveReceipt`), so the card and the dialogue
   cannot both save it, and a save broken off keeps only the services not
-  saved yet; the copies of the photos go once it is saved.
+  saved yet; the copies of the photos go once it is saved. The copy of a
+  photo never recorded goes with the journal, after the home's
+  `history_months`.
 
 The actions run under the per-user lock and claim the photo first, so a
 double tap records once. Once every meter of the home has a value for the
@@ -364,22 +402,24 @@ is pulled, the key is accepted).
 | Package | Signature |
 |---------|-----------|
 | `postgres` | `Connect(ctx, dsn) (*pgxpool.Pool, error)`; `Migrate(ctx, pool) error`; `NewRepositories(pool) *domain.Repositories` |
-| `service` | `NewHome(repos, defaultTZ) *Home`; `NewRent(repos) *Rent`; `NewMeters(repos) *Meters`; `NewBills(repos) *Bills`; `NewReports(repos) *Reports`; `NewInverters(repos, domain.Scanner, domain.DriverFactory) *Inverters`; `NewPhotos(repos, *Meters) *Photos` |
+| `service` | `NewHome(repos, defaultTZ) *Home`; `NewRent(repos) *Rent`; `NewMeters(repos) *Meters`; `NewBills(repos) *Bills`; `NewReports(repos) *Reports`; `NewInverters(repos, domain.Scanner, domain.DriverFactory) *Inverters`; `NewPhotos(repos, *Meters, *Bills) *Photos` |
 | `discovery` | `New(Config{Subnets, Ports, Timeout, Concurrency, Logger}) *Scanner` (implements `domain.Scanner`) |
 | `driver` | `Open(ctx, *domain.Inverter) (domain.Driver, error)` |
-| `monitor` | `New(repos, *i18n.Translator, domain.DriverFactory, domain.MonitorConfig, *slog.Logger) *Monitor`; `SetNotifier(domain.Notifier)`; `Run(ctx) error`; `Reload(ctx) error`; `State(inverterID) (*domain.InverterState, bool)`; `Refresh(ctx, inverterID) (*domain.Telemetry, error)`; `FormatStatus(tr, lang, inv, state) string` |
+| `monitor` | `New(repos, *i18n.Translator, domain.DriverFactory, domain.MonitorConfig, *slog.Logger) *Monitor`; `SetNotifier(domain.Notifier)`; `SetServerTime(*domain.ServerTime)`; `Run(ctx) error`; `Reload(ctx) error`; `State(inverterID) (*domain.InverterState, bool)`; `Refresh(ctx, inverterID) (*domain.Telemetry, error)`; `FormatStatus(tr, lang, inv, state) string` |
 | `ollama` | `New(baseURL, model, timeout) *Client` (an `ocr.Reader`: `Read(ctx, ocr.Request) (*ocr.Extraction, error)`, `Check(ctx) error`) |
 | `gemini` | `New(apiKey, model, timeout) *Client` (an `ocr.Reader`) |
 | `scheduler` | `New(repos, *i18n.Translator, domain.Notifier, *slog.Logger) *Scheduler`; `Run(ctx) error`; `RunOnce(ctx, now time.Time) error` |
-| `telegram` | `New(*config.Config, Deps) (*Bot, error)`; `RecordStartup(ctx)`; `Run(ctx) error`; `*Bot` implements `domain.Notifier`. `Deps.Monitor` is satisfied by `*monitor.Monitor`; `Deps.Readers` (`ReaderFactory`: `Ollama(url, model)`, `Gemini(key, model)`) creates the photo readers of a user |
-| `journal` | `Record(ctx, domain.JournalRepository, domain.JournalEntry)`; `NewPruner(domain.JournalRepository, *slog.Logger) *Pruner`; `Run(ctx) error` |
+| `telegram` | `New(*config.Config, Deps) (*Bot, error)`; `RecordStartup(ctx)`; `Run(ctx) error`; `*Bot` implements `domain.Notifier`. `Deps.Monitor` is satisfied by `*monitor.Monitor`; `Deps.Readers` (`ReaderFactory`: `Ollama(url, model)`, `Gemini(key, model)`) creates the photo readers of a user; `Deps.ServerTime` learns Telegram's time |
+| `journal` | `Record(ctx, domain.JournalRepository, domain.JournalEntry)`; `NewPruner(domain.JournalRepository, *domain.ServerTime, *slog.Logger) *Pruner`; `Run(ctx) error` |
 
 Wiring order in `app.Run`: repositories → translator → scanner, driver
-factory, monitor → services → Telegram bot (receives the monitor, the photo
-service and the reader factory) → `monitor.SetNotifier(bot)` → scheduler (with
+factory, monitor → services → the server time (`domain.ServerTime`, given to
+the monitor) → Telegram bot (receives the monitor, the photo service, the
+reader factory and the server time) → `monitor.SetNotifier(bot)` → scheduler (with
 the bot as notifier) → `bot.RecordStartup` (before any worker, see §10) →
 `errgroup` running `bot.Run` (which also runs the photo worker),
-`monitor.Run`, `scheduler.Run` and the journal pruner's `Run`; each returns
+`monitor.Run`, `scheduler.Run` and the journal pruner's `Run` (with the server
+time); each returns
 nil on context cancellation.
 
 ## 8. i18n
@@ -433,8 +473,13 @@ Alerts and reminders reach the user through `Bot.Send` (`domain.Notifier`).
   than 2 minutes as a period the bot did not run (server off, container
   stopped) and stores a `down` outage together with the last persisted sample
   of every enabled inverter, read before the monitor replaces it. An
-  `offline` outage left open by the previous run continues until the first
-  successful probe. Everything is in PostgreSQL, so it survives power cuts.
+  `offline` outage left open by the previous run ends where the bot stopped
+  when there was such a downtime (the two do not overlap), otherwise it
+  continues until the first successful probe. A heartbeat that lies in the
+  future (a clock that ran ahead) tells no downtime and is overwritten.
+  Kept notifications and untold outages found at start-up are delivered by
+  the first flush; with nothing kept, notifications go out at once.
+  Everything is in PostgreSQL, so it survives power cuts.
 * **Digest.** When Telegram answers and something waits, every onboarded user
   (and any other chat with kept notifications) gets one message: "back
   online", each outage with its period and duration (with the user's last
@@ -443,7 +488,11 @@ Alerts and reminders reach the user through `Bot.Send` (`domain.Notifier`).
   follow one by one with their buttons and a "delivered late" line; the
   inverter Status button is dropped. A send that fails for want of a
   connection stops the flush and what was not delivered stays; a chat
-  Telegram refuses for good is dropped. An outage under a minute
+  Telegram refuses for good (400, 403) is dropped. "Too many requests" (429)
+  is waited out once when Telegram asks for 30 s or less; that and any other
+  answer (a 5xx) keep the notification for the next flush, which runs on the
+  next probe. Which outages a chat was told is remembered, so a flush cut
+  short does not tell them again. An outage under a minute
   (`minToldOutage`) is no news: it stays in the journal and is marked
   reported, but the digest leaves it out (no digest at all when nothing else
   waits), and so does the internet line of `/status`.
@@ -464,10 +513,10 @@ repository is a no-op, a failure is logged).
 | `connectivity` | `telegram_offline` / `telegram_online` | telegram link watcher | `error` / `since`, `minutes` |
 | `connectivity` | `bot_down` (at the time the bot stopped) | telegram `RecordStartup` | `until`, `minutes` |
 | `reminder` | `reminder_sent` | scheduler | `kind`, `period`, `stage` |
-| `finance` | `rent_paid`, `bill_added`, `payment_deleted`, `meter_reading`, `meters_submitted` | services Rent, Bills, Meters | amounts in minor units, currency, period, meter, value, source (`ocr`: confirmed as read from a photo, `manual`: typed) |
+| `finance` | `rent_paid`, `bill_added`, `payment_deleted`, `meter_reading`, `meters_submitted` | services Rent, Bills, Meters | amounts in minor units, currency, period, meter, value, source (`ocr`: confirmed as read from a photo, `manual`: typed); a payment deleted from a report: its `kind`, `category`, `amount`, `currency`, `period` |
 | `finance` | `photo_read` (every read of a photo or an album, failed ones included), `photo_deleted` | service Photos | `photo_id`, `purpose`, `kind`, `period`, `reader`, `model`, `meter`, `value`, a receipt's `amount`, `currency`, `items` and `photos` (of an album), `failures` (`reader:reason`), `seconds`; `status` of a deleted photo |
 | `settings` | `rent_enabled`, `rent_disabled`, `meters_changed` | service Home (`SaveSettings`) | the rent `amount`, `currency`, `day`; the `meters` of the home |
-| `device` | `inverter_added`, `inverter_removed`, `inverter_enabled`, `inverter_disabled` | service Inverters | name, address, protocol, rated power |
+| `device` | `inverter_added`, `inverter_removed`, `inverter_enabled`, `inverter_disabled`, `inverter_moved` | service Inverters | name, address, protocol, rated power; `from` / `to` of a moved one |
 | `people` | `invite_created`, `invite_revoked`, `member_joined`, `member_role`, `member_blocked`, `member_unblocked`, `member_removed` | service Home (members.go) | `invite_id`, `role` and `expires_at`; the `member_id`, `name`, `role` (`from` / `to`), `again` for a member who came back |
 
 Every entry names who caused it (`actor_id`, from the context of the request:
@@ -479,15 +528,21 @@ type constant next to the others in `internal/domain/journal.go`, call
 that checks the entry).
 
 Retention: each user chooses 1..24 months in `/settings` (`history_months`,
-default 3). The pruner (`journal.Pruner`, every 6 hours and at start-up)
-deletes, as of now, the user's journal entries and the telemetry samples of
-their inverters older than that, bot-wide entries and reported outages older
-than the longest retention of any user. The days of the inverters
-(`inverter_days`, a row a day) are kept for good. A round is skipped while
-the wall clock disagrees with the elapsed time by more than 10 min: a clock
-running ahead (the server's ran 17 months ahead for 24 minutes on
-2026-10-03; migration 00010 deleted what it dated) would otherwise take the
-whole history with it. Payments and meter readings are
+default 3). The pruner (`journal.Pruner`, every 6 hours) deletes, as of now,
+the user's journal entries, the telemetry samples of their inverters and the
+copies of their photos older than that, bot-wide entries and reported
+outages older than the longest retention of any user. The days of the
+inverters (`inverter_days`, a row a day) are kept for good. The first round
+runs 5 minutes after start-up, when the bot has heard from Telegram, and a
+round prunes only by a wall clock within 10 min of Telegram's time
+(`domain.ServerTime`, §4.4): a clock running ahead would otherwise take the
+whole history with it (a guard of the clock against itself takes a wrong
+time that lasts for hours for the time). Without Telegram's time the round
+waits for the next one. A checked round also deletes what is dated more
+than a day after now, journal entries, telemetry samples, the days of the
+inverters and outages: what a wrong clock dated goes once it is right
+(migration 00010 deleted what the jump of 2026-10-03 left). Payments and
+meter readings are
 records, not history, and are never pruned. An entry outlives its inverter
 (`inverter_id` becomes NULL); deleting the user (`/reset`) deletes their
 entries.
@@ -509,9 +564,12 @@ One message with the state of the home, refreshed in place by its button
   payments for the previous month add up to (utilities are paid for the
   month behind; per currency), or "nothing recorded yet". `/pay` →
   "Utilities (total)" records one amount for all of them (category
-  `utilities`), the separate bills count too. A bill is for the previous
-  month and in the household currency unless the amount step switches the
-  month (`pay:per:`) or the currency (`pay:cur:`).
+  `utilities`), the separate bills count too. A bill is for the month
+  before its payment date (before the current one while the date is not
+  known) and in the household currency, unless the amount step picks the
+  month (`pay:per:`) or the currency (`pay:cur:`). A payment date that moves
+  the bill to another month than the amount step showed asks which one it
+  is (`bill_period`: the month by the date, or the one shown).
 * **Meter readings** (skipped for a home without meters): the period of
   `Meters.Upcoming` (the previous month while overdue, otherwise the current
   one; a month whose day lies before the user registered is not tracked):
@@ -522,6 +580,16 @@ One message with the state of the home, refreshed in place by its button
 
 The detailed card of one inverter (`monitor.FormatStatus`) stays behind the
 Status button of the alerts (`inv:status:<id>`) and in the inverter menu.
+
+**Correcting the records.** The month report (`/current_month`, the months
+of the reports menu) offers whoever records to delete a payment of the
+month entered by mistake, a bill or a rent payment (the month is due
+again): the list of them (`report:del:<YYYY-MM>`), the question
+(`report:delp:<id>:<YYYY-MM>`), the deletion (`report:delok:...`,
+journaled with what it was), the month again (`report:m:<YYYY-MM>`). The
+rent switched off and on again within a day (`rentToggleGrace`, read from
+the journal) keeps `rent_since`: a month already due stays due, it is a
+mistake put right, not a new rent.
 
 ## 13. People of the home (`internal/service/members.go`, `internal/telegram/users.go`, `access.go`)
 
@@ -558,7 +626,10 @@ reminders only to those who still record.
 `access.go` checks every command (`commandPerms`), every callback prefix
 (the `perm` of its registration) and every photo; the main menu, `/help` and
 the chat's command list show only what the role may use, and the status
-hides the money and the settings buttons accordingly.
+hides the money and the settings buttons accordingly. The menu of a chat
+without one of its own is `/start` only: a stranger can do nothing else,
+and a member who is blocked or removed loses the chat's menu and gets that
+one.
 
 **Invitations.** `/users` → ➕ → the role → how long the link works (1 hour,
 1 day, 7 days) → `https://t.me/<bot>?start=<token>`: 24 random bytes,
@@ -573,7 +644,9 @@ observer), blocks / lets in again and removes; the member is told in their
 language and loses a dialogue they may no longer have. A removed member's
 row stays (`removed_at`): what they recorded keeps their name ("no longer in
 the home" in the reports), and a new invitation brings them back on the same
-row.
+row. `/reset` deletes the people of the home with it: its question names
+them, and afterwards the active ones are told and every one loses the
+chat's menu.
 
 **Whose data, who did it.** A call carries the `actor` (the person: their
 dialogue, chat, language, role) and the `home` (the superuser whose data it

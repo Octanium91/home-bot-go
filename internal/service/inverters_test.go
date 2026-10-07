@@ -148,7 +148,7 @@ func TestInvertersAddDiscovered(t *testing.T) {
 		// characters): the default name is shortened, the model kept whole.
 		model := "Deye SUN-xK-SG0xLP1 / AI-W5.1 single-phase hybrid [Single-Phase Hybrid Inverter]"
 		d := discovered("192.168.1.54", 8899, domain.ProtocolSolarmanV5, &domain.DeviceInfo{
-			Model: model, RatedPowerW: 6000, LoggerSerial: 1234567890})
+			Model: model, RatedPowerW: 6000, LoggerSerial: 1234567891})
 		inv, err := svc.AddDiscovered(ctx, user.ID, d, "")
 		if err != nil {
 			t.Fatalf("AddDiscovered: %v", err)
@@ -640,5 +640,37 @@ func TestInvertersReadInfoAndRefreshRatedPower(t *testing.T) {
 	}
 	if _, err := svc.ReadInfo(ctx, nil); ValidationReason(err) != ReasonUser {
 		t.Fatalf("nil inverter = %v", err)
+	}
+}
+
+// TestInvertersMoved: a device that is an inverter of the user (the same
+// logger or inverter serial) found at another address moves that inverter
+// instead of adding a second one.
+func TestInvertersMoved(t *testing.T) {
+	ctx := context.Background()
+	repos := newRepos()
+	svc := NewInverters(repos, &fakeScanner{}, nil)
+	user := seedUser(t, repos, "Europe/Kyiv")
+	logger, err := svc.AddDiscovered(ctx, user.ID, domain.DiscoveredDevice{Host: "192.168.1.57", Port: 8899,
+		Protocol: domain.ProtocolSolarmanV5, LoggerSerial: 2712345678}, "Deye")
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved, err := svc.AddDiscovered(ctx, user.ID, domain.DiscoveredDevice{Host: "192.168.1.61", Port: 8899,
+		Protocol: domain.ProtocolSolarmanV5, LoggerSerial: 2712345678}, "")
+	if !errors.Is(err, ErrInverterMoved) || moved.ID != logger.ID || moved.Host != "192.168.1.61" || moved.Name != "Deye" {
+		t.Fatalf("moved = %+v, %v", moved, err)
+	}
+	modbus, err := svc.AddDiscovered(ctx, user.ID, discovered("10.0.0.5", 502, domain.ProtocolModbusTCP,
+		&domain.DeviceInfo{Serial: "2306123456"}), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := svc.AddDiscovered(ctx, user.ID, discovered("10.0.0.9", 502, domain.ProtocolModbusTCP,
+		&domain.DeviceInfo{Serial: "2306123456"}), ""); !errors.Is(err, ErrInverterMoved) || again.ID != modbus.ID {
+		t.Errorf("moved by its serial = %+v, %v", again, err)
+	}
+	if list, _ := svc.List(ctx, user.ID); len(list) != 2 {
+		t.Errorf("inverters = %+v", list)
 	}
 }

@@ -309,9 +309,14 @@ func (b *Bot) showAlerts(ctx context.Context, c *call, inv *domain.Inverter) {
 		return
 	}
 	sid := strconv.FormatInt(inv.ID, 10)
+	st, _ := b.deps.Monitor.State(inv.ID)
+	solar := inv.SolarStation(st)
+	title := b.t(c.lang, "bot.invset.alerts_title", map[string]any{"Name": inv.Name})
+	if solar {
+		title += "\n\n" + b.t(c.lang, "bot.invset.alerts_solar", map[string]any{"Mark": journalMark})
+	}
 	b.answer(ctx, c, "", false)
-	b.edit(ctx, c, b.t(c.lang, "bot.invset.alerts_title", map[string]any{"Name": inv.Name}),
-		b.alertsKeyboard(c.lang, alerts, cbInv+"alert:"+sid+":", b.t(c.lang, "core.back"), cbInv+"menu:"+sid))
+	b.edit(ctx, c, title, b.alertsKeyboard(c.lang, alerts, solar, cbInv+"alert:"+sid+":", b.t(c.lang, "core.back"), cbInv+"menu:"+sid))
 }
 
 // reloadMonitor asks the monitor to pick up changed inverter rows.

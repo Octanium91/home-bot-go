@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -21,6 +22,9 @@ import (
 //	               (pay:per:<YYYY-MM> switches the month,
 //	               pay:cur:<code> the currency)
 //	bill_date      callback pay:date:today or text date  -> bill_note
+//	               (-> bill_period when the date moves the bill to another
+//	               month than the amount step showed)
+//	bill_period    callback pay:per:<YYYY-MM>            -> bill_note
 //	bill_note      text or callback pay:note:skip        -> Bills.Add, idle
 //
 // A bill is for the month before its payment unless another month is
@@ -41,6 +45,8 @@ func (b *Bot) billPrompt(ctx context.Context, c *call, s *fsm.Session, state fsm
 		return b.billAmountPrompt(c, s)
 	case stBillDate:
 		return b.billDatePrompt(c, s)
+	case stBillPeriod:
+		return b.billPeriodPrompt(c, s)
 	case stBillNote:
 		return b.billNotePrompt(c, s)
 	default:
@@ -298,8 +304,14 @@ func (b *Bot) stBillDate(ctx context.Context, c *call, s *fsm.Session, ev fsm.Ev
 	default:
 		return b.billRepeat(ctx, c, s)
 	}
+	shown := b.billPeriod(c, s)
 	s.Set(keyBillDate, date.Format(isoDate))
 	ack := b.t(c.lang, "finance.bill_date_set", map[string]any{"Date": b.formatDate(c.lang, date)})
+	if !s.Bool(keyBillPeriodSet) && b.billPeriod(c, s) != shown {
+		// The amount step said another month: ask rather than switch.
+		s.Set(keyBillShown, shown.String())
+		return b.billNext(ctx, c, s, ack, stBillPeriod)
+	}
 	return b.billNext(ctx, c, s, ack, stBillNote)
 }
 
@@ -412,5 +424,48 @@ func (b *Bot) registerBillStates() {
 	b.fsm.Register(stBillAmount, b.withCall(b.stBillAmount))
 	b.fsm.Register(stBillDate, b.withCall(b.stBillDate))
 	b.fsm.Register(stBillNote, b.withCall(b.stBillNote))
+	b.fsm.Register(stBillPeriod, b.withCall(b.stBillPeriod))
 	b.registerRentAmountState()
+}
+
+// billPeriodPrompt asks which month the bill is for: the month before its
+// payment date, or the one the amount step showed.
+func (b *Bot) billPeriodPrompt(c *call, s *fsm.Session) (string, *models.InlineKeyboardMarkup) {
+	lang := c.lang
+	byDate := b.billPeriod(c, s)
+	var periods []models.InlineKeyboardButton
+	for _, q := range b.billPeriodChoices(c, s) {
+		periods = append(periods, b.periodButton(lang, q, cbPay+"per:"+q.String()))
+	}
+	d, _ := parseISODate(s.String(keyBillDate), c.home.Location())
+	text := b.t(lang, "finance.bill_period_prompt", map[string]any{
+		"Date": b.formatDate(lang, d), "Period": b.periodName(lang, byDate),
+	})
+	return text, keyboard(periods, b.cancelRow(lang, cbPay+"cancel"))
+}
+
+// billPeriodChoices are the months of the bill_period step: the one by the
+// payment date first, then the one the amount step showed.
+func (b *Bot) billPeriodChoices(c *call, s *fsm.Session) []domain.Period {
+	out := []domain.Period{b.billPeriod(c, s)}
+	if shown, err := domain.ParsePeriod(s.String(keyBillShown)); err == nil && shown != out[0] {
+		out = append(out, shown)
+	}
+	return out
+}
+
+// stBillPeriod takes the month picked for the bill.
+func (b *Bot) stBillPeriod(ctx context.Context, c *call, s *fsm.Session, ev fsm.Event) (fsm.State, error) {
+	if ev.Kind != fsm.EventCallback || !strings.HasPrefix(ev.Data, cbPay+"per:") {
+		return b.billRepeat(ctx, c, s)
+	}
+	p, err := domain.ParsePeriod(strings.TrimPrefix(ev.Data, cbPay+"per:"))
+	if err != nil || !slices.Contains(b.billPeriodChoices(c, s), p) {
+		b.answer(ctx, c, b.t(c.lang, "core.invalid_choice"), false)
+		return s.State, nil
+	}
+	s.Set(keyBillPeriod, p.String())
+	s.Set(keyBillPeriodSet, true)
+	ack := b.t(c.lang, "finance.bill_period_set", map[string]any{"Period": b.periodName(c.lang, p)})
+	return b.billNext(ctx, c, s, ack, stBillNote)
 }

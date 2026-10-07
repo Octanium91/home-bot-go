@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -826,5 +827,92 @@ func TestRentPaidDoubleTapRecordsOnce(t *testing.T) {
 	}
 	if recorded != 1 || already != 1 {
 		t.Errorf("answers = %q, want one recorded and one already-recorded toast", answers)
+	}
+}
+
+// TestDeletePayment: a payment recorded by mistake is deleted from the
+// month report, asked first; the month shows again without it.
+func TestDeletePayment(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	ctx := context.Background()
+	user := tb.user(t)
+	bill, err := tb.deps.Bills.Add(ctx, user.ID, domain.CategoryElectricity, 50000, domain.CurrencyUAH, period(time.March),
+		time.Date(2026, 3, 7, 10, 0, 0, 0, time.UTC), "invoice 42", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tb.deps.Bills.Add(ctx, user.ID, domain.CategoryGas, 30000, domain.CurrencyUAH, period(time.March),
+		time.Date(2026, 3, 8, 10, 0, 0, 0, time.UTC), "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	tb.text(t, "/current_month")
+	month := tb.expectLast(t, "Expenses for March 2026")
+	if !month.hasButton(cbReport + "del:2026-03") {
+		t.Fatalf("month buttons = %v", month.inlineData())
+	}
+	tb.press(t, month.messageID, cbReport+"del:2026-03")
+	pick := tb.expectLast(t, "Which payment of March 2026")
+	id := strconv.FormatInt(bill.ID, 10)
+	if !pick.hasButton(cbReport+"delp:"+id+":2026-03") || !pick.hasButton(cbReport+"m:2026-03") {
+		t.Fatalf("pick buttons = %v", pick.inlineData())
+	}
+	tb.press(t, month.messageID, cbReport+"delp:"+id+":2026-03")
+	ask := tb.expectLast(t, "Delete the payment «Mar 7, 2026 · Electricity · 500.00 UAH — invoice 42»")
+	if !ask.hasButton(cbReport + "delok:" + id + ":2026-03") {
+		t.Fatalf("confirm buttons = %v", ask.inlineData())
+	}
+	if len(tb.payments(t)) != 2 {
+		t.Fatal("asking deleted already")
+	}
+	tb.press(t, month.messageID, cbReport+"delok:"+id+":2026-03")
+	if got := tb.lastAnswer(); got != "Payment deleted." {
+		t.Errorf("toast = %q", got)
+	}
+	after := tb.expectLast(t, "Expenses for March 2026")
+	if strings.Contains(after.text, "Electricity") || !strings.Contains(after.text, "• Gas: 300.00 UAH") {
+		t.Errorf("month after the deletion:\n%s", after.text)
+	}
+	if pays := tb.payments(t); len(pays) != 1 || pays[0].Category != "gas" {
+		t.Errorf("payments = %+v", pays)
+	}
+	// The old confirmation pressed again: gone already.
+	tb.press(t, month.messageID, cbReport+"delok:"+id+":2026-03")
+	if got := tb.lastAnswer(); got != "That payment is gone already." {
+		t.Errorf("second press = %q", got)
+	}
+	tb.press(t, month.messageID, cbReport+"del:bogus")
+	if got := tb.lastAnswer(); !strings.Contains(got, "pick one") {
+		t.Errorf("bad month = %q", got)
+	}
+}
+
+// TestBillPeriodAskedAfterTheDate: a payment date that moves the bill to
+// another month than the amount step showed asks which month it is for.
+func TestBillPeriodAskedAfterTheDate(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	tb.text(t, "/pay")
+	tb.press(t, tb.api.last().messageID, cbPay+"utility")
+	tb.press(t, tb.api.last().messageID, cbPay+"cat:water")
+	tb.expectLast(t, "Water for February 2026")
+	tb.text(t, "120")
+	tb.expectLast(t, "When was 120.00 UAH paid")
+	tb.text(t, "28.02.2026")
+	ask := tb.expectLast(t, "Paid on Feb 28, 2026: that makes it the bill for January 2026")
+	if tb.state(t) != string(stBillPeriod) || !ask.hasButton(cbPay+"per:2026-01") || !ask.hasButton(cbPay+"per:2026-02") {
+		t.Fatalf("state %q, buttons %v", tb.state(t), ask.inlineData())
+	}
+	tb.press(t, ask.messageID, cbPay+"per:2025-11")
+	if got := tb.lastAnswer(); !strings.Contains(got, "pick one") {
+		t.Errorf("another month = %q", got)
+	}
+	tb.press(t, ask.messageID, cbPay+"per:2026-02")
+	tb.expectLast(t, "Add a note")
+	tb.press(t, tb.api.last().messageID, cbPay+"note:skip")
+	tb.expectLast(t, "(period: February 2026)")
+	if pays := tb.payments(t); len(pays) != 1 || pays[0].Period != period(time.February) {
+		t.Errorf("payments = %+v", pays)
 	}
 }

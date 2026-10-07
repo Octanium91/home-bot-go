@@ -78,6 +78,11 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	photos := service.NewPhotos(repos, meters, bills)
 
 	// --- Telegram ----------------------------------------------------------
+	// Telegram's time, which the wall clock is checked against before the
+	// history is dated or pruned by it (the host's time sync has run 17
+	// months ahead for hours).
+	serverTime := &domain.ServerTime{}
+	mon.SetServerTime(serverTime)
 	bot, err := telegram.New(cfg, telegram.Deps{
 		Repos:      repos,
 		Translator: tr,
@@ -90,6 +95,7 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		Monitor:    mon,
 		Photos:     photos,
 		Readers:    readerFactory{ollamaTimeout: cfg.OllamaTimeout},
+		ServerTime: serverTime,
 		Logger:     logger,
 	})
 	if err != nil {
@@ -110,7 +116,7 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	g.Go(func() error { return bot.Run(gctx) })
 	g.Go(func() error { return mon.Run(gctx) })
 	g.Go(func() error { return sched.Run(gctx) })
-	g.Go(func() error { return journal.NewPruner(repos.Journal, logger).Run(gctx) })
+	g.Go(func() error { return journal.NewPruner(repos.Journal, serverTime, logger).Run(gctx) })
 
 	logger.Info("home bot started",
 		"ollama_url", redactURL(cfg.OllamaURL),

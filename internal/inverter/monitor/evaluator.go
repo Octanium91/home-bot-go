@@ -38,7 +38,6 @@ const (
 	detailLeft       = "minutes_left"
 	detailBelow      = "below_soc"
 	detailOffMinutes = "off_minutes"
-	detailFirst      = "first"
 	detailError      = "error"
 	detailErrors     = "consecutive_errors"
 )
@@ -246,20 +245,31 @@ func Evaluate(prev *domain.InverterState, inv *domain.Inverter, t *domain.Teleme
 	switch {
 	case producing:
 		if emit && !next.PVProducing {
-			details := map[string]any{detailPVW: t.PVPowerW}
-			if !next.Solar {
-				// The first solar power of the inverter: it has panels.
-				details[detailFirst] = true
-			}
-			fire(domain.EventPVStarted, details)
+			fire(domain.EventPVStarted, map[string]any{detailPVW: t.PVPowerW})
 		}
-		next.Solar = true
 		next.PVProducing = true
 		next.PVStoppedSince = nil
+		// Panels are there once the sun gave power for SolarConfirm on end;
+		// a lone reading is not enough. Told whatever the first sample.
+		if !next.Solar {
+			if next.SolarFrom == nil {
+				since := now
+				next.SolarFrom = &since
+			}
+			if now.Sub(*next.SolarFrom) >= cfg.SolarConfirm {
+				fire(domain.EventSolarFound, map[string]any{
+					detailPVW:     t.PVPowerW,
+					detailSince:   next.SolarFrom.Format(time.RFC3339),
+					detailMinutes: int(now.Sub(*next.SolarFrom) / time.Minute),
+				})
+				next.Solar, next.SolarFrom = true, nil
+			}
+		}
 	case next.PVProducing:
 		// Panels were producing and are now below the threshold: start (or
 		// continue) the debounce window. Clouds passing for a few minutes
 		// clear the timer through the "producing" branch above.
+		next.SolarFrom = nil
 		if next.PVStoppedSince == nil {
 			since := now
 			next.PVStoppedSince = &since
@@ -278,6 +288,7 @@ func Evaluate(prev *domain.InverterState, inv *domain.Inverter, t *domain.Teleme
 	default:
 		next.PVProducing = false
 		next.PVStoppedSince = nil
+		next.SolarFrom = nil
 	}
 
 	// --- Overheat (prolonged, fires once, re-arms with hysteresis) ----------
@@ -517,6 +528,7 @@ func cloneState(prev *domain.InverterState, inverterID int64) *domain.InverterSt
 	cp.OverheatSince = cloneTime(prev.OverheatSince)
 	cp.FullLoadSince = cloneTime(prev.FullLoadSince)
 	cp.PVStoppedSince = cloneTime(prev.PVStoppedSince)
+	cp.SolarFrom = cloneTime(prev.SolarFrom)
 	cp.OffGridSince = cloneTime(prev.OffGridSince)
 	if prev.DrainWindow != nil {
 		cp.DrainWindow = append(make([]domain.DrainSample, 0, len(prev.DrainWindow)), prev.DrainWindow...)

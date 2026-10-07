@@ -49,7 +49,7 @@ func TestAlertsKeyboard(t *testing.T) {
 	tb := newTestBot(t)
 	alerts := domain.DefaultAlertSettings()
 	alerts[domain.EventGridLost] = false
-	kb := tb.alertsKeyboard(domain.LangEN, alerts, "p:", "Done", "p:done")
+	kb := tb.alertsKeyboard(domain.LangEN, alerts, false, "p:", "Done", "p:done")
 	if got := len(kb.InlineKeyboard); got != len(domain.AllEvents)+1 {
 		t.Fatalf("rows = %d, want %d", got, len(domain.AllEvents)+1)
 	}
@@ -74,7 +74,7 @@ func TestAlertsKeyboard(t *testing.T) {
 		t.Errorf("done button = %+v", last)
 	}
 	// Missing entries default to enabled.
-	kb = tb.alertsKeyboard(domain.LangUK, map[domain.EventType]bool{}, "p:", "x", "y")
+	kb = tb.alertsKeyboard(domain.LangUK, map[domain.EventType]bool{}, false, "p:", "x", "y")
 	if !strings.HasPrefix(kb.InlineKeyboard[0][0].Text, markOn) {
 		t.Error("missing toggle should render as on")
 	}

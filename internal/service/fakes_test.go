@@ -298,8 +298,17 @@ func (f *fakeJournal) Add(_ context.Context, e *domain.JournalEntry) error {
 	return nil
 }
 
-func (f *fakeJournal) List(context.Context, int64, time.Time, time.Time) ([]*domain.JournalEntry, error) {
-	return nil, nil
+func (f *fakeJournal) List(_ context.Context, userID int64, from, to time.Time) ([]*domain.JournalEntry, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []*domain.JournalEntry
+	for _, e := range f.entries {
+		if e.UserID == userID && !e.OccurredAt.Before(from) && e.OccurredAt.Before(to) {
+			cp := e
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeJournal) Prune(context.Context, time.Time) (int64, error) { return 0, nil }

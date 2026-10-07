@@ -56,16 +56,17 @@ inverter discovery and alerts.
 
 ## Commands
 
-The command menu is published in the user's language (English, Ukrainian,
-Russian); the descriptions below are the English ones.
+The command menu of each person of the home follows their role and is
+published in their language (English, Ukrainian, Russian); anybody else sees
+`/start` only. The descriptions below are the English ones.
 
 | Command | Description |
 |---------|-------------|
 | `/start` | start / resume the setup wizard, or show the menu |
-| `/status` | home status: internet, rent, utilities paid this month, meter readings and every inverter (grid, sun, battery, load, temperature), with a Refresh button |
-| `/pay` | record the rent (a rented home only), the utilities as one total, or a separate utility bill; utilities are for the previous month and in the household currency unless switched at the amount |
+| `/status` | home status: internet, rent, the utilities of the previous month, meter readings and every inverter (grid, sun, battery, load, temperature), with a Refresh button |
+| `/pay` | record the rent (a rented home only), the utilities as one total, or a separate utility bill; a bill is for the month before its payment and in the household currency unless switched at the amount |
 | `/meters` | enter meter readings for the current month (or, one button away, the previous one); photos work here too |
-| `/current_month` | expenses for the current month |
+| `/current_month` | expenses for the current month; a payment entered by mistake can be deleted there |
 | `/report [3\|6\|12]` | aggregated report for the last N months (default 3) |
 | `/settings` | change language, time zone, location, rent (or none: an own home), the utilities line of the home status, the meters of the home and their day, photo recognition (Ollama / Gemini), notify hour, inverters (operating mode: backup supply, solar station or auto), alerts, event history retention |
 | `/users` | the people of the home: invite somebody with a one-time link (administrator or observer, valid 1 hour, 1 day or 7 days), change a member's role, block or remove them, withdraw an unused link |
@@ -130,6 +131,12 @@ TEST_DATABASE_URL='postgres://homebot:homebot@127.0.0.1:5432/homebot?sslmode=dis
 The port in `TEST_DATABASE_URL` must match `POSTGRES_HOST_PORT` from `.env`
 (5432 unless you changed it). `make test-db` builds the same DSN from
 `POSTGRES_HOST_PORT` when `TEST_DATABASE_URL` is not set.
+
+CI (`.github/workflows/ci.yml`) runs `make lint` (gofmt, vet) and every
+test with the race detector against a `postgres:18.6-alpine` service, the
+integration tests included. Go sources are LF in every checkout
+(`.gitattributes`), so `gofmt -l` works on Windows too. Name a migration by
+what it does (`00010_clock_jump.sql`), not by the work that brought it.
 
 A static Linux binary (what the Dockerfile produces) can be checked without
 Docker:

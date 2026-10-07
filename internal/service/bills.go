@@ -95,12 +95,25 @@ func (b *Bills) List(ctx context.Context, userID int64, p domain.Period) ([]*dom
 // Delete removes one payment owned by the user (domain.ErrNotFound when the
 // id does not exist or belongs to someone else).
 func (b *Bills) Delete(ctx context.Context, userID, paymentID int64) error {
+	return b.remove(ctx, userID, paymentID, map[string]any{"payment_id": paymentID})
+}
+
+// Remove deletes payment p of the user, a bill or a rent payment (a rent
+// month is then due again), and journals what it was.
+func (b *Bills) Remove(ctx context.Context, userID int64, p *domain.Payment) error {
+	return b.remove(ctx, userID, p.ID, map[string]any{
+		"payment_id": p.ID, "kind": string(p.Kind), "category": p.Category, "amount": p.Amount,
+		"currency": string(p.Currency), "period": p.Period.String(),
+	})
+}
+
+func (b *Bills) remove(ctx context.Context, userID, paymentID int64, details map[string]any) error {
 	if err := b.repos.Payments.Delete(ctx, userID, paymentID); err != nil {
 		return fmt.Errorf("delete payment %d of user %d: %w", paymentID, userID, err)
 	}
 	journal.Record(ctx, b.repos.Journal, domain.JournalEntry{
 		UserID: userID, Category: domain.JournalFinance, Type: domain.EntryPaymentDeleted, OccurredAt: b.now(),
-		Details: map[string]any{"payment_id": paymentID},
+		Details: details,
 	})
 	return nil
 }

@@ -78,6 +78,7 @@
   "bot.lang.changed": "Language changed. ✅",
 
   "bot.reset.confirm": "⚠️ Are you sure? This will delete ALL your data: settings, payments, readings and inverters. This cannot be undone.",
+  "bot.reset.members": "👥 The people of the home lose their access too: {{.Names}}.",
   "bot.reset.btn_yes": "Yes, delete everything",
   "bot.reset.done": "All your data has been deleted. Let's set everything up again.",
 
@@ -150,6 +151,7 @@
   "bot.inv.proto_set": "{{.Address}} ({{.Protocol}}) — connecting…",
   "bot.inv.unreachable": "❌ {{.Address}} does not answer. Check the address, the protocol and that the device is on the same network.",
   "bot.inv.added": "✅ Inverter \"{{.Name}}\" at {{.Address}} added.",
+  "bot.inv.moved": "📍 Inverter \"{{.Name}}\" turned up at a new address, {{.Address}}: updated, its history and settings kept.",
   "bot.inv.power_detected": "⚡ Rated power read from the device: {{.Watts}} W.",
   "bot.inv.power_prompt": "⚡ I could not read the rated (nominal) power of {{.Name}}. Enter it in watts ({{.Min}}–{{.Max}}), e.g. 6000. It is used for the \"running at 100%\" alert.",
   "bot.inv.power_saved": "Rated power: {{.Watts}} W ✅",
@@ -276,6 +278,7 @@
   "bot.invset.btn_delete": "🗑 Delete",
   "bot.invset.btn_list": "◀️ All inverters",
   "bot.invset.alerts_title": "🔔 Alerts for {{.Name}}. Tap to toggle:",
+  "bot.invset.alerts_solar": "{{.Mark}} A solar station keeps these in the journal only: its battery and sun change every day (the battery low only while the grid is there). Outages are told as ever.",
   "bot.invset.mode_title": "🔀 Operating mode of {{.Name}}: {{.Now}}.\n\n🔋 Backup supply: the battery is a reserve for outages. The bot tells when the grid goes and comes back, the inverter taking the battery, the charging after an outage and the full battery.\n\n☀️ Solar station: the sun charges the battery and the house empties it every day. The charging, the full battery, the start and end of solar generation and the battery low while the grid is there go to the journal only; outages and the battery during them are told as ever.\n\n🔄 Auto: a backup supply until the inverter produces solar power, a solar station from then on.",
   "bot.invset.mode.auto": "🔄 Auto",
   "bot.invset.mode.backup": "🔋 Backup supply",

@@ -251,9 +251,11 @@ type JournalRepository interface {
 	// from <= OccurredAt < to, oldest first.
 	List(ctx context.Context, userID int64, from, to time.Time) ([]*JournalEntry, error)
 	// Prune deletes the history older than its owner's HistoryMonths as of
-	// now: journal entries, telemetry samples and reported outages (bot-wide
-	// rows keep the longest retention of any user). It returns the number of
-	// rows removed.
+	// now: journal entries, telemetry samples, reported outages (bot-wide
+	// rows keep the longest retention of any user) and the copies of the
+	// photos; and what is dated more than a day after now, the days of the
+	// inverters too (a wall clock that ran ahead). now must be checked
+	// (journal.Pruner). It returns the number of rows removed.
 	Prune(ctx context.Context, now time.Time) (int64, error)
 }
 

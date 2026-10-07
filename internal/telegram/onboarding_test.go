@@ -751,6 +751,9 @@ func TestSettingsMenus(t *testing.T) {
 		t.Errorf("mode = %q, reloads = %d", inv.Mode, tb.mon.reloads.Load())
 	}
 	tb.expectLast(t, "Operating mode: ☀️ Solar station")
+	// A solar station's alerts screen marks what it journals only.
+	tb.press(t, sub.messageID, cbInv+"alerts:1")
+	tb.expectLast(t, "📓 A solar station keeps these in the journal only")
 	tb.press(t, modes.messageID, cbInv+"mode:sometimes:1")
 	if got := tb.lastAnswer(); !strings.Contains(got, "Unknown operating mode") {
 		t.Errorf("an unknown mode = %q", got)

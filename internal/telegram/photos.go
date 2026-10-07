@@ -253,24 +253,29 @@ func (b *Bot) savePhoto(ctx context.Context, c *call, settings *domain.HomeSetti
 		GroupID: c.in.groupID, Purpose: purpose, Period: period, Meter: meter, MeterChosen: meter != "", SentBy: c.actor.ID,
 	}
 	var (
-		holder *domain.Photo
-		queued int
+		holder, lead *domain.Photo
+		queued       int
 	)
 	if p.GroupID != "" {
-		p.RetryAt = b.now().Add(albumSettle)
 		album, err := b.deps.Photos.Album(ctx, c.home.ID, p.GroupID)
 		if err != nil {
 			b.log.Warn("telegram: load the album of a photo", "user", c.home.ID, "err", err)
 		}
 		for _, q := range album {
-			if q.Status != domain.PhotoQueued {
-				continue
-			}
-			queued++
-			if holder == nil && q.ReplyID != 0 {
-				holder = q
+			switch {
+			case q.Status == domain.PhotoQueued:
+				queued++
+				if holder == nil && q.ReplyID != 0 {
+					holder = q
+				}
+			case q.Status == domain.PhotoReview && q.Receipt != nil && q.LeadID == 0:
+				lead = q
 			}
 		}
+	}
+	if holder == nil && lead != nil && !p.MeterPhoto() {
+		b.saveLatePage(ctx, c, p, lead)
+		return
 	}
 	if holder != nil {
 		if err := b.editOnly(ctx, holder.ChatID, holder.ReplyID, b.albumProgress(c.lang, settings, queued+1), nil); err != nil {
@@ -280,6 +285,11 @@ func (b *Bot) savePhoto(ctx context.Context, c *call, settings *domain.HomeSetti
 		b.log.Warn("telegram: send photo progress", "chat", c.chatID, "err", err)
 	} else {
 		p.ReplyID = msg.ID
+	}
+	if p.GroupID != "" {
+		// Stamped after the progress message: a slow round trip must not eat
+		// the time the rest of the album has to arrive.
+		p.RetryAt = b.now().Add(albumSettle)
 	}
 	if err := b.deps.Photos.Save(ctx, p); err != nil {
 		b.log.Error("telegram: store photo", "user", c.home.ID, "err", err)
@@ -298,6 +308,24 @@ func (b *Bot) savePhoto(ctx context.Context, c *call, settings *domain.HomeSetti
 	}
 	b.log.Info("telegram: photo stored", "user", c.home.ID, "photo", p.ID, "purpose", purpose, "period", period.String(), "album", p.GroupID != "")
 	b.wakePhotos()
+}
+
+// saveLatePage stores a page of an album that came after the album was read
+// as one receipt (lead carries it): the page follows the receipt, and the
+// user is told that reading the receipt again takes it in.
+func (b *Bot) saveLatePage(ctx context.Context, c *call, p, lead *domain.Photo) {
+	p.Status, p.LeadID = domain.PhotoDone, lead.ID
+	if msg, err := b.sendReply(ctx, c.chatID, c.in.messageID, b.t(c.lang, "finance.album_late"), nil); err != nil {
+		b.log.Warn("telegram: tell about a late page of an album", "chat", c.chatID, "err", err)
+	} else {
+		p.ReplyID = msg.ID
+	}
+	if err := b.deps.Photos.Save(ctx, p); err != nil {
+		b.log.Error("telegram: store photo", "user", c.home.ID, "err", err)
+		b.reportError(ctx, c, err)
+		return
+	}
+	b.log.Info("telegram: a late page joined its album", "user", c.home.ID, "photo", p.ID, "lead", lead.ID)
 }
 
 // sendReply sends text as a reply to the message replyTo (a plain message
@@ -1294,7 +1322,7 @@ func (b *Bot) photoAction(ctx context.Context, c *call, action string, id int64,
 // worker cannot take some of them for an album of their own.
 func (b *Bot) requeueRead(ctx context.Context, p *domain.Photo, only []string) error {
 	var hold time.Time
-	if p.GroupID != "" && p.Receipt != nil && p.Receipt.Photos > 1 {
+	if p.GroupID != "" && p.Receipt != nil {
 		album, err := b.deps.Photos.Album(ctx, p.UserID, p.GroupID)
 		if err != nil {
 			return err

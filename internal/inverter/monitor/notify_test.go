@@ -342,51 +342,59 @@ func TestAlertText_GridRestoredTellsTheOutage(t *testing.T) {
 	}
 }
 
-// TestMessageText_FirstSolar: the first solar power of an inverter in
-// ModeAuto says it counts as a solar station now; otherwise it is the
-// usual line.
-func TestMessageText_FirstSolar(t *testing.T) {
+// TestAlertText_SolarFound: the panels found say that the auto mode counts
+// the inverter as a solar station now.
+func TestAlertText_SolarFound(t *testing.T) {
 	tr := newTestTranslator(t)
-	st := &domain.InverterState{Initialized: true, Online: true, Solar: true, Last: sample(pv(1800))}
-	first := &domain.InverterEvent{Type: domain.EventPVStarted, Details: map[string]any{detailPVW: 1800, detailFirst: true}}
-	inv := testInverter()
-	if got := messageText(tr, domain.LangUK, inv, st, []*domain.InverterEvent{first}); !strings.HasPrefix(got, "☀️ Garage: з'явилась сонячна генерація, 1800 Вт. Режим «Авто»") {
-		t.Errorf("auto = %q", got)
-	}
-	inv.Mode = domain.ModeBackup
-	if got := messageText(tr, domain.LangEN, inv, st, []*domain.InverterEvent{first}); got != "☀️ Solar generation started at Garage: 1800 W." {
-		t.Errorf("backup = %q", got)
+	st := &domain.InverterState{Initialized: true, Online: true, Solar: true, Last: sample(pv(950))}
+	ev := &domain.InverterEvent{Type: domain.EventSolarFound, Details: map[string]any{detailPVW: 950, detailMinutes: 10}}
+	if got := alertText(tr, domain.LangUK, testInverter(), st, ev); !strings.HasPrefix(got, "☀️ Garage: з'явилась сонячна генерація, 950 Вт. Режим «Авто»") {
+		t.Errorf("alert = %q", got)
 	}
 }
 
 func TestSolarRoutine(t *testing.T) {
 	onGrid := &domain.InverterState{GridPresent: true}
 	offGrid := &domain.InverterState{}
-	first := map[string]any{detailFirst: true}
 	cases := []struct {
-		name    string
-		typ     domain.EventType
-		details map[string]any
-		st      *domain.InverterState
-		mode    domain.InverterMode
-		want    bool
+		name string
+		typ  domain.EventType
+		st   *domain.InverterState
+		want bool
 	}{
-		{"charging", domain.EventChargingStarted, nil, onGrid, domain.ModeSolar, true},
-		{"full", domain.EventBatteryFull, nil, onGrid, domain.ModeSolar, true},
-		{"the sun stops", domain.EventPVStopped, nil, onGrid, domain.ModeSolar, true},
-		{"the sun starts", domain.EventPVStarted, nil, onGrid, domain.ModeAuto, true},
-		{"the first sun in auto", domain.EventPVStarted, first, onGrid, domain.ModeAuto, false},
-		{"the first sun when set solar", domain.EventPVStarted, first, onGrid, domain.ModeSolar, true},
-		{"battery low with the grid", domain.EventBatteryLow, nil, onGrid, domain.ModeSolar, true},
-		{"battery low in an outage", domain.EventBatteryLow, nil, offGrid, domain.ModeSolar, false},
-		{"grid lost", domain.EventGridLost, nil, offGrid, domain.ModeSolar, false},
-		{"the drain forecast", domain.EventBatteryDrain, nil, offGrid, domain.ModeSolar, false},
-		{"overheat", domain.EventOverheat, nil, onGrid, domain.ModeSolar, false},
+		{"charging", domain.EventChargingStarted, onGrid, true},
+		{"full", domain.EventBatteryFull, onGrid, true},
+		{"the sun starts", domain.EventPVStarted, onGrid, true},
+		{"the sun stops", domain.EventPVStopped, onGrid, true},
+		{"battery low with the grid", domain.EventBatteryLow, onGrid, true},
+		{"battery low in an outage", domain.EventBatteryLow, offGrid, false},
+		{"panels found", domain.EventSolarFound, onGrid, false},
+		{"grid lost", domain.EventGridLost, offGrid, false},
+		{"the drain forecast", domain.EventBatteryDrain, offGrid, false},
+		{"overheat", domain.EventOverheat, onGrid, false},
 	}
 	for _, tc := range cases {
-		ev := &domain.InverterEvent{Type: tc.typ, Details: tc.details}
-		if got := solarRoutine(ev, tc.st, tc.mode); got != tc.want {
+		if got := solarRoutine(&domain.InverterEvent{Type: tc.typ}, tc.st); got != tc.want {
 			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// TestSanitizeState: the times of a stored state that lie ahead of now (a
+// clock that ran ahead) are forgotten, the others kept.
+func TestSanitizeState(t *testing.T) {
+	future := base.Add(17 * 30 * 24 * time.Hour)
+	past := base.Add(-time.Hour)
+	st := &domain.InverterState{
+		LastSeenAt: &future, LastHistoryAt: &future, OverheatSince: &past, OffGridSince: &future,
+		DrainWindow: []domain.DrainSample{{At: past}, {At: future}},
+		Counters: map[domain.EnergyCounter]domain.CounterBase{
+			domain.CounterLoad: {KWh: 1, At: future}, domain.CounterGridImport: {KWh: 2, At: past},
+		},
+	}
+	sanitizeState(st, base)
+	if st.LastSeenAt != nil || st.LastHistoryAt != nil || st.OffGridSince != nil || st.OverheatSince == nil ||
+		len(st.DrainWindow) != 1 || len(st.Counters) != 1 || st.Counters[domain.CounterGridImport].KWh != 2 {
+		t.Errorf("sanitized = %+v", st)
 	}
 }

@@ -589,12 +589,17 @@ type fakeAPI struct {
 	nextID   int
 	answers  []string
 	commands []*bot.SetMyCommandsParams
-	markups  []sentMessage
+	// drops lists the chat menus deleted, each with the index of the last
+	// published list before it.
+	drops   []commandDrop
+	markups []sentMessage
 	// sendErr and getMeErr, when set, make SendMessage and GetMe fail (link
 	// tests); sendAttempts counts SendMessage calls, failed ones included.
 	sendErr      error
 	getMeErr     error
 	sendAttempts int
+	// nextSendErrs fail the next SendMessage calls, one each, before sendErr.
+	nextSendErrs []error
 	// editErr, when set, makes EditMessageText fail.
 	editErr error
 	// deleted lists the ids of the deleted messages.
@@ -603,6 +608,12 @@ type fakeAPI struct {
 
 func newFakeAPI() *fakeAPI { return &fakeAPI{nextID: 100} }
 
+// commandDrop is one deleted chat menu.
+type commandDrop struct {
+	chat  int64
+	after int
+}
+
 // fail sets the errors of SendMessage and GetMe (nil restores success).
 func (f *fakeAPI) fail(send, getMe error) {
 	f.mu.Lock()
@@ -610,11 +621,25 @@ func (f *fakeAPI) fail(send, getMe error) {
 	f.sendErr, f.getMeErr = send, getMe
 }
 
+// failNext makes the next SendMessage calls fail with errs, one each (nil:
+// that call succeeds).
+func (f *fakeAPI) failNext(errs ...error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nextSendErrs = append(f.nextSendErrs, errs...)
+}
+
 func (f *fakeAPI) SendMessage(_ context.Context, p *bot.SendMessageParams) (*models.Message, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sendAttempts++
-	if f.sendErr != nil {
+	if len(f.nextSendErrs) > 0 {
+		err := f.nextSendErrs[0]
+		f.nextSendErrs = f.nextSendErrs[1:]
+		if err != nil {
+			return nil, err
+		}
+	} else if f.sendErr != nil {
 		return nil, f.sendErr
 	}
 	f.nextID++
@@ -676,6 +701,43 @@ func (f *fakeAPI) SetMyCommands(_ context.Context, p *bot.SetMyCommandsParams) (
 	defer f.mu.Unlock()
 	f.commands = append(f.commands, p)
 	return true, nil
+}
+
+func (f *fakeAPI) DeleteMyCommands(_ context.Context, p *bot.DeleteMyCommandsParams) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if s, ok := p.Scope.(*models.BotCommandScopeChat); ok {
+		chat, _ := s.ChatID.(int64)
+		f.drops = append(f.drops, commandDrop{chat: chat, after: len(f.commands) - 1})
+	}
+	return true, nil
+}
+
+// chatCommands returns the command menu last published for chat (nil when it
+// was dropped since, or never set).
+func (f *fakeAPI) chatCommands(chat int64) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var (
+		last   []string
+		lastAt = -1
+	)
+	for i, p := range f.commands {
+		if s, ok := p.Scope.(*models.BotCommandScopeChat); ok {
+			if id, _ := s.ChatID.(int64); id == chat {
+				last, lastAt = nil, i
+				for _, c := range p.Commands {
+					last = append(last, c.Command)
+				}
+			}
+		}
+	}
+	for _, d := range f.drops {
+		if d.chat == chat && d.after >= lastAt {
+			return nil
+		}
+	}
+	return last
 }
 
 func (f *fakeAPI) GetFile(context.Context, *bot.GetFileParams) (*models.File, error) {

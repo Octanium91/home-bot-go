@@ -49,10 +49,16 @@ type poller struct {
 	// drv is only used by the run goroutine.
 	drv domain.Driver
 	// restoredTold is when the people were last told the grid is back, and
-	// rolledAt when the day summaries were last brought up to date; only the
-	// run goroutine uses them.
+	// rolledAt when the day summaries were last brought up to date; clock
+	// keeps the history and the days from being dated by a wall clock that
+	// jumped while Telegram's time is not known (made is when the poller was
+	// made, for the elapsed time), and clockOff tells that the clock is off.
+	// Only the run goroutine uses them.
 	restoredTold time.Time
 	rolledAt     time.Time
+	clock        domain.ClockGuard
+	made         time.Time
+	clockOff     bool
 
 	refreshCh chan refreshRequest
 	cancel    context.CancelFunc
@@ -89,6 +95,8 @@ func newPoller(m *Monitor, inv *domain.Inverter) *poller {
 		state:       &domain.InverterState{InverterID: inv.ID},
 		refreshCh:   make(chan refreshRequest),
 		done:        make(chan struct{}),
+		clock:       domain.ClockGuard{Tolerance: clockTolerance},
+		made:        time.Now(),
 	}
 }
 
@@ -183,6 +191,7 @@ func (p *poller) loadState(ctx context.Context) {
 	switch {
 	case err == nil && st != nil:
 		st = cloneState(st, p.inv.ID)
+		sanitizeState(st, time.Now())
 	case errors.Is(err, domain.ErrNotFound):
 		st = &domain.InverterState{InverterID: p.inv.ID}
 	default:
@@ -223,10 +232,12 @@ func (p *poller) sample(ctx context.Context) (*domain.Telemetry, error) {
 	// dies in between, a duplicate alert after restart is preferable to a
 	// silently lost "grid lost".
 	p.handleEvents(ctx, events, now)
-	if readErr == nil {
-		p.maybeHistory(ctx, now)
+	if p.clockSane(now, time.Since(p.made)) {
+		if readErr == nil {
+			p.maybeHistory(ctx, now)
+		}
+		p.maybeRollUp(ctx, now)
 	}
-	p.maybeRollUp(ctx, now)
 	if err := p.m.repos.InverterStates.Save(ctx, p.snapshot()); err != nil {
 		p.logger.Warn("monitor: persist state", "err", err)
 	}
@@ -293,8 +304,10 @@ func (p *poller) handleEvents(ctx context.Context, events []domain.InverterEvent
 	for i := 0; i < len(events); i++ {
 		ev := &events[i]
 		switch {
-		case solar && solarRoutine(ev, st, p.inv.ModeOrAuto()):
+		case solar && solarRoutine(ev, st):
 			// Journaled only: a solar station's every day.
+		case ev.Type == domain.EventSolarFound && p.inv.ModeOrAuto() != domain.ModeAuto:
+			// Panels found: news only to the auto mode, which turns to them.
 		case ev.Type == domain.EventGridLost && i+1 < len(events) && events[i+1].Type == domain.EventOnBattery:
 			i++
 			p.m.tell(ctx, p.inv, st, ev, &events[i])
@@ -397,4 +410,64 @@ func (p *poller) nextDelay() time.Duration {
 		d = limit
 	}
 	return d
+}
+
+// clockTolerance is how far the wall clock may be off Telegram's time, or
+// drift from the elapsed time, and still date the history and the days.
+const clockTolerance = 2 * time.Minute
+
+// clockSane reports whether the history and the days may be dated by the
+// wall clock now (mono: the poller's elapsed time). It must agree with
+// Telegram's time (domain.ServerTime), which then anchors poller.clock;
+// while that time is not known (no internet, which is when an outage makes
+// the history matter most) the clock must not have jumped since
+// (domain.ClockGuard). Off is logged once, and so is the clock back in
+// line, which also forgets the times the jump left in the state ahead of
+// now (sanitizeState).
+func (p *poller) clockSane(now time.Time, mono time.Duration) bool {
+	agrees, known := p.m.server.Load().Check(now, clockTolerance)
+	ok := agrees
+	switch {
+	case agrees:
+		p.clock.Anchor(now, mono)
+	case !known:
+		ok = p.clock.Check(now, mono)
+	}
+	switch {
+	case !ok && !p.clockOff:
+		p.logger.Warn("monitor: the wall clock is off, history and days wait", "now", now.Round(0), "telegram_known", known)
+	case ok && p.clockOff:
+		p.logger.Info("monitor: the wall clock is in line again", "now", now.Round(0))
+		p.mu.Lock()
+		sanitizeState(p.state, now)
+		p.mu.Unlock()
+	}
+	p.clockOff = !ok
+	return ok
+}
+
+// sanitizeState forgets the times of a stored state that lie ahead of now:
+// a state saved while the wall clock ran ahead would otherwise stop the
+// history (LastHistoryAt) until the clock catches up, keep timers from
+// running out and hold the energy counters to readings from the future.
+func sanitizeState(st *domain.InverterState, now time.Time) {
+	limit := now.Add(time.Minute)
+	for _, t := range []**time.Time{&st.LastSeenAt, &st.LastHistoryAt, &st.OverheatSince, &st.FullLoadSince,
+		&st.PVStoppedSince, &st.OffGridSince, &st.SolarFrom} {
+		if *t != nil && (*t).After(limit) {
+			*t = nil
+		}
+	}
+	window := st.DrainWindow[:0]
+	for _, s := range st.DrainWindow {
+		if !s.At.After(limit) {
+			window = append(window, s)
+		}
+	}
+	st.DrainWindow = window
+	for c, b := range st.Counters {
+		if b.At.After(limit) || (b.Off != nil && b.Off.After(limit)) {
+			delete(st.Counters, c)
+		}
+	}
 }

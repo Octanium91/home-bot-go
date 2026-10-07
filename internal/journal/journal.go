@@ -19,9 +19,13 @@ const (
 	writeTimeout = 10 * time.Second
 	// PruneInterval is how often the history is pruned.
 	PruneInterval = 6 * time.Hour
-	// clockJump is how far the wall clock may move away from the elapsed
-	// time before a pruning round is skipped.
-	clockJump = 10 * time.Minute
+	// firstPrune is how long after start-up the first round runs: by then
+	// the bot has asked Telegram, whose time the wall clock is checked
+	// against.
+	firstPrune = 5 * time.Minute
+	// clockTolerance is how far the wall clock may be off Telegram's time
+	// for a round to prune.
+	clockTolerance = 10 * time.Minute
 )
 
 // Record stores e in the journal. A nil repository (tests, minimal wiring)
@@ -43,61 +47,66 @@ func Record(ctx context.Context, repo domain.JournalRepository, e domain.Journal
 	}
 }
 
-// Pruner removes the history older than the owners' retention.
+// Pruner removes the history older than the owners' retention, and what a
+// wall clock that ran ahead dated in the future.
 type Pruner struct {
 	repo     domain.JournalRepository
 	logger   *slog.Logger
+	first    time.Duration
 	interval time.Duration
-	// now is the wall clock, which dates the cutoffs; elapsed is the time
-	// since the pruner was made by a clock that does not jump.
-	now     func() time.Time
-	elapsed func() time.Duration
-	// anchor and anchorElapsed are both clocks at the first round.
-	anchor        time.Time
-	anchorElapsed time.Duration
+	// now is the wall clock, which dates the cutoffs; server is the time it
+	// is checked against.
+	now    func() time.Time
+	server *domain.ServerTime
 }
 
-// NewPruner creates a Pruner; the logger may be nil (slog.Default).
-func NewPruner(repo domain.JournalRepository, logger *slog.Logger) *Pruner {
+// NewPruner creates a Pruner that prunes by the wall clock while it agrees
+// with server (Telegram's time); the logger may be nil (slog.Default).
+func NewPruner(repo domain.JournalRepository, server *domain.ServerTime, logger *slog.Logger) *Pruner {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	made := time.Now()
 	return &Pruner{
-		repo: repo, logger: logger.With("component", "journal"), interval: PruneInterval,
-		now: time.Now, elapsed: func() time.Duration { return time.Since(made) },
+		repo: repo, logger: logger.With("component", "journal"), first: firstPrune, interval: PruneInterval,
+		now: time.Now, server: server,
 	}
 }
 
-// Run prunes once right away and then every PruneInterval until ctx is
-// cancelled. It returns nil on cancellation; failures are logged and retried
-// on the next round.
+// Run prunes firstPrune after start-up and then every PruneInterval until
+// ctx is cancelled. It returns nil on cancellation; failures are logged and
+// retried on the next round.
 func (p *Pruner) Run(ctx context.Context) error {
-	p.prune(ctx)
-	ticker := time.NewTicker(p.interval)
-	defer ticker.Stop()
+	timer := time.NewTimer(p.first)
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-ticker.C:
+		case <-timer.C:
 			p.prune(ctx)
+			timer.Reset(p.interval)
 		}
 	}
 }
 
-// prune runs one round, unless the wall clock moved away from the elapsed
-// time since the first round: a clock running ahead would take the whole
-// history with it (on 2026-10-03 the server's ran 17 months ahead for 24
-// minutes). Rounds are skipped until the clock is back in line; a clock
-// already wrong at the first round goes unnoticed.
+// prune runs one round, only with a wall clock that agrees with Telegram's
+// time: pruning deletes by the clock, and one that ran ahead would take the
+// whole history with it (it did 17 months ahead, for hours, on 2026-10-07;
+// a guard of the clock against itself takes such a step for the time once
+// it holds). Without Telegram's time (no answer lately) the round waits for
+// the next one. A checked clock also deletes what a jump dated in the future
+// (domain.JournalRepository.Prune).
 func (p *Pruner) prune(ctx context.Context) {
-	now, elapsed := p.now().Round(0), p.elapsed()
-	if p.anchor.IsZero() {
-		p.anchor, p.anchorElapsed = now, elapsed
-	}
-	if drift := now.Sub(p.anchor) - (elapsed - p.anchorElapsed); drift > clockJump || drift < -clockJump {
-		p.logger.Warn("journal: the wall clock jumped, pruning skipped", "drift", drift.Round(time.Second))
+	now := p.now()
+	agrees, known := p.server.Check(now, clockTolerance)
+	switch {
+	case !known:
+		p.logger.Info("journal: Telegram's time is not known, pruning waits", "now", now.Round(0))
+		return
+	case !agrees:
+		server, _ := p.server.Now()
+		p.logger.Warn("journal: the wall clock is off Telegram's time, pruning skipped",
+			"now", now.Round(0), "telegram", server.Round(time.Second))
 		return
 	}
 	removed, err := p.repo.Prune(ctx, now)

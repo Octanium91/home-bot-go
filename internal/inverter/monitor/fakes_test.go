@@ -589,6 +589,8 @@ func fastConfig() domain.MonitorConfig {
 		HistoryInterval:    10 * time.Millisecond,
 		OfflineAfterErrors: 3,
 		ProlongedDuration:  time.Hour,
+		// The second sample with the sun confirms the panels.
+		SolarConfirm: time.Millisecond,
 	}
 }
 

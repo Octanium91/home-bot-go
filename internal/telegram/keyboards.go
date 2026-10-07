@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/go-telegram/bot/models"
@@ -15,8 +16,10 @@ import (
 
 // Toggle markers shown in front of on/off labels.
 const (
-	markOn  = "✅"
-	markOff = "❌"
+	markOn = "✅"
+	// journalMark marks the alerts a solar station journals only.
+	journalMark = "📓"
+	markOff     = "❌"
 )
 
 // row builds one keyboard row.
@@ -86,18 +89,23 @@ func (b *Bot) protocolKeyboard(lang domain.Language, prefix string, extra ...[]m
 }
 
 // alertsKeyboard renders one toggle row per domain.AllEvents entry (label
-// from the shared "event.<type>" ids) followed by a final button. The
+// from the shared "event.<type>" ids, journalMark after those a solar
+// station journals only when solar) followed by a final button. The
 // callback data of a toggle is prefix + event type; the final button carries
 // doneData. It is used by the wizard ("onb:alert:") and by the per-inverter
 // settings ("inv:alert:<id>:").
-func (b *Bot) alertsKeyboard(lang domain.Language, alerts map[domain.EventType]bool, prefix, doneText, doneData string) *models.InlineKeyboardMarkup {
+func (b *Bot) alertsKeyboard(lang domain.Language, alerts map[domain.EventType]bool, solar bool, prefix, doneText, doneData string) *models.InlineKeyboardMarkup {
 	rows := make([][]models.InlineKeyboardButton, 0, len(domain.AllEvents)+1)
 	for _, e := range domain.AllEvents {
 		on, ok := alerts[e]
 		if !ok {
 			on = true // missing rows default to enabled (domain.DefaultAlertSettings)
 		}
-		rows = append(rows, row(toggleButton(on, b.t(lang, "event."+string(e)), prefix+string(e))))
+		label := b.t(lang, "event."+string(e))
+		if solar && slices.Contains(domain.SolarRoutine, e) {
+			label += " " + journalMark
+		}
+		rows = append(rows, row(toggleButton(on, label, prefix+string(e))))
 	}
 	rows = append(rows, row(btn(doneText, doneData)))
 	return keyboard(rows...)

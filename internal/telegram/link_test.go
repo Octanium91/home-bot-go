@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strconv"
 	"strings"
@@ -542,3 +544,170 @@ func TestShortOutageIsNotTold(t *testing.T) {
 		t.Errorf("digest = %q, kept %d; want %q", got, lb.outbox.len(), want)
 	}
 }
+
+// keepReminder makes a rent reminder wait in the outbox for an outage of
+// five minutes, Telegram answering again at its end.
+func (lb *linkBot) keepReminder(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	lb.api.fail(errUnreachable, errUnreachable)
+	_ = lb.Send(ctx, tgChat, "💰 Нагадування про оренду", [][]domain.InlineButton{{{Text: "Сплачено", Data: domain.CBRentPaid + "2026-03"}}})
+	lb.checkLink(ctx)
+	if lb.outbox.len() != 1 || !lb.link.offline() {
+		t.Fatalf("kept %d, offline %v", lb.outbox.len(), lb.link.offline())
+	}
+	lb.clock = lb.clock.Add(5 * time.Minute)
+	lb.api.fail(nil, nil)
+}
+
+// TestFlushWaitsOutTooManyRequests: Telegram asking to slow down in the
+// middle of a flush is waited out; nothing kept is lost.
+func TestFlushWaitsOutTooManyRequests(t *testing.T) {
+	lb := newLinkBot(t)
+	lb.keepReminder(t)
+	lb.api.failNext(nil, &bot.TooManyRequestsError{Message: "too many requests", RetryAfter: 1})
+	lb.checkLink(context.Background())
+	if lb.outbox.len() != 0 || !strings.Contains(lb.api.last().text, "💰 Нагадування про оренду") {
+		t.Errorf("kept %d, last %q", lb.outbox.len(), lb.api.last().text)
+	}
+}
+
+// TestFlushKeepsOnServerError: a server error stops the flush and leaves the
+// reminder for the next probe, which delivers it.
+func TestFlushKeepsOnServerError(t *testing.T) {
+	lb := newLinkBot(t)
+	ctx := context.Background()
+	lb.keepReminder(t)
+	badGateway := errors.New("error decode response body for method sendMessage, <html>502 Bad Gateway</html>, invalid character '<'")
+	lb.api.failNext(nil, badGateway)
+	lb.checkLink(ctx)
+	if lb.outbox.len() != 1 {
+		t.Fatalf("kept %d after a 502, want the reminder", lb.outbox.len())
+	}
+	lb.clock = lb.clock.Add(probeInterval)
+	lb.checkLink(ctx)
+	if lb.outbox.len() != 0 || !strings.Contains(lb.api.last().text, "💰 Нагадування про оренду") {
+		t.Errorf("kept %d, last %q", lb.outbox.len(), lb.api.last().text)
+	}
+	digests := 0
+	for _, m := range lb.api.all() {
+		if strings.HasPrefix(m.text, "🟢") {
+			digests++
+		}
+	}
+	if digests != 1 {
+		t.Errorf("%d digests, want the outage told once", digests)
+	}
+}
+
+// TestDigestNotRepeatedAfterACutFlush: a flush cut short after one chat got
+// the digest does not tell that chat again.
+func TestDigestNotRepeatedAfterACutFlush(t *testing.T) {
+	lb := newLinkBot(t)
+	ctx := context.Background()
+	member := &domain.User{TelegramID: 77, ChatID: 7700, Language: domain.LangEN, Onboarded: true, Role: domain.RoleAdmin, HomeID: lb.userID}
+	if err := lb.deps.Repos.Users.Create(ctx, member); err != nil {
+		t.Fatal(err)
+	}
+	lb.api.fail(errUnreachable, errUnreachable)
+	lb.checkLink(ctx)
+	lb.clock = lb.clock.Add(probeInterval)
+	lb.checkLink(ctx)
+	lb.clock = lb.clock.Add(5 * time.Minute)
+	lb.api.fail(nil, nil)
+	lb.api.failNext(nil, errUnreachable)
+	lb.checkLink(ctx)
+	lb.clock = lb.clock.Add(probeInterval)
+	lb.checkLink(ctx)
+	per := map[int64]int{}
+	for _, m := range lb.api.all() {
+		per[m.chatID]++
+	}
+	if per[tgChat] != 1 || per[7700] != 1 {
+		t.Errorf("digests per chat = %v, want one each", per)
+	}
+	if unreported, _ := lb.outages.Unreported(ctx); len(unreported) != 0 {
+		t.Errorf("unreported = %+v", unreported)
+	}
+}
+
+// TestStartupWithNothingPendingSendsAtOnce: with no outbox and no outage to
+// report, a notification right after the start goes out directly.
+func TestStartupWithNothingPendingSendsAtOnce(t *testing.T) {
+	lb := newLinkBot(t)
+	lb.outages.heartbeat = lb.clock.Add(-40 * time.Second)
+	lb.RecordStartup(context.Background())
+	if err := lb.Send(context.Background(), tgChat, "⚡ Зникла мережа", statusButton(1)); err != nil {
+		t.Fatal(err)
+	}
+	if lb.outbox.len() != 0 || lb.api.last().text != "⚡ Зникла мережа" || !lb.api.last().hasButton(domain.CBInverterStatus+"1") {
+		t.Errorf("kept %d, last %+v", lb.outbox.len(), lb.api.last())
+	}
+}
+
+// TestRecordStartupEndsOfflineAtTheDowntime: Telegram was unreachable when
+// the bot stopped; the offline outage ends where the bot stopped and the
+// downtime follows, without overlapping.
+func TestRecordStartupEndsOfflineAtTheDowntime(t *testing.T) {
+	lb := newLinkBot(t)
+	ctx := context.Background()
+	if err := lb.outages.Create(ctx, &domain.Outage{Kind: domain.OutageOffline, StartedAt: lb.clock.Add(-3 * time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	lb.outages.heartbeat = lb.clock.Add(-2 * time.Hour)
+	lb.RecordStartup(ctx)
+	if lb.link.offline() {
+		t.Error("the offline outage goes on after the downtime")
+	}
+	lb.checkLink(ctx)
+	want := "🟢 Бот знову на зв'язку.\n" +
+		"📵 Не було зв'язку з Telegram: 11:00 – 12:00 (1 год).\n" +
+		"🔌 Бот не працював: 12:00 – 14:00 (2 год)."
+	if got := lb.api.last().text; got != want {
+		t.Errorf("digest =\n%s\nwant\n%s", got, want)
+	}
+}
+
+// TestRecordStartupFutureHeartbeat: a heartbeat stamped by a clock that ran
+// ahead tells no downtime, and is stamped anew.
+func TestRecordStartupFutureHeartbeat(t *testing.T) {
+	lb := newLinkBot(t)
+	lb.outages.heartbeat = time.Date(2028, 3, 10, 4, 32, 0, 0, time.UTC)
+	lb.RecordStartup(context.Background())
+	if len(lb.outages.outages) != 0 || !lb.outages.heartbeat.Equal(lb.clock) {
+		t.Errorf("outages %v, heartbeat %v", lb.outages.outages, lb.outages.heartbeat)
+	}
+}
+
+// TestServerTimeTransport: every answer of Telegram tells its time (the Date
+// header); a failed request tells nothing.
+func TestServerTimeTransport(t *testing.T) {
+	server := &domain.ServerTime{}
+	date := time.Date(2026, 10, 7, 19, 0, 0, 0, time.UTC)
+	var fail error
+	rt := serverTimeTransport{server: server, next: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		if fail != nil {
+			return nil, fail
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Date": {date.Format(http.TimeFormat)}}, Body: http.NoBody}, nil
+	})}
+	req := httptest.NewRequest(http.MethodPost, "https://api.telegram.org/bot0/getMe", nil)
+	fail = errors.New("x509: certificate has expired or is not yet valid")
+	if _, err := rt.RoundTrip(req); err == nil {
+		t.Fatal("the error is lost")
+	}
+	if _, ok := server.Now(); ok {
+		t.Fatal("a failed request told a time")
+	}
+	fail = nil
+	if _, err := rt.RoundTrip(req); err != nil {
+		t.Fatal(err)
+	}
+	if now, ok := server.Now(); !ok || now.Sub(date) < 0 || now.Sub(date) > time.Second {
+		t.Errorf("Telegram's time = %v %v, want %v", now, ok, date)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

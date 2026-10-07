@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -186,5 +187,86 @@ func TestPhotoDeletedJournal(t *testing.T) {
 	if len(entries) != 1 || entries[0].Type != domain.EntryPhotoDeleted || entries[0].Category != domain.JournalFinance ||
 		entries[0].Details["photo_id"] != ph.ID || entries[0].Details["meter"] != "gas" || entries[0].Details["period"] != "2026-10" {
 		t.Fatalf("journal = %+v", entries)
+	}
+}
+
+// TestBillsRemoveJournal: a payment removed from a report is journaled with
+// what it was.
+func TestBillsRemoveJournal(t *testing.T) {
+	ctx := context.Background()
+	repos := newRepos()
+	j := repos.Journal.(*fakeJournal)
+	user := seedUser(t, repos, "Europe/Kyiv")
+	bills := NewBills(repos)
+	p := domain.Period{Year: 2026, Month: time.September}
+	bill, err := bills.Add(ctx, user.ID, domain.CategoryWater, 32_000, domain.CurrencyUAH, p, time.Time{}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bills.Remove(ctx, user.ID, bill); err != nil {
+		t.Fatal(err)
+	}
+	if err := bills.Remove(ctx, user.ID, bill); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("removed twice = %v", err)
+	}
+	entries := j.recorded()
+	last := entries[len(entries)-1]
+	want := map[string]any{"payment_id": bill.ID, "kind": string(domain.PaymentUtility), "category": "water",
+		"amount": int64(32_000), "currency": "UAH", "period": "2026-09"}
+	if last.Type != domain.EntryPaymentDeleted || !reflect.DeepEqual(last.Details, want) {
+		t.Errorf("entry = %s %+v", last.Type, last.Details)
+	}
+}
+
+// TestSaveSettingsRentBackOn: the rent switched off and on again within a
+// day keeps its date (a month already due stays due); after a longer break
+// it starts anew.
+func TestSaveSettingsRentBackOn(t *testing.T) {
+	ctx := context.Background()
+	repos := newRepos()
+	j := repos.Journal.(*fakeJournal)
+	home := NewHome(repos, "Europe/Kyiv")
+	user := seedUser(t, repos, "Europe/Kyiv")
+
+	s := domain.DefaultHomeSettings(user.ID)
+	s.RentEnabled = false
+	if err := home.SaveSettings(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	s.RentEnabled = true
+	if err := home.SaveSettings(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	// Dated three days back, so that a new date tells from it.
+	first, _ := home.Settings(ctx, user.ID)
+	since := first.RentSince.Add(-72 * time.Hour)
+	first.RentSince = since
+	if err := repos.HomeSettings.Upsert(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	toggle := func(on bool) *domain.HomeSettings {
+		t.Helper()
+		cur, _ := home.Settings(ctx, user.ID)
+		cur.RentEnabled = on
+		if err := home.SaveSettings(ctx, cur); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := home.Settings(ctx, user.ID)
+		return got
+	}
+	toggle(false)
+	if got := toggle(true); !got.RentSince.Equal(since) {
+		t.Errorf("back on at once: since %v, want %v", got.RentSince, since)
+	}
+
+	// Switched off two days ago: a new rent.
+	toggle(false)
+	j.mu.Lock()
+	for i := range j.entries {
+		j.entries[i].OccurredAt = j.entries[i].OccurredAt.Add(-48 * time.Hour)
+	}
+	j.mu.Unlock()
+	if got := toggle(true); !got.RentSince.After(since) {
+		t.Errorf("back on after two days: since %v, want after %v", got.RentSince, since)
 	}
 }

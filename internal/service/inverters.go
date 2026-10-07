@@ -87,12 +87,20 @@ func (s *Inverters) Get(ctx context.Context, userID, id int64) (*domain.Inverter
 	return inv, nil
 }
 
+// ErrInverterMoved: the device is an inverter already configured (the same
+// logger or inverter serial) that turned up at another address, as a DHCP
+// lease does; AddDiscovered moved that inverter there instead of adding
+// another one, so its history, days and settings stay.
+var ErrInverterMoved = errors.New("service: the inverter moved to another address")
+
 // AddDiscovered stores a device found by the scanner (or a probed manual
 // entry). Model, serial and rated power are copied from d.Info when the
 // scanner managed to read them; the rated power is then marked as coming
 // from the registers. Thresholds start at DefaultBatteryLowPct /
 // DefaultOverheatTempC and the inverter is enabled. name "" defaults to the
-// detected model or DefaultInverterName.
+// detected model or DefaultInverterName. A device that is an inverter of the
+// user at another address moves it (the inverter returned with
+// ErrInverterMoved).
 func (s *Inverters) AddDiscovered(ctx context.Context, userID int64, d domain.DiscoveredDevice, name string) (*domain.Inverter, error) {
 	if userID <= 0 {
 		return nil, invalid(ReasonUser)
@@ -129,6 +137,9 @@ func (s *Inverters) AddDiscovered(ctx context.Context, userID int64, d domain.Di
 	}
 
 	now := s.now()
+	if e := sameDevice(existing, serial, d.Info); e != nil {
+		return s.move(ctx, e, host, port, proto, serial, now)
+	}
 	inv := &domain.Inverter{
 		UserID:        userID,
 		Name:          name,
@@ -590,4 +601,38 @@ func normaliseEndpoint(host string, port int, proto domain.Protocol, loggerSeria
 // problem.
 func IsUnreachable(err error) bool {
 	return errors.Is(err, domain.ErrDeviceUnreachable)
+}
+
+// sameDevice finds the inverter that a device found is: the same logger
+// serial, or the same inverter serial read from its registers.
+func sameDevice(existing []*domain.Inverter, loggerSerial uint32, info *domain.DeviceInfo) *domain.Inverter {
+	serial := ""
+	if info != nil {
+		serial = strings.TrimSpace(info.Serial)
+	}
+	for _, e := range existing {
+		if (loggerSerial != 0 && e.LoggerSerial == loggerSerial) || (serial != "" && e.Serial == serial) {
+			return e
+		}
+	}
+	return nil
+}
+
+// move gives inverter e the address it turned up at and journals it.
+func (s *Inverters) move(ctx context.Context, e *domain.Inverter, host string, port int, proto domain.Protocol, serial uint32, now time.Time) (*domain.Inverter, error) {
+	from := e.Address()
+	e.Host, e.Port, e.Protocol = host, port, proto
+	if serial != 0 {
+		e.LoggerSerial = serial
+	}
+	e.UpdatedAt = now
+	if err := s.repos.Inverters.Update(ctx, e); err != nil {
+		return nil, fmt.Errorf("move inverter %d to %s: %w", e.ID, e.Address(), err)
+	}
+	journal.Record(ctx, s.repos.Journal, domain.JournalEntry{
+		UserID: e.UserID, InverterID: e.ID, Category: domain.JournalDevice, Type: domain.EntryInverterMoved, OccurredAt: now,
+		Details: map[string]any{"from": from, "to": e.Address()},
+	})
+	slog.Info("service: inverter moved", "user_id", e.UserID, "inverter_id", e.ID, "from", from, "to", e.Address())
+	return e, ErrInverterMoved
 }

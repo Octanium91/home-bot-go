@@ -22,8 +22,8 @@
   "inverter.alert.generator_started": "⛽ Generator started at {{.Name}}: {{.Power}} W. Battery {{.SOC}}%.",
   "inverter.alert.full_load": "📈 {{.Name}} has been running at {{.Percent}}% of its rated power for {{.Minutes}} min: {{.Power}} W of {{.Rated}} W.",
   "inverter.alert.pv_started": "☀️ Solar generation started at {{.Name}}: {{.PV}} W.",
-  "inverter.alert.pv_first": "☀️ {{.Name}}: solar generation appeared, {{.PV}} W. Auto mode counts the inverter as a solar station now: the charging, the full battery and the sun's start and stop go to the journal only.",
   "inverter.alert.pv_stopped": "🌙 Solar generation stopped at {{.Name}}. Battery {{.SOC}}%.",
+  "inverter.alert.solar_found": "☀️ {{.Name}}: solar generation appeared, {{.PV}} W. Auto mode counts the inverter as a solar station now: the charging, the full battery and the sun's start and stop go to the journal only.",
   "inverter.alert.offline": "🔴 {{.Name}} is not responding: {{.Error}}",
   "inverter.alert.online": "🟢 {{.Name}} is online again. Battery {{.SOC}}%.",
 

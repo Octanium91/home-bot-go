@@ -42,6 +42,9 @@ const (
 	stBillAmount   fsm.State = "bill_amount"
 	stBillDate     fsm.State = "bill_date"
 	stBillNote     fsm.State = "bill_note"
+	// stBillPeriod asks which month a bill is for when its payment date
+	// moved it away from the month the amount step showed.
+	stBillPeriod fsm.State = "bill_period"
 	// stBillRentAmount asks for a rent amount that differs from the
 	// configured one (payments.go).
 	stBillRentAmount fsm.State = "bill_rent_amount"
@@ -71,6 +74,9 @@ const (
 	// keyBillPeriodSet tells that the month was picked (or recognised);
 	// otherwise the bill is for the month before its payment.
 	keyBillPeriodSet = "bill_period_set"
+	// keyBillShown is the month the amount step showed ("YYYY-MM"), asked
+	// about when the payment date points at another one.
+	keyBillShown = "bill_shown"
 	// keyBillPrefilled marks a bill dialogue started from an OCR result: the
 	// prompts then offer a "Keep <recognised value>" button.
 	keyBillPrefilled = "bill_prefilled"

@@ -34,8 +34,11 @@ SELECT id, COALESCE(user_id, 0), COALESCE(inverter_id, 0), COALESCE(actor_id, 0)
 
 // sqlPrune deletes, in order: the users' journal entries (their own
 // retention, the default one without settings), bot-wide entries, telemetry
-// samples and reported outages. $1 is now, $2 the default retention in
-// months; every statement takes both.
+// samples and reported outages, and forgets the downloaded copies of the
+// photos older than the retention of their home (the most personal and the
+// heaviest rows: bills carry account numbers and addresses; a copy needed
+// again is downloaded anew by its file id). $1 is now, $2 the default
+// retention in months; every statement takes both.
 var sqlPrune = []string{
 	`DELETE FROM event_log e
 	  WHERE e.user_id IS NOT NULL
@@ -52,6 +55,22 @@ var sqlPrune = []string{
 	`DELETE FROM bot_outages
 	  WHERE reported
 	    AND ended_at < $1::timestamptz - make_interval(months => ` + sqlLongestRetention + `)`,
+	`UPDATE photos p SET image = NULL
+	  WHERE p.image IS NOT NULL
+	    AND p.created_at < $1::timestamptz - make_interval(months => COALESCE(
+	          (SELECT s.history_months::int FROM home_settings s WHERE s.user_id = p.user_id), $2::int))`,
+}
+
+// sqlPruneFuture deletes what a wall clock that ran ahead dated more than a
+// day after now (the days of the homes are their local dates): journal
+// entries, telemetry samples, the days of the inverters and outages. now is
+// a checked time (journal.Pruner), so this cleans up after a jump of the
+// host's clock. $1 is now.
+var sqlPruneFuture = []string{
+	`DELETE FROM event_log WHERE occurred_at > $1::timestamptz + interval '1 day'`,
+	`DELETE FROM inverter_telemetry WHERE taken_at > $1::timestamptz + interval '1 day'`,
+	`DELETE FROM inverter_days WHERE day > ($1::timestamptz + interval '1 day')::date`,
+	`DELETE FROM bot_outages WHERE started_at > $1::timestamptz + interval '1 day'`,
 }
 
 // scanJournalEntry reads one event_log row in sqlJournalList order.
@@ -90,6 +109,13 @@ func (r *Journal) Prune(ctx context.Context, now time.Time) (int64, error) {
 		tag, err := r.pool.Exec(ctx, q, now, domain.DefaultHistoryMonths)
 		if err != nil {
 			return removed, wrapErr("prune history", err)
+		}
+		removed += tag.RowsAffected()
+	}
+	for _, q := range sqlPruneFuture {
+		tag, err := r.pool.Exec(ctx, q, now)
+		if err != nil {
+			return removed, wrapErr("prune the future", err)
 		}
 		removed += tag.RowsAffected()
 	}

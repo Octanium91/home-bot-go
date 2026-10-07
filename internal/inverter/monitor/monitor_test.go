@@ -624,9 +624,10 @@ func TestMonitor_SolarStationKeepsTheDayQuiet(t *testing.T) {
 	}
 }
 
-// TestMonitor_AutoModeTurnsSolar: in ModeAuto the first solar power tells
-// that the inverter counts as a solar station now, and from then on its
-// battery and sun are journaled only.
+// TestMonitor_AutoModeTurnsSolar: in ModeAuto the inverter is a backup supply
+// until the sun has given power for SolarConfirm; then it is told once that
+// it counts as a solar station, and from then on its battery and sun are
+// journaled only.
 func TestMonitor_AutoModeTurnsSolar(t *testing.T) {
 	h := newHarness(t, fastConfig())
 	h.addUser(7, 4242, domain.LangEN)
@@ -640,8 +641,11 @@ func TestMonitor_AutoModeTurnsSolar(t *testing.T) {
 	h.addInverter(testInverter(), drv)
 	h.run(t)
 
-	waitFor(t, waitTimeout, "events stored", func() bool { return len(h.events.list()) >= 3 })
-	if got := h.texts(); len(got) != 1 || !strings.HasPrefix(got[0], "☀️ Garage: solar generation appeared, 1800 W. Auto mode counts the inverter as a solar station now") {
+	waitFor(t, waitTimeout, "events stored", func() bool { return len(h.events.list()) >= 4 })
+	got := h.texts()
+	if len(got) != 3 || !strings.HasPrefix(got[0], "🔌 Battery charging started at Garage") ||
+		got[1] != "☀️ Solar generation started at Garage: 1800 W." ||
+		!strings.HasPrefix(got[2], "☀️ Garage: solar generation appeared, 2500 W. Auto mode counts the inverter as a solar station now") {
 		t.Errorf("messages = %q", got)
 	}
 	if st, _ := h.mon.State(1); st == nil || !st.Solar {

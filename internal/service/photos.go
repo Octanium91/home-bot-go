@@ -200,7 +200,8 @@ func (s *Photos) RecordRead(ctx context.Context, p *domain.Photo, elapsed time.D
 // Confirm records the meter reading of a photo waiting for the user
 // (PhotoReview or PhotoManual) and marks the photo done. The source is
 // "ocr" when value is what the reader read, "manual" when the user typed
-// another one; the photo is attached to the reading either way.
+// another one; the photo is attached to the reading either way (its file id)
+// and its downloaded copy is dropped.
 //
 // The photo is moved to done before the reading is recorded (and back when
 // recording fails), so two confirmations racing each other, or one retried
@@ -239,6 +240,7 @@ func (s *Photos) Confirm(ctx context.Context, p *domain.Photo, value float64) (*
 		// reading is missing.
 		slog.Warn("service: link the reading to its photo", "photo", p.ID, "reading", r.ID, "err", err)
 	}
+	s.dropImages(context.WithoutCancel(ctx), p)
 	return r, nil
 }
 
@@ -322,8 +324,9 @@ func (s *Photos) reopenReceipt(ctx context.Context, p *domain.Photo, perService 
 	*p = full
 }
 
-// dropImages forgets the copies of a saved receipt: its photo's and those of
-// the photos of its album that follow it.
+// dropImages forgets the downloaded copies of a photo that is done with:
+// its own and those of the photos of its album that follow it. A copy needed
+// again (read again) is downloaded anew by its file id.
 func (s *Photos) dropImages(ctx context.Context, p *domain.Photo) {
 	ids := []int64{p.ID}
 	if p.GroupID != "" {

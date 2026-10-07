@@ -3,6 +3,7 @@ package monitor
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -92,44 +93,22 @@ func (m *Monitor) tell(ctx context.Context, inv *domain.Inverter, st *domain.Inv
 
 // messageText renders a message in lang: the alert line of its event or,
 // for the grid lost with the battery taking over, the line that tells both
-// with the battery's figures (its SOC, the load it carries). The first solar
-// power of an inverter in ModeAuto says that it counts as a solar station
-// from now on.
+// with the battery's figures (its SOC, the load it carries).
 func messageText(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, st *domain.InverterState, evs []*domain.InverterEvent) string {
-	id := ""
-	switch {
-	case len(evs) == 2 && evs[0].Type == domain.EventGridLost && evs[1].Type == domain.EventOnBattery:
-		id = "inverter.alert.grid_lost_on_battery"
-		evs = evs[1:]
-	case evs[0].Type == domain.EventPVStarted && firstSolar(evs[0]) && inv.ModeOrAuto() == domain.ModeAuto:
-		id = "inverter.alert.pv_first"
-	default:
-		return alertText(tr, lang, inv, st, evs[0])
+	if len(evs) == 2 && evs[0].Type == domain.EventGridLost && evs[1].Type == domain.EventOnBattery {
+		data := alertData(tr, lang, inv, st, evs[1])
+		return strings.ReplaceAll(tr.T(lang, "inverter.alert.grid_lost_on_battery", data), "\n", " ")
 	}
-	return strings.ReplaceAll(tr.T(lang, id, alertData(tr, lang, inv, st, evs[0])), "\n", " ")
+	return alertText(tr, lang, inv, st, evs[0])
 }
 
-// solarRoutine reports whether ev is routine for a solar station, whose
-// battery charges and empties and whose sun rises and sets every day: the
-// charging, the full battery, the sun's start and stop, the battery low
-// while the grid is there. The first solar power of an inverter in ModeAuto
-// is not: it tells that the inverter counts as a solar station now.
-func solarRoutine(ev *domain.InverterEvent, st *domain.InverterState, mode domain.InverterMode) bool {
-	switch ev.Type {
-	case domain.EventChargingStarted, domain.EventBatteryFull, domain.EventPVStopped:
-		return true
-	case domain.EventPVStarted:
-		return !firstSolar(ev) || mode != domain.ModeAuto
-	case domain.EventBatteryLow:
-		return st.GridPresent
+// solarRoutine reports whether ev is routine for a solar station
+// (domain.SolarRoutine): the battery low only while the grid is there.
+func solarRoutine(ev *domain.InverterEvent, st *domain.InverterState) bool {
+	if !slices.Contains(domain.SolarRoutine, ev.Type) {
+		return false
 	}
-	return false
-}
-
-// firstSolar reports whether ev is the first solar power of its inverter.
-func firstSolar(ev *domain.InverterEvent) bool {
-	first, _ := ev.Details[detailFirst].(bool)
-	return first
+	return ev.Type != domain.EventBatteryLow || st.GridPresent
 }
 
 // typesOf names the events of a message for the log.

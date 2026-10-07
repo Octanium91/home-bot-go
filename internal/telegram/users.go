@@ -161,8 +161,10 @@ func (b *Bot) cbUsers(ctx context.Context, c *call, arg string) {
 		if blocked {
 			b.endDialogue(ctx, m)
 			b.tellMember(ctx, m, "bot.members.blocked_you", removeKeyboard())
+			b.dropChatCommands(ctx, m.ChatID)
 		} else {
 			b.tellMember(ctx, m, "bot.members.unblocked_you", b.mainMenu(m.Lang(), m.Role))
+			b.setChatCommands(ctx, m.ChatID, m.Lang(), m.Role)
 		}
 		show(b.memberCard(c, m))
 	case "del":
@@ -181,6 +183,7 @@ func (b *Bot) cbUsers(ctx context.Context, c *call, arg string) {
 		}
 		b.endDialogue(ctx, m)
 		b.tellMember(ctx, m, "bot.members.removed_you", removeKeyboard())
+		b.dropChatCommands(ctx, m.ChatID)
 		b.answer(ctx, c, b.t(lang, "bot.members.removed", map[string]any{"Name": m.DisplayName()}), false)
 		showList()
 	case "inv":

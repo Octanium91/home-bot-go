@@ -422,7 +422,8 @@ func TestEvaluate_BatteryCycleOnTheGrid(t *testing.T) {
 			t:    sample(soc(55), battery(1200), pv(1800)),
 			want: []domain.EventType{domain.EventChargingStarted, domain.EventPVStarted},
 		},
-		{name: "noon: full", at: 12 * time.Hour, t: sample(soc(100), battery(30), pv(2500)), want: []domain.EventType{domain.EventBatteryFull}},
+		{name: "noon: full, the panels found", at: 12 * time.Hour, t: sample(soc(100), battery(30), pv(2500)),
+			want: []domain.EventType{domain.EventBatteryFull, domain.EventSolarFound}},
 	})
 }
 
@@ -1081,43 +1082,39 @@ func TestCloneState_DeepCopies(t *testing.T) {
 	}
 }
 
-// TestEvaluate_SolarSeen: the first solar power marks the inverter as one
-// with panels and says so; the sun's next start is not the first.
+// TestEvaluate_SolarSeen: the inverter counts as one with panels once the sun
+// gave power for SolarConfirm on end, told with solar_found whatever the
+// first sample; a lone reading or a dip starts over.
 func TestEvaluate_SolarSeen(t *testing.T) {
-	cfg := domain.MonitorConfig{PVStopDebounce: 10 * time.Minute}
-	runScenario(t, testInverter(), cfg, nil, []step{
-		{name: "init: no sun", t: sample(), check: func(t *testing.T, st *domain.InverterState, _ []domain.InverterEvent) {
-			if st.Solar {
-				t.Error("Solar without any sun")
+	cfg := domain.MonitorConfig{SolarConfirm: 10 * time.Minute}
+	solar := func(want bool) func(*testing.T, *domain.InverterState, []domain.InverterEvent) {
+		return func(t *testing.T, st *domain.InverterState, _ []domain.InverterEvent) {
+			t.Helper()
+			if st.Solar != want {
+				t.Errorf("Solar = %v, want %v", st.Solar, want)
 			}
-		}},
+		}
+	}
+	runScenario(t, testInverter(), cfg, nil, []step{
+		{name: "the first sample in daylight", t: sample(pv(800)), check: solar(false)},
+		{name: "a dip below the threshold", at: 5 * time.Minute, t: sample(pv(20)), check: solar(false)},
+		{name: "producing again", at: 6 * time.Minute, t: sample(pv(900)), check: solar(false)},
+		{name: "nine minutes on", at: 15 * time.Minute, t: sample(pv(900)), check: solar(false)},
 		{
-			name: "the first sun",
-			at:   time.Hour,
-			t:    sample(pv(800)),
-			want: []domain.EventType{domain.EventPVStarted},
+			name: "ten minutes on: panels",
+			at:   16 * time.Minute,
+			t:    sample(pv(950)),
+			want: []domain.EventType{domain.EventSolarFound},
 			check: func(t *testing.T, st *domain.InverterState, evs []domain.InverterEvent) {
-				if got := detail(t, evs, domain.EventPVStarted, detailFirst); got != true {
-					t.Errorf("first = %v", got)
+				if !st.Solar || st.SolarFrom != nil {
+					t.Errorf("state = %+v", st)
 				}
-				if !st.Solar {
-					t.Error("Solar not set")
+				if got := detail(t, evs, domain.EventSolarFound, detailMinutes); got != 10 {
+					t.Errorf("minutes = %v", got)
 				}
 			},
 		},
-		{name: "sunset", at: 10 * time.Hour, t: sample(pv(0))},
-		{name: "after the debounce", at: 10*time.Hour + 11*time.Minute, t: sample(pv(0)), want: []domain.EventType{domain.EventPVStopped}},
-		{
-			name: "the next morning",
-			at:   24 * time.Hour,
-			t:    sample(pv(900)),
-			want: []domain.EventType{domain.EventPVStarted},
-			check: func(t *testing.T, st *domain.InverterState, evs []domain.InverterEvent) {
-				if _, ok := evs[0].Details[detailFirst]; ok || !st.Solar {
-					t.Errorf("the next sun = %v, Solar = %v", evs[0].Details, st.Solar)
-				}
-			},
-		},
+		{name: "found once", at: 30 * time.Minute, t: sample(pv(950)), check: solar(true)},
 	})
 }
 

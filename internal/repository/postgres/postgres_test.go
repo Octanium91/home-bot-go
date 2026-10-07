@@ -1024,10 +1024,39 @@ func TestJournal(t *testing.T) {
 	mustNoErr(t, "unreported outage", db.repos.Outages.Create(ctx, &domain.Outage{Kind: domain.OutageOffline,
 		StartedAt: ended.Add(-time.Hour), EndedAt: &ended}))
 
+	// The copy of a photo goes with the retention of its home; the photo
+	// stays (its file id).
+	period := domain.Period{Year: 2026, Month: time.August}
+	oldPhoto := &domain.Photo{UserID: short.ID, ChatID: 1, FileID: "old", Period: period, Image: []byte("jpeg")}
+	newPhoto := &domain.Photo{UserID: short.ID, ChatID: 1, FileID: "new", Period: period, Image: []byte("jpeg")}
+	mustNoErr(t, "old photo", db.repos.Photos.Create(ctx, oldPhoto))
+	mustNoErr(t, "new photo", db.repos.Photos.Create(ctx, newPhoto))
+	_, err = db.pool.Exec(ctx, "UPDATE photos SET created_at = $2 WHERE id = $1", oldPhoto.ID, now.Add(-40*day))
+	mustNoErr(t, "age the old photo", err)
+
+	// What a clock 17 months ahead dated goes, whatever the retention.
+	ahead := now.Add(520 * day)
+	_ = add(short.ID, inv.ID, "ahead", -520*day)
+	mustNoErr(t, "telemetry ahead", db.repos.InverterStates.SaveTelemetry(ctx, inv.ID, &domain.Telemetry{TakenAt: ahead}))
+	_, err = db.pool.Exec(ctx, "INSERT INTO inverter_days (inverter_id, day, samples) VALUES ($1, $2::date, 1), ($1, $3::date, 1)",
+		inv.ID, ahead, now)
+	mustNoErr(t, "days", err)
+	mustNoErr(t, "outage ahead", db.repos.Outages.Create(ctx, &domain.Outage{Kind: domain.OutageOffline, StartedAt: ahead}))
+
 	removed, err := journal.Prune(ctx, now)
 	mustNoErr(t, "prune", err)
-	if removed != 5 {
-		t.Errorf("removed %d rows, want 5 (old, gone, bot_old, old telemetry, reported outage)", removed)
+	if removed != 10 {
+		t.Errorf("removed %d rows, want 10 (old, gone, bot_old, old telemetry, reported outage, the old photo's copy; "+
+			"the entry, telemetry, day and outage ahead)", removed)
+	}
+	if n := db.count(t, "inverter_days", "TRUE"); n != 1 {
+		t.Errorf("days = %d, want today's", n)
+	}
+	if n := db.count(t, "photos", "image IS NULL"); n != 1 {
+		t.Errorf("photos without their copy = %d, want the old one", n)
+	}
+	if img, err := db.repos.Photos.Image(ctx, newPhoto.ID); err != nil || string(img) != "jpeg" {
+		t.Errorf("the new photo's copy = %q, %v", img, err)
 	}
 	var left []int64
 	rows, err := db.pool.Query(ctx, "SELECT id FROM event_log ORDER BY id")
@@ -1404,6 +1433,22 @@ func TestInverterDays(t *testing.T) {
 	mustNoErr(t, "the 5th again", err)
 	if len(again) != 1 || !reflect.DeepEqual(again[0], d5) {
 		t.Errorf("rolled up again = %+v, want %+v", again, d5)
+	}
+
+	// A counter reset on the 7th (a device replaced; acceptEnergy takes it
+	// after an hour): the 7th tells nothing, the 8th counts from the reset.
+	row(at(7, 0, 10), true, 226, 50.0, 53.8, 22, energy(1009.0, 908.0, 101.5, 81.0))
+	row(at(7, 12, 0), true, 226, 50.0, 53.8, 22, energy(5.0, 2.0, 0.5, 0.2))
+	row(at(7, 23, 0), true, 226, 50.0, 53.8, 22, energy(7.0, 4.0, 0.6, 0.3))
+	row(at(8, 1, 0), true, 226, 50.0, 53.8, 22, energy(8.0, 4.5, 0.7, 0.4))
+	for _, d := range []int{7, 8} {
+		mustNoErr(t, "roll up", states.RollUpDay(ctx, inv.ID, at(d, 0, 0), at(d+1, 0, 0), at(8, 12, 0)))
+	}
+	reset, err := states.Days(ctx, inv.ID, at(7, 0, 0), at(8, 0, 0))
+	mustNoErr(t, "the days around the reset", err)
+	if len(reset) != 2 || reset[0].Energy[domain.CounterGridImport] != 0 || reset[0].Totals[domain.CounterGridImport] != 7 ||
+		reset[1].Energy[domain.CounterGridImport] != 1 {
+		t.Errorf("around the reset = %+v / %+v", reset[0], reset[1])
 	}
 
 	mustNoErr(t, "delete inverter", db.repos.Inverters.Delete(ctx, u.ID, inv.ID))

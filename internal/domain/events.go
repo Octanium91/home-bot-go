@@ -42,7 +42,18 @@ const (
 	EventOffline EventType = "offline"
 	// EventOnline: the inverter is reachable again.
 	EventOnline EventType = "online"
+	// EventSolarFound: the inverter produced solar power for long enough to
+	// count as one with panels (InverterState.Solar). Not an alert of its
+	// own (no toggle): in ModeAuto it tells that the inverter counts as a
+	// solar station from now on, otherwise it is journaled only.
+	EventSolarFound EventType = "solar_found"
 )
+
+// SolarRoutine lists the events that a solar station journals only
+// (Inverter.SolarStation): its battery charges and empties and its sun rises
+// and sets every day. The battery low is routine only while the grid is
+// there.
+var SolarRoutine = []EventType{EventChargingStarted, EventBatteryFull, EventPVStarted, EventPVStopped, EventBatteryLow}
 
 // AllEvents lists every event type in the order shown in settings menus: the
 // triggers of the specification with the battery drain forecast next to the
@@ -130,9 +141,12 @@ type InverterState struct {
 	// PVStoppedSince debounces the "panels stopped" event (clouds).
 	PVStoppedSince *time.Time `json:"pv_stopped_since,omitempty"`
 	// Solar is set once the inverter produced solar power (PV above
-	// MonitorConfig.PVStartWatts): it has panels, which makes it a solar
-	// station in ModeAuto (Inverter.SolarStation).
-	Solar bool `json:"solar,omitempty"`
+	// MonitorConfig.PVStartWatts) for MonitorConfig.SolarConfirm on end: it
+	// has panels, which makes it a solar station in ModeAuto
+	// (Inverter.SolarStation). SolarFrom is when the production that may
+	// confirm it began.
+	Solar     bool       `json:"solar,omitempty"`
+	SolarFrom *time.Time `json:"solar_from,omitempty"`
 
 	// Battery drain forecast. OffGridSince is when the grid was lost (nil
 	// while it is present) and DrainWindow the battery use of the last
@@ -207,6 +221,10 @@ type MonitorConfig struct {
 	// PVStopDebounce is how long PV must stay below PVStartWatts before
 	// "stopped" fires.
 	PVStopDebounce time.Duration
+	// SolarConfirm is how long PV must stay above PVStartWatts before the
+	// inverter counts as one with panels (InverterState.Solar): a lone
+	// reading is not enough.
+	SolarConfirm time.Duration
 	// BatteryLowHysteresisPct is added to the threshold before "battery low"
 	// can re-arm.
 	BatteryLowHysteresisPct int
@@ -242,6 +260,7 @@ func DefaultMonitorConfig() MonitorConfig {
 		ProlongedDuration:       2 * time.Minute,
 		PVStartWatts:            50,
 		PVStopDebounce:          10 * time.Minute,
+		SolarConfirm:            10 * time.Minute,
 		BatteryLowHysteresisPct: 5,
 		OverheatHysteresisC:     5,
 		FullLoadRatio:           0.9,
@@ -269,6 +288,9 @@ func (c MonitorConfig) WithDefaults() MonitorConfig {
 	}
 	if c.PVStopDebounce <= 0 {
 		c.PVStopDebounce = d.PVStopDebounce
+	}
+	if c.SolarConfirm <= 0 {
+		c.SolarConfirm = d.SolarConfirm
 	}
 	if c.BatteryLowHysteresisPct <= 0 {
 		c.BatteryLowHysteresisPct = d.BatteryLowHysteresisPct

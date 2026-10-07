@@ -49,6 +49,7 @@ const (
 	EntryMetersChanged    = "meters_changed"
 	EntryInverterAdded    = "inverter_added"
 	EntryInverterRemoved  = "inverter_removed"
+	EntryInverterMoved    = "inverter_moved"
 	EntryInverterEnabled  = "inverter_enabled"
 	EntryInverterDisabled = "inverter_disabled"
 	EntryInviteCreated    = "invite_created"

@@ -78,7 +78,7 @@ func TestPhotosConfirm(t *testing.T) {
 	read := 12345.6
 
 	ph := &domain.Photo{UserID: user.ID, FileID: "f1", Period: p, Status: domain.PhotoReview,
-		Meter: domain.MeterElectricity, Value: &read, ReadBy: "ollama", Model: "gemma"}
+		Meter: domain.MeterElectricity, Value: &read, ReadBy: "ollama", Model: "gemma", Image: []byte("jpeg")}
 	if err := photos.Save(ctx, ph); err != nil {
 		t.Fatal(err)
 	}
@@ -95,6 +95,10 @@ func TestPhotosConfirm(t *testing.T) {
 	stored, _ := photos.Get(ctx, user.ID, ph.ID)
 	if stored.Status != domain.PhotoDone || stored.ReadingID != r.ID {
 		t.Errorf("photo after confirm = %+v", stored)
+	}
+	// The reading keeps the file id; the downloaded copy goes.
+	if img, _ := photos.Image(ctx, ph.ID); img != nil {
+		t.Errorf("the copy is kept after the confirm: %q", img)
 	}
 	// A second confirm (a double tap) is refused.
 	if _, err := photos.Confirm(ctx, stored, read); ValidationReason(err) != ReasonPhoto {

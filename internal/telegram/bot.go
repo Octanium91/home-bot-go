@@ -93,7 +93,11 @@ type Deps struct {
 	// Readers creates the photo readers; nil means no photo is read
 	// (values are typed).
 	Readers ReaderFactory
-	Logger  *slog.Logger
+	// ServerTime learns Telegram's time from its answers (the Date header),
+	// for the pruner and the monitor to check the wall clock against; nil
+	// learns nothing.
+	ServerTime *domain.ServerTime
+	Logger     *slog.Logger
 }
 
 // validate reports the first missing mandatory dependency.
@@ -121,6 +125,7 @@ type api interface {
 	AnswerCallbackQuery(ctx context.Context, params *bot.AnswerCallbackQueryParams) (bool, error)
 	SendChatAction(ctx context.Context, params *bot.SendChatActionParams) (bool, error)
 	SetMyCommands(ctx context.Context, params *bot.SetMyCommandsParams) (bool, error)
+	DeleteMyCommands(ctx context.Context, params *bot.DeleteMyCommandsParams) (bool, error)
 	GetFile(ctx context.Context, params *bot.GetFileParams) (*models.File, error)
 	FileDownloadLink(f *models.File) string
 	GetMe(ctx context.Context) (*models.User, error)
@@ -197,6 +202,11 @@ func New(cfg *config.Config, deps Deps) (*Bot, error) {
 	}
 	b := newBot(cfg, deps, nil)
 	tg, err := bot.New(cfg.TelegramToken,
+		// The library's own client, but for the Date header of the answers.
+		bot.WithHTTPClient(time.Minute, &http.Client{
+			Timeout:   time.Minute,
+			Transport: serverTimeTransport{next: http.DefaultTransport, server: deps.ServerTime},
+		}),
 		bot.WithSkipGetMe(),
 		bot.WithDefaultHandler(b.onUpdate),
 		bot.WithAllowedUpdates(bot.AllowedUpdates{"message", "callback_query"}),

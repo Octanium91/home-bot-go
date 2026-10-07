@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -277,15 +278,24 @@ func TestSuperuserManagesMembers(t *testing.T) {
 		t.Errorf("/pay of an observer = %q", m.text)
 	}
 
+	if cmds := tb.api.chatCommands(ivan.id); !slices.Contains(cmds, cmdStatus) {
+		t.Errorf("the member's menu = %v", cmds)
+	}
 	tb.press(t, menu.messageID, cbUsers+"block:"+id)
 	if m := tb.lastTo(t, ivan.id); !strings.Contains(m.text, "Ваш доступ до бота закрито") {
 		t.Errorf("member told of the block = %q", m.text)
+	}
+	if cmds := tb.api.chatCommands(ivan.id); cmds != nil {
+		t.Errorf("a blocked member keeps the menu %v", cmds)
 	}
 	tb.send(t, ivan, "/status")
 	if m := tb.lastTo(t, ivan.id); !strings.HasPrefix(m.text, "🔒 This bot is private") {
 		t.Errorf("a blocked member = %q", m.text)
 	}
 	tb.press(t, menu.messageID, cbUsers+"unblock:"+id)
+	if cmds := tb.api.chatCommands(ivan.id); !slices.Contains(cmds, cmdStatus) {
+		t.Errorf("an unblocked member's menu = %v", cmds)
+	}
 	tb.send(t, ivan, "/status")
 	if m := tb.lastTo(t, ivan.id); !strings.Contains(m.text, "Стан дому") {
 		t.Errorf("an unblocked member = %q", m.text)
@@ -296,6 +306,9 @@ func TestSuperuserManagesMembers(t *testing.T) {
 	tb.press(t, menu.messageID, cbUsers+"delok:"+id)
 	if m := tb.lastTo(t, ivan.id); !strings.Contains(m.text, "Вас більше немає в домі") {
 		t.Errorf("member told of the removal = %q", m.text)
+	}
+	if cmds := tb.api.chatCommands(ivan.id); cmds != nil {
+		t.Errorf("a removed member keeps the menu %v", cmds)
 	}
 	tb.send(t, ivan, "/status")
 	if m := tb.lastTo(t, ivan.id); !strings.HasPrefix(m.text, "🔒 This bot is private") {
@@ -392,5 +405,43 @@ func TestPhotoOfARemovedSenderGoesToTheSuperuser(t *testing.T) {
 	}
 	if p := tb.storedPhoto(t, p.ID); p.ChatID != tgChat || p.SentBy != tb.user(t).ID {
 		t.Errorf("handed over = %+v", p)
+	}
+}
+
+// TestResetTellsTheMembers: /reset names the people of the home it takes
+// with it; they are told and lose their menu.
+func TestResetTellsTheMembers(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	tb.join(t, ivan, tb.invite(t, domain.RoleAdmin))
+	tb.text(t, "/reset")
+	confirm := tb.expectLast(t, "The people of the home lose their access too: Ivan.")
+	tb.press(t, confirm.messageID, cbReset+"yes")
+	if m := tb.lastTo(t, ivan.id); !strings.Contains(m.text, "Вас більше немає в домі") {
+		t.Errorf("the member after the reset = %q", m.text)
+	}
+	if cmds := tb.api.chatCommands(ivan.id); cmds != nil {
+		t.Errorf("the member keeps the menu %v", cmds)
+	}
+	tb.send(t, ivan, "/status")
+	if m := tb.lastTo(t, ivan.id); !strings.HasPrefix(m.text, "🔒 This bot is private") {
+		t.Errorf("the member after the reset = %q", m.text)
+	}
+}
+
+// TestStrangersMenuIsStartOnly: the menu of the chats without one of their
+// own offers /start only.
+func TestStrangersMenuIsStartOnly(t *testing.T) {
+	tb := newTestBot(t)
+	tb.setCommands(context.Background())
+	tb.api.mu.Lock()
+	defer tb.api.mu.Unlock()
+	if len(tb.api.commands) == 0 {
+		t.Fatal("no menu published")
+	}
+	for _, p := range tb.api.commands {
+		if p.Scope != nil || len(p.Commands) != 1 || p.Commands[0].Command != cmdStart {
+			t.Errorf("default menu = %+v", p)
+		}
 	}
 }

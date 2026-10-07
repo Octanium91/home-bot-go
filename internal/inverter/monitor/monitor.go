@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
@@ -45,6 +46,9 @@ type Monitor struct {
 
 	notifierMu sync.RWMutex
 	notifier   domain.Notifier
+	// server is Telegram's time, which the pollers check the wall clock
+	// against before they date the history and the days by it.
+	server atomic.Pointer[domain.ServerTime]
 
 	mu      sync.Mutex
 	pollers map[int64]*poller
@@ -78,6 +82,10 @@ func (m *Monitor) SetNotifier(n domain.Notifier) {
 	defer m.notifierMu.Unlock()
 	m.notifier = n
 }
+
+// SetServerTime attaches the time the pollers check the wall clock against
+// (domain.ServerTime, filled in by the Telegram bot).
+func (m *Monitor) SetServerTime(s *domain.ServerTime) { m.server.Store(s) }
 
 // getNotifier returns the current notifier (nil when none is set).
 func (m *Monitor) getNotifier() domain.Notifier {

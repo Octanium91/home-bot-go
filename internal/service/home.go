@@ -140,9 +140,10 @@ func (h *Home) Settings(ctx context.Context, userID int64) (*domain.HomeSettings
 
 // SaveSettings validates and persists the home settings. A zero history
 // retention means the default. Compared with the stored settings, the rent
-// switched on dates RentSince and the first meters of a home without any
-// date MetersSince (so that months before are not overdue); both changes,
-// and switching the rent off or changing the meters, go to the journal.
+// switched on dates RentSince (rentSince) and the first meters of a home
+// without any date MetersSince (so that months before are not overdue);
+// both changes, and switching the rent off or changing the meters, go to the
+// journal.
 func (h *Home) SaveSettings(ctx context.Context, s *domain.HomeSettings) error {
 	if s != nil && s.HistoryMonths == 0 {
 		s.HistoryMonths = domain.DefaultHistoryMonths
@@ -161,7 +162,7 @@ func (h *Home) SaveSettings(ctx context.Context, s *domain.HomeSettings) error {
 			typ := domain.EntryRentDisabled
 			if s.RentEnabled {
 				typ = domain.EntryRentEnabled
-				s.RentSince = now
+				s.RentSince = h.rentSince(ctx, old, now)
 			}
 			entries = append(entries, domain.JournalEntry{
 				UserID: s.UserID, Category: domain.JournalSettings, Type: typ, OccurredAt: now,
@@ -294,4 +295,28 @@ func (h *Home) Reset(ctx context.Context, user *domain.User) (*domain.User, erro
 	}
 	slog.Info("service: user data reset", "user_id", user.ID, "fresh_id", fresh.ID)
 	return fresh, nil
+}
+
+// rentToggleGrace is how soon after switching the rent off switching it on
+// again counts as a mistake put right, not as a new rent.
+const rentToggleGrace = 24 * time.Hour
+
+// rentSince is when the rent switched on now counts from: now, unless it was
+// switched off less than rentToggleGrace ago (the journal says when) — then
+// it goes on from where it was, and a month already due stays due.
+func (h *Home) rentSince(ctx context.Context, old *domain.HomeSettings, now time.Time) time.Time {
+	if old.RentSince.IsZero() || h.repos.Journal == nil {
+		return now
+	}
+	entries, err := h.repos.Journal.List(ctx, old.UserID, now.Add(-rentToggleGrace), now.Add(time.Second))
+	if err != nil {
+		slog.Warn("service: read the journal for the rent", "user_id", old.UserID, "err", err)
+		return now
+	}
+	for _, e := range entries {
+		if e.Type == domain.EntryRentDisabled {
+			return old.RentSince
+		}
+	}
+	return now
 }

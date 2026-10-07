@@ -63,15 +63,14 @@ const (
 	cbOnbAlert      = "onb:alert:" // + <event> | done
 )
 
-// setCommands publishes the localized command menu: the default scope gets
-// English, and every supported language gets its own list.
+// setCommands publishes the command menu of the chats without one of their
+// own: /start only, in every supported language (English by default). The
+// bot is private, so a stranger can do nothing else; the people of the home
+// get the menu of their role per chat (setChatCommands), and a member who
+// loses access gets this one back (dropChatCommands).
 func (b *Bot) setCommands(ctx context.Context) {
 	build := func(lang domain.Language) []models.BotCommand {
-		out := make([]models.BotCommand, 0, len(commandList))
-		for _, cmd := range commandList {
-			out = append(out, models.BotCommand{Command: cmd, Description: b.t(lang, "bot.cmd."+cmd)})
-		}
-		return out
+		return []models.BotCommand{{Command: cmdStart, Description: b.t(lang, "bot.cmd."+cmdStart)}}
 	}
 	if _, err := b.api.SetMyCommands(ctx, &bot.SetMyCommandsParams{Commands: build(domain.DefaultLanguage)}); err != nil {
 		b.log.Warn("telegram: set default commands", "err", err)
@@ -269,6 +268,19 @@ func (b *Bot) refreshChatCommands(ctx context.Context) {
 	}
 }
 
+// dropChatCommands deletes the command menu of one chat: whoever writes there
+// is no longer of the home and gets the menu of strangers (setCommands).
+func (b *Bot) dropChatCommands(ctx context.Context, chatID int64) {
+	if chatID == 0 {
+		return
+	}
+	if _, err := b.api.DeleteMyCommands(ctx, &bot.DeleteMyCommandsParams{
+		Scope: &models.BotCommandScopeChat{ChatID: chatID},
+	}); err != nil {
+		b.log.Debug("telegram: delete chat commands", "chat", chatID, "err", err)
+	}
+}
+
 // setChatCommands publishes the commands of role to one chat, in lang.
 func (b *Bot) setChatCommands(ctx context.Context, chatID int64, lang domain.Language, role domain.Role) {
 	cmds := make([]models.BotCommand, 0, len(commandList))
@@ -333,7 +345,11 @@ func (b *Bot) cmdReset(ctx context.Context, c *call) {
 		b.reportError(ctx, c, err)
 		return
 	}
-	b.reply(ctx, c, b.t(c.lang, "bot.reset.confirm"), keyboard(
+	text := b.t(c.lang, "bot.reset.confirm")
+	if names := b.memberNames(ctx, c); names != "" {
+		text += "\n\n" + b.t(c.lang, "bot.reset.members", map[string]any{"Names": names})
+	}
+	b.reply(ctx, c, text, keyboard(
 		[]models.InlineKeyboardButton{btn(b.t(c.lang, "bot.reset.btn_yes"), cbReset+"yes")},
 		[]models.InlineKeyboardButton{btn(b.t(c.lang, "core.cancel"), cbReset+"no")},
 	))
@@ -360,9 +376,17 @@ func (b *Bot) resetConfirm(ctx context.Context, c *call, s *fsm.Session, ev fsm.
 		return fsm.StateIdle, nil
 	}
 	oldID := c.home.ID
+	members := b.members(ctx, c)
 	fresh, err := b.deps.Home.Reset(ctx, c.actor)
 	if err != nil {
 		return s.State, err
+	}
+	// The members went with the home: they are told, and lose their menu.
+	for _, m := range members {
+		b.dropChatCommands(ctx, m.ChatID)
+		if m.Active() {
+			b.tellMember(ctx, m, "bot.members.removed_you", removeKeyboard())
+		}
 	}
 	b.scans.clear(oldID)
 	// The rows of the old account are gone: what follows is the fresh one's.
@@ -394,4 +418,31 @@ func parseIntArg(args string) (int, bool) {
 		return 0, false
 	}
 	return n, true
+}
+
+// members returns the people of the home besides its superuser.
+func (b *Bot) members(ctx context.Context, c *call) []*domain.User {
+	people, err := b.deps.Home.Members(ctx, c.home.ID, false)
+	if err != nil {
+		b.log.Warn("telegram: load the people of the home", "home", c.home.ID, "err", err)
+		return nil
+	}
+	out := people[:0]
+	for _, m := range people {
+		if m.ID != c.home.ID {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// memberNames names the active members of the home, for the /reset warning.
+func (b *Bot) memberNames(ctx context.Context, c *call) string {
+	var names []string
+	for _, m := range b.members(ctx, c) {
+		if m.Active() {
+			names = append(names, m.DisplayName())
+		}
+	}
+	return strings.Join(names, ", ")
 }

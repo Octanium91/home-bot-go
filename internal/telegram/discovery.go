@@ -380,7 +380,7 @@ func (b *Bot) promptInverterStep(ctx context.Context, c *call, s *fsm.Session, s
 			return
 		}
 		b.reply(ctx, c, b.t(lang, "bot.inv.alerts_prompt", map[string]any{"Name": inv.Name}),
-			b.alertsKeyboard(lang, alerts, cbOnbAlert, b.t(lang, "core.done"), cbOnbAlert+"done"))
+			b.alertsKeyboard(lang, alerts, false, cbOnbAlert, b.t(lang, "core.done"), cbOnbAlert+"done"))
 	}
 }
 
@@ -490,6 +490,16 @@ func (b *Bot) pickDevice(ctx context.Context, c *call, s *fsm.Session, arg strin
 // This way an inverter added through /rescan is monitored even when the
 // user abandons the dialogue before the alert toggles.
 func (b *Bot) afterAdd(ctx context.Context, c *call, s *fsm.Session, inv *domain.Inverter, err error) (fsm.State, error) {
+	if errors.Is(err, service.ErrInverterMoved) {
+		// An inverter of the home at a new address: moved, nothing to set.
+		b.dropKeyboard(ctx, c)
+		b.reloadMonitor(ctx, c)
+		b.replyT(ctx, c, "bot.inv.moved", map[string]any{"Name": inv.Name, "Address": inv.Address()})
+		if s.String(keyFlow) == flowRescan {
+			return fsm.StateIdle, nil
+		}
+		return b.gotoInvStep(ctx, c, s, stOnbDiscovery)
+	}
 	if err != nil {
 		if service.ValidationReason(err) == service.ReasonAlreadyExists {
 			b.replyT(ctx, c, "bot.validation.already_exists")
@@ -664,7 +674,7 @@ func (b *Bot) stInvAlerts(ctx context.Context, c *call, s *fsm.Session, ev fsm.E
 	}
 	b.answer(ctx, c, "", false)
 	b.setKeyboard(ctx, c.chatID, c.in.messageID,
-		b.alertsKeyboard(c.lang, alerts, cbOnbAlert, b.t(c.lang, "core.done"), cbOnbAlert+"done"))
+		b.alertsKeyboard(c.lang, alerts, false, cbOnbAlert, b.t(c.lang, "core.done"), cbOnbAlert+"done"))
 	return s.State, nil
 }
 

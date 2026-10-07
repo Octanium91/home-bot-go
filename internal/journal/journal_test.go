@@ -68,10 +68,13 @@ func TestRecord(t *testing.T) {
 	}
 }
 
-func TestPrunerRunsAtStartAndStops(t *testing.T) {
+func TestPrunerWaitsAndStops(t *testing.T) {
 	repo := &fakeRepo{removed: 3}
-	p := NewPruner(repo, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	at := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	server := &domain.ServerTime{}
+	server.Observe(at)
+	p := NewPruner(repo, server, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	p.first, p.interval = 10*time.Millisecond, 10*time.Millisecond
 	p.now = func() time.Time { return at }
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -82,11 +85,11 @@ func TestPrunerRunsAtStartAndStops(t *testing.T) {
 		repo.mu.Lock()
 		n := len(repo.prunes)
 		repo.mu.Unlock()
-		if n > 0 {
+		if n > 1 {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("no prune at start")
+			t.Fatal("no second prune")
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -99,36 +102,31 @@ func TestPrunerRunsAtStartAndStops(t *testing.T) {
 	}
 }
 
-// TestPrunerSkipsAClockJump: a round whose wall clock moved away from the
-// elapsed time prunes nothing, whichever way it jumped; once the clock is
-// back in line the rounds prune again.
-func TestPrunerSkipsAClockJump(t *testing.T) {
+// TestPrunerChecksTheClock: a round prunes only by a wall clock that agrees
+// with Telegram's time; without it, or with a clock that ran ahead (as it
+// did for hours on 2026-10-07), nothing is deleted.
+func TestPrunerChecksTheClock(t *testing.T) {
 	repo := &fakeRepo{}
-	p := NewPruner(repo, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	start := time.Date(2026, 10, 3, 0, 0, 0, 0, time.UTC)
-	var (
-		wall time.Time
-		ran  time.Duration
-	)
+	server := &domain.ServerTime{}
+	p := NewPruner(repo, server, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	right := time.Date(2026, 10, 7, 19, 0, 0, 0, time.UTC)
+	var wall time.Time
 	p.now = func() time.Time { return wall }
-	p.elapsed = func() time.Duration { return ran }
-	round := func(w time.Time, e time.Duration) {
-		wall, ran = w, e
-		p.prune(context.Background())
-	}
-	round(start, 0)
-	round(start.Add(6*time.Hour), 6*time.Hour)
-	round(time.Date(2028, 3, 10, 4, 8, 0, 0, time.UTC), 6*time.Hour+time.Minute)
-	round(time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC), 7*time.Hour)
-	round(start.Add(12*time.Hour+3*time.Minute), 12*time.Hour)
 
-	want := []time.Time{start, start.Add(6 * time.Hour), start.Add(12*time.Hour + 3*time.Minute)}
-	if len(repo.prunes) != len(want) {
-		t.Fatalf("pruned as of %v, want %v", repo.prunes, want)
+	wall = right
+	p.prune(context.Background())
+	if len(repo.prunes) != 0 {
+		t.Fatal("pruned without Telegram's time")
 	}
-	for i := range want {
-		if !repo.prunes[i].Equal(want[i]) {
-			t.Errorf("round %d pruned as of %v, want %v", i, repo.prunes[i], want[i])
-		}
+	server.Observe(right)
+	wall = time.Date(2028, 3, 10, 4, 13, 0, 0, time.UTC)
+	p.prune(context.Background())
+	if len(repo.prunes) != 0 {
+		t.Fatal("pruned by a clock 17 months ahead")
+	}
+	wall = right.Add(3 * time.Minute)
+	p.prune(context.Background())
+	if len(repo.prunes) != 1 || !repo.prunes[0].Equal(wall) {
+		t.Errorf("pruned as of %v, want %v", repo.prunes, wall)
 	}
 }

@@ -641,3 +641,42 @@ func TestPhotoInRemovedDialogue(t *testing.T) {
 		t.Errorf("photo in a removed dialogue: messages %+v", tb.api.all())
 	}
 }
+
+// TestPhotoAlbumLatePage: a page of an album that comes after the album was
+// read as one receipt follows that receipt instead of making a receipt of its
+// own, and reading the receipt again takes it in.
+func TestPhotoAlbumLatePage(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	readers := setupReaders(t, tb, utilityBill(1042.5), nil, true)
+	ids := tb.album(t, "album-1", "shot-1", "shot-2")
+	progress := tb.replyTo(t, ids[0])
+	tb.later(albumSettle + time.Second)
+	tb.readPhotos()
+	card := tb.cardOf(t, progress)
+	lead := tb.storedPhoto(t, 1)
+	if lead.Receipt == nil || lead.Receipt.Photos != 2 {
+		t.Fatalf("lead = %+v", lead)
+	}
+
+	late := tb.album(t, "album-1", "shot-3")
+	if m := tb.replyTo(t, late[0]); !strings.HasPrefix(m.text, "📎 This page came after the album was read") {
+		t.Errorf("reply to the late page = %q", m.text)
+	}
+	if p := tb.storedPhoto(t, 3); p.Status != domain.PhotoDone || p.LeadID != lead.ID {
+		t.Fatalf("late page = %+v", p)
+	}
+	tb.later(albumSettle + time.Second)
+	tb.readPhotos()
+	if n := readers.ollama.callCount(); n != 1 {
+		t.Errorf("the late page was read on its own: %d reads", n)
+	}
+
+	tb.press(t, card.messageID, photoData("gemini", lead.ID))
+	readers.gemini.set(utilityBill(1042.5), nil)
+	tb.later(2 * time.Second)
+	tb.readPhotos()
+	if len(readers.gemini.got.Images) != 3 || !strings.Contains(tb.cardOf(t, card).text, "Put together from 3 photos") {
+		t.Errorf("read again with %d images, card %q", len(readers.gemini.got.Images), tb.cardOf(t, card).text)
+	}
+}

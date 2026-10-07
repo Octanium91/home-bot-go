@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/go-telegram/bot"
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/inverter/monitor"
@@ -48,6 +51,9 @@ const (
 	// a shorter one is journaled only (the digest and the home status leave
 	// it out).
 	minToldOutage = time.Minute
+	// maxRetryAfter is the longest wait a flush grants Telegram when it asks
+	// to slow down (429); a longer one ends the flush until the next probe.
+	maxRetryAfter = 30 * time.Second
 )
 
 // link is the connection state shared by Send and the watcher.
@@ -68,8 +74,16 @@ type link struct {
 	gen    int64
 	// reportDue is set while outages may wait to be reported.
 	reportDue bool
-	// flushing serialises flushes.
-	flushing sync.Mutex
+	// flushing serialises flushes; the fields below belong to the flush.
+	// told keeps, until the outages are marked reported, the chats that got
+	// the digest of each, so that a flush cut short does not tell them
+	// twice; dropFailed is set when a delivered notification could not be
+	// removed from the outbox; stalls counts the flushes in a row a send cut
+	// short.
+	flushing   sync.Mutex
+	told       map[int64]map[int64]bool
+	dropFailed bool
+	stalls     int
 }
 
 // holding reports whether a notification has to wait in the outbox.
@@ -250,23 +264,31 @@ func (b *Bot) watchLink(ctx context.Context) {
 // heartbeat older than downtimeGap means the bot did not run in between
 // (server off, container stopped): that period is stored as a "down" outage
 // with the last inverter readings before it, which is why this has to run
-// before the monitor takes its first sample. An offline outage left open by
-// the previous run continues, and notifications wait, until the first probe
-// succeeds. Failures are only logged: this bookkeeping must not keep the bot
-// from starting.
+// before the monitor takes its first sample. A heartbeat in the future (a
+// clock that ran ahead) tells no gap. An offline outage left open by the
+// previous run ends where the bot stopped when there was a downtime, and
+// continues otherwise, notifications waiting, until the first probe
+// succeeds. Notifications kept and outages left unreported by an earlier run
+// wait for the first successful probe; without them new notifications go
+// out at once. Failures are only logged: this bookkeeping must not keep the
+// bot from starting.
 func (b *Bot) RecordStartup(ctx context.Context) {
 	if !b.delivery() {
 		return
 	}
 	repo := b.deps.Repos.Outages
 	now := b.now()
+	var stopped time.Time
 	last, err := repo.LastHeartbeat(ctx)
 	switch {
 	case errors.Is(err, domain.ErrNotFound):
 		// First start with this database.
 	case err != nil:
 		b.log.Warn("telegram: read heartbeat", "err", err)
+	case last.After(now.Add(time.Minute)):
+		b.log.Warn("telegram: the last heartbeat lies in the future, a downtime cannot be told", "heartbeat", last, "now", now)
 	case now.Sub(last) > downtimeGap:
+		stopped = last
 		end := now
 		o := &domain.Outage{Kind: domain.OutageDown, StartedAt: last, EndedAt: &end, Readings: b.lastReadings(ctx)}
 		if err := repo.Create(ctx, o); err != nil {
@@ -282,13 +304,10 @@ func (b *Bot) RecordStartup(ctx context.Context) {
 	b.beat(ctx)
 
 	l := b.link
-	l.mu.Lock()
-	// Notifications kept or outages left unreported by an earlier run are
-	// delivered with the first successful probe.
-	l.queued, l.reportDue = true, true
-	l.mu.Unlock()
 	o, err := repo.Open(ctx, domain.OutageOffline)
 	switch {
+	case err == nil && !stopped.IsZero() && b.endOffline(ctx, o, stopped):
+		// The downtime takes over where the offline outage ends.
 	case err == nil:
 		l.mu.Lock()
 		l.offlineID, l.offlineSince = o.ID, o.StartedAt
@@ -297,6 +316,32 @@ func (b *Bot) RecordStartup(ctx context.Context) {
 	case !errors.Is(err, domain.ErrNotFound):
 		b.log.Warn("telegram: read open offline outage", "err", err)
 	}
+
+	kept, kerr := b.deps.Repos.Outbox.List(ctx)
+	unreported, uerr := repo.Unreported(ctx)
+	l.mu.Lock()
+	l.queued = kerr != nil || len(kept) > 0
+	l.reportDue = uerr != nil || len(unreported) > 0
+	l.mu.Unlock()
+}
+
+// endOffline ends an offline outage left open by a run that then stopped at
+// stopped, so that it does not overlap the downtime after it. It reports
+// whether the end was stored.
+func (b *Bot) endOffline(ctx context.Context, o *domain.Outage, stopped time.Time) bool {
+	end := stopped
+	if end.Before(o.StartedAt) {
+		end = o.StartedAt
+	}
+	if err := b.deps.Repos.Outages.End(ctx, o.ID, end); err != nil {
+		b.log.Error("telegram: end the offline outage where the bot stopped", "err", err)
+		return false
+	}
+	journal.Record(ctx, b.deps.Repos.Journal, domain.JournalEntry{
+		Category: domain.JournalConnectivity, Type: domain.EntryTelegramOnline, OccurredAt: end,
+		Details: map[string]any{"since": o.StartedAt.UTC().Format(time.RFC3339), "minutes": int(end.Sub(o.StartedAt) / time.Minute)},
+	})
+	return true
 }
 
 // lastReadings returns the last stored sample of every enabled inverter.
@@ -331,9 +376,10 @@ func (b *Bot) lastReadings(ctx context.Context) []domain.OutageReading {
 // flush delivers what waits: every onboarded user (and every chat with kept
 // notifications) gets one digest with the unreported outages of a minute or
 // more (minToldOutage) and the kept informational notifications, then the
-// kept notifications with action buttons one by one. A send that does not
-// reach Telegram stops the flush; what was not delivered stays for the next
-// one. Shorter outages are marked reported without a word.
+// kept notifications with action buttons one by one. A send that has to stop
+// the flush (deliverKept) leaves what was not delivered for the next one; a
+// chat that got the digest of an outage does not get it again. Shorter
+// outages are marked reported without a word.
 func (b *Bot) flush(ctx context.Context) {
 	l := b.link
 	l.flushing.Lock()
@@ -341,6 +387,7 @@ func (b *Bot) flush(ctx context.Context) {
 	l.mu.Lock()
 	gen := l.gen
 	l.mu.Unlock()
+	l.dropFailed = false
 
 	repos := b.deps.Repos
 	outages, err := repos.Outages.Unreported(ctx)
@@ -381,9 +428,13 @@ func (b *Bot) flush(ctx context.Context) {
 			b.log.Warn("telegram: mark outages reported", "err", err)
 			return
 		}
+		for _, id := range ids {
+			delete(l.told, id)
+		}
 	}
+	l.stalls = 0
 	l.mu.Lock()
-	if l.gen == gen {
+	if l.gen == gen && !l.dropFailed {
 		l.queued = false
 	}
 	l.reportDue = false
@@ -428,9 +479,7 @@ func digestRecipients(users []*domain.User, kept []*domain.OutboxMessage) []reci
 }
 
 // flushChat delivers the digest and the kept notifications of one chat. It
-// reports false when Telegram could not be reached (the flush stops there).
-// A notification Telegram refuses for good (bot blocked, chat gone) is
-// dropped, it would fail forever.
+// reports false when the flush has to stop (deliverKept).
 func (b *Bot) flushChat(ctx context.Context, r recipient, outages []*domain.Outage, kept []*domain.OutboxMessage) bool {
 	var info, action, stale []*domain.OutboxMessage
 	for _, m := range kept {
@@ -456,20 +505,18 @@ func (b *Bot) flushChat(ctx context.Context, r recipient, outages []*domain.Outa
 	// The inverters in the digest are those of the recipient's home.
 	lang, loc, userID := r.user.Lang(), r.user.Location(), r.user.Home()
 	send := func(text string, buttons [][]domain.InlineButton, done []*domain.OutboxMessage) bool {
-		if err := b.sendText(ctx, r.chatID, text, keyboardFrom(buttons)); err != nil {
-			if isNetworkError(err) {
-				b.linkFailed(ctx, err)
-				return false
-			}
-			b.log.Warn("telegram: deliver kept notification", "chat", r.chatID, "err", err)
+		if !b.deliverKept(ctx, r.chatID, text, buttons) {
+			return false
 		}
 		b.dropKept(ctx, done)
 		return true
 	}
-	if len(outages) > 0 || len(info) > 0 {
-		if !send(b.digestText(lang, loc, userID, outages, info), nil, info) {
+	fresh := b.untold(r.chatID, outages)
+	if len(fresh) > 0 || len(info) > 0 {
+		if !send(b.digestText(lang, loc, userID, fresh, info), nil, info) {
 			return false
 		}
+		b.markTold(r.chatID, fresh)
 	}
 	for _, m := range action {
 		text := b.t(lang, "bot.link.sent_late", map[string]any{"At": b.clock(lang, loc, m.CreatedAt)}) + "\n" + m.Text
@@ -478,6 +525,78 @@ func (b *Bot) flushChat(ctx context.Context, r recipient, outages []*domain.Outa
 		}
 	}
 	return true
+}
+
+// deliverKept sends what waited to chatID and reports whether the flush may
+// go on. Telegram asking to slow down (429, a digest and the reminders go
+// out back to back) is waited out once, up to maxRetryAfter. A chat Telegram
+// refuses for good (bot blocked, chat gone) counts as delivered: it would
+// fail forever. Anything else stops the flush and what waits stays for the
+// next probe: no connection, a longer wait, a server error.
+func (b *Bot) deliverKept(ctx context.Context, chatID int64, text string, buttons [][]domain.InlineButton) bool {
+	err := b.sendText(ctx, chatID, text, keyboardFrom(buttons))
+	if wait, ok := retryAfter(err); ok {
+		t := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return false
+		case <-t.C:
+		}
+		err = b.sendText(ctx, chatID, text, keyboardFrom(buttons))
+	}
+	switch {
+	case err == nil:
+		return true
+	case refused(err):
+		b.log.Warn("telegram: kept notification refused, dropped", "chat", chatID, "err", err)
+		return true
+	case isNetworkError(err):
+		b.linkFailed(ctx, err)
+	}
+	b.link.stalls++
+	b.log.Warn("telegram: delivery stopped, the rest waits for the next probe",
+		"chat", chatID, "in_a_row", b.link.stalls, "err", err)
+	return false
+}
+
+// retryAfter returns how long Telegram asked to wait (429) when that is
+// within maxRetryAfter.
+func retryAfter(err error) (time.Duration, bool) {
+	var tm *bot.TooManyRequestsError
+	if !errors.As(err, &tm) {
+		return 0, false
+	}
+	d := time.Duration(tm.RetryAfter) * time.Second
+	if d < time.Second {
+		d = time.Second
+	}
+	return d, d <= maxRetryAfter
+}
+
+// untold returns the outages whose digest chatID has not got yet.
+func (b *Bot) untold(chatID int64, outages []*domain.Outage) []*domain.Outage {
+	var out []*domain.Outage
+	for _, o := range outages {
+		if !b.link.told[o.ID][chatID] {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// markTold records that chatID got the digest of outages.
+func (b *Bot) markTold(chatID int64, outages []*domain.Outage) {
+	l := b.link
+	if l.told == nil {
+		l.told = map[int64]map[int64]bool{}
+	}
+	for _, o := range outages {
+		if l.told[o.ID] == nil {
+			l.told[o.ID] = map[int64]bool{}
+		}
+		l.told[o.ID][chatID] = true
+	}
 }
 
 // dropKept removes delivered notifications from the outbox.
@@ -492,6 +611,8 @@ func (b *Bot) dropKept(ctx context.Context, msgs []*domain.OutboxMessage) {
 	sctx, cancel := storeCtx(ctx)
 	defer cancel()
 	if err := b.deps.Repos.Outbox.Delete(sctx, ids); err != nil {
+		// They would go out again: new notifications keep queueing behind.
+		b.link.dropFailed = true
 		b.log.Warn("telegram: drop delivered notifications", "err", err)
 	}
 }
@@ -562,4 +683,23 @@ func (b *Bot) clock(lang domain.Language, loc *time.Location, t time.Time) strin
 		return lt.Format("15:04")
 	}
 	return b.formatDate(lang, lt) + " " + lt.Format("15:04")
+}
+
+// serverTimeTransport tells server the time of Telegram's servers, the Date
+// header of every answer (domain.ServerTime). A clock far enough off makes
+// TLS refuse Telegram's certificate: no answer, no time, which is as it
+// should be.
+type serverTimeTransport struct {
+	next   http.RoundTripper
+	server *domain.ServerTime
+}
+
+func (t serverTimeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := t.next.RoundTrip(r)
+	if err == nil {
+		if d, perr := http.ParseTime(resp.Header.Get("Date")); perr == nil {
+			t.server.Observe(d)
+		}
+	}
+	return resp, err
 }

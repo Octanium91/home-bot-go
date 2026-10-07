@@ -41,9 +41,10 @@ ON CONFLICT (inverter_id, taken_at) DO NOTHING`
 	// sqlRollUpDay folds the history rows of [$2, $3) and the outages of the
 	// journal into the summary of the date $4; $5 ends an outage going on.
 	// The energy of a counter is its growth since the end of the previous
-	// summary (or since the first row of the day when there is none); the
-	// counters only grow in the history (monitor.acceptEnergy), so the last
-	// reading of the day is its largest. An outage runs from a grid_lost to
+	// summary (or since the first row of the day when there is none), never
+	// below zero; the first and the last readings are taken by time, as a
+	// counter that was reset (monitor.acceptEnergy takes it after an hour)
+	// starts again from below. An outage runs from a grid_lost to
 	// the next grid event, so a missed grid_restored cannot stretch it over
 	// the next one; events stamped after $5 (a clock that jumped ahead) are
 	// left out.
@@ -61,12 +62,18 @@ WITH day_rows AS (
            min(battery_voltage_v) FILTER (WHERE battery_voltage_v > 0)                  AS bv_min,
            max(battery_voltage_v) FILTER (WHERE battery_voltage_v > 0)                  AS bv_max,
            min(battery_temp_c) AS bt_min, max(battery_temp_c) AS bt_max,
-           min(grid_import_kwh) AS gi_first, max(grid_import_kwh) AS gi_last,
-           min(grid_export_kwh) AS ge_first, max(grid_export_kwh) AS ge_last,
-           min(load_kwh) AS ld_first, max(load_kwh) AS ld_last,
-           min(pv_kwh) AS pv_first, max(pv_kwh) AS pv_last,
-           min(battery_charge_kwh) AS bc_first, max(battery_charge_kwh) AS bc_last,
-           min(battery_discharge_kwh) AS bd_first, max(battery_discharge_kwh) AS bd_last
+           (array_agg(grid_import_kwh ORDER BY taken_at) FILTER (WHERE grid_import_kwh IS NOT NULL))[1] AS gi_first,
+           (array_agg(grid_import_kwh ORDER BY taken_at DESC) FILTER (WHERE grid_import_kwh IS NOT NULL))[1] AS gi_last,
+           (array_agg(grid_export_kwh ORDER BY taken_at) FILTER (WHERE grid_export_kwh IS NOT NULL))[1] AS ge_first,
+           (array_agg(grid_export_kwh ORDER BY taken_at DESC) FILTER (WHERE grid_export_kwh IS NOT NULL))[1] AS ge_last,
+           (array_agg(load_kwh ORDER BY taken_at) FILTER (WHERE load_kwh IS NOT NULL))[1] AS ld_first,
+           (array_agg(load_kwh ORDER BY taken_at DESC) FILTER (WHERE load_kwh IS NOT NULL))[1] AS ld_last,
+           (array_agg(pv_kwh ORDER BY taken_at) FILTER (WHERE pv_kwh IS NOT NULL))[1] AS pv_first,
+           (array_agg(pv_kwh ORDER BY taken_at DESC) FILTER (WHERE pv_kwh IS NOT NULL))[1] AS pv_last,
+           (array_agg(battery_charge_kwh ORDER BY taken_at) FILTER (WHERE battery_charge_kwh IS NOT NULL))[1] AS bc_first,
+           (array_agg(battery_charge_kwh ORDER BY taken_at DESC) FILTER (WHERE battery_charge_kwh IS NOT NULL))[1] AS bc_last,
+           (array_agg(battery_discharge_kwh ORDER BY taken_at) FILTER (WHERE battery_discharge_kwh IS NOT NULL))[1] AS bd_first,
+           (array_agg(battery_discharge_kwh ORDER BY taken_at DESC) FILTER (WHERE battery_discharge_kwh IS NOT NULL))[1] AS bd_last
       FROM day_rows
 ), prev AS (
     SELECT * FROM inverter_days
