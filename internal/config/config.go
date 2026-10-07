@@ -115,9 +115,6 @@ func Load() (*Config, error) {
 	return cfg, nil
 }
 
-// OCREnabled reports whether the Ollama integration is configured.
-func (c *Config) OCREnabled() bool { return c.OllamaURL != "" }
-
 func getenv(key, def string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
 		return v

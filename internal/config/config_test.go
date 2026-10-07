@@ -54,9 +54,6 @@ func TestLoadDefaults(t *testing.T) {
 	if !reflect.DeepEqual(cfg, want) {
 		t.Errorf("Load() = %+v\nwant     %+v", cfg, want)
 	}
-	if cfg.OCREnabled() {
-		t.Error("OCR must be disabled when OLLAMA_URL is empty")
-	}
 }
 
 func TestLoadParsesValues(t *testing.T) {
@@ -95,9 +92,6 @@ func TestLoadParsesValues(t *testing.T) {
 	}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Errorf("Load() = %+v\nwant     %+v", cfg, want)
-	}
-	if !cfg.OCREnabled() {
-		t.Error("OCR must be enabled when OLLAMA_URL is set")
 	}
 }
 
