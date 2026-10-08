@@ -96,6 +96,12 @@ func (l *link) exchange(ctx context.Context, fn func(conn net.Conn) error) error
 			return fmt.Errorf("%w (%v)", cerr, err)
 		}
 		var nerr net.Error
+		// The connection's deadline is the context's when that comes
+		// first, and it may expire an instant before the context's own
+		// timer marks it done: that timeout is the context's.
+		if dl, ok := ctx.Deadline(); ok && !time.Now().Before(dl) && errors.As(err, &nerr) && nerr.Timeout() {
+			return fmt.Errorf("%w (%v)", context.DeadlineExceeded, err)
+		}
 		if errors.As(err, &nerr) && nerr.Timeout() {
 			return fmt.Errorf("timeout after %s: %w", l.timeout, err)
 		}
