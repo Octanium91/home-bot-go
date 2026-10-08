@@ -60,6 +60,7 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 |-------|---------|
 | `users` | Telegram user, chat id, language, time zone, `onboarded` flag; the people of the home (§13): `role` (`superuser`, `admin`, `observer`), `home_id` (the superuser whose home a member belongs to, NULL for the superuser), Telegram `name` / `username`, `blocked`, `removed_at` (the row of a removed member stays), `invited_by`; the inverter alerts the person wants (`alerts`: `all`, `important`, `none`) and `quiet_night` (migration 00011) |
 | `invites` | invitations to a home: the SHA-256 of a one-time token, the role, `expires_at`, `used_at` / `used_by`, `revoked_at` |
+| `bot_secrets` | the secrets of the bot itself, sealed (`internal/secret`): `telegram_token` (migration 00013) |
 | `locations` | city + address (1:1 with user; set in `/settings` → More, the wizard does not ask) |
 | `home_settings` | whether the home is rented (`rent_enabled`; an own home has no rent, `rent_currency` stays the household currency) and since when (`rent_since`: months due before are never overdue), rent amount (minor units) / currency / due day / remind-days, `utilities_enabled` (the utilities line of the home status), meter day / remind-days, the meters of the home (`meters`, all five by default; empty: no readings; `meters_since`: when a home without meters got some), notify hour, history retention (`history_months`, 1..24, default 3), the photo readers (`ocr_ollama_*`, `ocr_gemini_*`: switches, address, models, the Gemini key) |
 | `dialog_states` | persisted FSM session (`state`, `data JSONB`) — the "onboarding params" while the wizard runs |
@@ -103,21 +104,34 @@ separately (`Other`) and listed below the totals.
   and commands other than `/start`, `/cancel`, `/reset` and `/language`
   are refused with a reminder of the current step.
 
-### Step 0: the database (`internal/setup`)
+### Step 0: the database and the token (`internal/web`, `internal/setup`)
 
 The bot proper needs the database for everything (the people of the home,
-the dialogues), so the set-up starts before it, as a small Telegram
-dialogue of its own with the same token: while the settings file holds no
-connection string, whoever writes first to the bot (in a private chat) is
-asked for one, the button for the database of docker-compose
-(`config.DefaultDatabaseURL`) first. The message carrying the string is deleted
-at once (the password), the string must connect (`postgres.Check`, 10 s)
-and is then stored, and the bot proper starts: `/start` (a one-time
-keyboard button) goes on with `onb_language`, the first visitor becoming
-the superuser. The last update handled is handed over (`WithInitialOffset`),
-so no update is handled twice.
+the dialogues), and the Telegram token lives in it, so the set-up starts
+before it, in the web panel (§15): while the settings file holds no
+connection string, the database of docker compose
+(`config.DefaultDatabaseURL`) is taken by itself when it answers
+(`postgres.Check`, 10 s); otherwise the panel asks for one (it must connect
+before it is stored). Then, with no token in the database, the panel asks
+for it: Telegram is asked whose bot it is (`getMe`; a token Telegram does
+not know is refused, one that cannot be checked for want of Telegram is
+stored and refused later if wrong), it is stored sealed in `bot_secrets`
+with a sealed copy in the volume (`/data/telegram.token`), and the bot
+proper starts: `/start` goes on with `onb_language`, the first visitor
+becoming the superuser.
 
-The same dialogue comes back when a stored database cannot be reached at
+The token is taken once. `/settings` → 🛠 Bot → 🔑 changes it later (the
+message carrying it is deleted at once, Telegram must know it); the panel
+takes another only while Telegram refuses the one stored (`401` at `getMe`
+or polling: `telegram.ErrTokenRefused` ends the run, `web.PhaseTokenRefused`),
+or while it cannot be decrypted (the key file replaced). A database without
+a token takes the copy (another database chosen) or `TELEGRAM_BOT_TOKEN` of
+the environment (an earlier version read it from there: taken over once,
+then the line can go).
+
+The Telegram dialogue of `internal/setup` (with the token of the copy)
+asks for a connection string while none is stored and a token is known
+already, and comes back when a stored database cannot be reached at
 start-up (Connect gives up after about a minute, or the migration fails):
 then only the owner (`OwnerTelegramID`, noted with their language in the
 settings whenever the superuser writes) is told and answered, offered
@@ -546,16 +560,27 @@ id referenced from Go exists and renders without `<no value>`.
 
 ## 9. Configuration
 
-The environment holds one setting, `TELEGRAM_BOT_TOKEN` (see
-[`.env.example`](../.env.example); the `POSTGRES_*` there are for the
-database container). Everything else is the bot's own settings file
-(`config.Store`, JSON, mode 0600: it holds the database password, written
-through a temporary file renamed over it), `/data/settings.json` in the
-container (the `botdata` volume; `-settings` elsewhere):
+The environment holds nothing the bot needs (see
+[`.env.example`](../.env.example): the `POSTGRES_*` there are for the
+database container, `HOMEBOT_WEB_PORT` the published port of the panel;
+`TELEGRAM_BOT_TOKEN` of an earlier version is taken over into the
+database). Everything else is the bot's own settings file (`config.Store`,
+JSON, mode 0600: it holds the database password, written through a
+temporary file renamed over it), `/data/settings.json` in the container
+(the `botdata` volume; `-settings` elsewhere), with two files beside it:
+`secret.key` (32 random bytes, mode 0600, made at the first start: the key
+that seals the Telegram token and the Gemini keys of the homes, AES-256-GCM,
+`internal/secret`; a value sealed for one use does not open for another)
+and `telegram.token` (the sealed copy of the token). A dump of the database
+alone gives no secret away; a database restored without the volume needs
+the token again (the panel asks) and the Gemini key (`/settings` → 📷).
+Gemini keys an earlier version kept as they were are sealed at start-up
+(`postgres.SealSecrets`).
 
 | Setting | Default | Set in |
 |---------|---------|--------|
-| `database_url` | none: the set-up asks (`postgres://homebot:homebot@db:5432/homebot?sslmode=disable` offered) | step 0 (§3); `/settings` → 🛠 Bot → 🗄 |
+| `database_url` | none: the one of docker compose when it answers, else the panel asks (§3) | step 0 (§3); `/settings` → 🛠 Bot → 🗄 |
+| `web_disabled`, `web_addr` | on, `:8080` | the box of the token step; 🛠 Bot → 🖥 (§15) |
 | `owner_telegram_id`, `owner_language` | noted by the bot | — (the set-up while the database is down) |
 | `ollama_timeout` | `2m` | 🛠 Bot → 📷 |
 | `scan_subnets` | empty: the container's own networks | 🛠 Bot → 🌐 |
@@ -871,3 +896,33 @@ release `build-N` at the commit. Last,
 `scripts/release/ghcr-prune.sh` keeps the newest five builds on ghcr.io
 (an index and its platform manifests together): a private repository has
 a small packages quota.
+
+## 15. Web panel (`internal/web`)
+
+A small web server of the bot (`web_addr`, `:8080`; published as
+`HOMEBOT_WEB_PORT`) for the home network only: a request from an address
+that is not loopback, private (RFC 1918, `fc00::/7`) or link-local gets
+403, a form sent from another site as well (`Origin`). It lives across
+the runs of the bot (`app.runner`): the listener comes and goes with
+`web_disabled`, the phase (`web.Phase`) follows the bot.
+
+* **Set-up** (§3): the database (only while none is stored: a stored one
+  that does not answer is the owner's to change, in Telegram, or anybody on
+  the network could point the bot at a database of their own), the token
+  (once, or while Telegram refuses the one stored), with a box that
+  switches the panel off after saving. The panel opens for these steps even
+  when switched off: the bot cannot work without them.
+* **Status**, the page (reloads every 15 s) and `GET /api/status` (JSON):
+  the phase, the build, since when it runs, Telegram (connected, or since
+  when not: the link watcher, §10), the database, the inverters followed
+  and answering, the photos waiting. Nothing personal: no names, amounts,
+  readings or chat ids. It is how to tell whether the bot works while
+  there is no internet.
+* **API**: `GET|POST /api/token?token=…[&web=off]`, the token step for a
+  script (200 with the username of the bot, 400 not a token, 422 unknown to
+  Telegram, 409 a token is set already). The query holds the token: the
+  server logs no requests.
+
+Pages in the language of the browser (`Accept-Language`, `?lang=`),
+catalogue `web.*`. No JavaScript; a Content-Security-Policy without
+scripts, `no-store`.

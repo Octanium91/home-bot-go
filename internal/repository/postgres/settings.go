@@ -2,17 +2,21 @@ package postgres
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
+	"github.com/Octanium91/home-bot-go/internal/secret"
 )
 
 // HomeSettings implements domain.HomeSettingsRepository on the home_settings
-// table (one row per user, keyed by user_id).
+// table (one row per user, keyed by user_id). The Gemini key is stored
+// sealed with box (WithSecrets).
 type HomeSettings struct {
 	pool *pgxpool.Pool
+	box  *secret.Box
 }
 
 const (
@@ -73,6 +77,7 @@ func (r *HomeSettings) Get(ctx context.Context, userID int64) (*domain.HomeSetti
 	if err != nil {
 		return nil, wrapErr("get home settings", err)
 	}
+	o.GeminiKey = openKey(r.box, userID, o.GeminiKey)
 	s.Meters = make([]domain.MeterType, 0, len(meters))
 	for _, m := range meters {
 		s.Meters = append(s.Meters, domain.MeterType(m))
@@ -104,11 +109,15 @@ func (r *HomeSettings) Upsert(ctx context.Context, s *domain.HomeSettings) error
 		meters = append(meters, string(m))
 	}
 	o := s.OCR
-	err := r.pool.QueryRow(ctx, sqlSettingsUpsert,
+	key, err := sealKey(r.box, o.GeminiKey)
+	if err != nil {
+		return fmt.Errorf("seal the Gemini key: %w", err)
+	}
+	err = r.pool.QueryRow(ctx, sqlSettingsUpsert,
 		s.UserID, s.RentAmount, currency, s.RentDay, s.RentRemindDays,
 		s.MeterDay, s.MeterRemindDays, s.NotifyHour, history, meters,
 		o.OllamaEnabled, o.OllamaURL, o.OllamaModel,
-		o.GeminiEnabled, o.GeminiKey, o.GeminiModel,
+		o.GeminiEnabled, key, o.GeminiModel,
 		s.RentEnabled, s.UtilitiesEnabled, nullableTime(s.RentSince), nullableTime(s.MetersSince),
 	).Scan(&s.UpdatedAt)
 	if err != nil {

@@ -14,6 +14,7 @@ import (
 	"github.com/pressly/goose/v3"
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
+	"github.com/Octanium91/home-bot-go/internal/secret"
 	"github.com/Octanium91/home-bot-go/migrations"
 )
 
@@ -144,13 +145,30 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	return nil
 }
 
+// Option configures the repositories.
+type Option func(*options)
+
+type options struct {
+	box *secret.Box
+}
+
+// WithSecrets seals the secrets kept in the tables (the Gemini keys) with
+// box; without it they are stored as they are (tests).
+func WithSecrets(box *secret.Box) Option {
+	return func(o *options) { o.box = box }
+}
+
 // NewRepositories returns the domain.Repositories bundle with every
 // repository backed by pool.
-func NewRepositories(pool *pgxpool.Pool) *domain.Repositories {
+func NewRepositories(pool *pgxpool.Pool, opts ...Option) *domain.Repositories {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
 	return &domain.Repositories{
 		Users:          &Users{pool: pool},
 		Locations:      &Locations{pool: pool},
-		HomeSettings:   &HomeSettings{pool: pool},
+		HomeSettings:   &HomeSettings{pool: pool, box: o.box},
 		DialogStates:   &DialogStates{pool: pool},
 		Payments:       &Payments{pool: pool},
 		MeterReadings:  &MeterReadings{pool: pool},

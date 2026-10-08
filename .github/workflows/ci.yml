@@ -46,8 +46,6 @@ jobs:
       - name: Tests
         run: go test -count=1 -race -timeout 600s ./...
       - name: The compose file of a release renders
-        env:
-          TELEGRAM_BOT_TOKEN: x
         run: |
           python3 scripts/release/compose.py docker-compose.yml "$IMAGE:check" > /tmp/release-compose.yml
           docker compose -f /tmp/release-compose.yml config --quiet

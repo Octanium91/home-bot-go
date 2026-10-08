@@ -5,9 +5,12 @@
 #   - golang:1.27.1-alpine   (build stage, see Dockerfile)
 #   - alpine:3.23            (runtime stage, see Dockerfile)
 #
-# Copy .env.example to .env and fill in TELEGRAM_BOT_TOKEN before `docker compose up -d`,
-# then write to the bot: it asks for the database first (the db below is the
-# default it offers) and keeps its settings in the botdata volume.
+# `cp .env.example .env`, `docker compose up -d`, then open
+# http://<this machine>:8080 from the home network and paste the Telegram
+# token from @BotFather. The bot takes the db below by itself (with the
+# default credentials of .env.example; with others the panel asks for the
+# connection string), keeps the token in the database, sealed, and its
+# settings in the botdata volume. The set-up goes on in Telegram.
 
 services:
   db:
@@ -51,9 +54,17 @@ services:
       db:
         condition: service_healthy
     environment:
-      # The only setting from the environment; everything else the bot asks
-      # for over Telegram and keeps in /data/settings.json.
-      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?set TELEGRAM_BOT_TOKEN in .env}
+      # Only for an install of an earlier build, which read the token from
+      # .env: the bot takes it over into the database at the first start
+      # (sealed), after which it can go from .env. A new install gives the
+      # token in the web panel instead.
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+    ports:
+      # The web panel: the set-up (the Telegram token) and how the bot is
+      # doing, also when there is no internet. The bot answers the home
+      # network only (private addresses); it can be switched off in the bot
+      # (/settings -> Bot -> Web panel), or this line removed.
+      - "${HOMEBOT_WEB_PORT:-8080}:8080"
     volumes:
       - botdata:/data
     extra_hosts:
@@ -71,7 +82,8 @@ services:
     # networks are set (/settings -> Bot -> Networks, e.g. 192.168.1.0/24).
     # UDP broadcast discovery of Solarman loggers only works with host
     # networking. On Linux you can enable it by uncommenting the next line;
-    # then give the bot
+    # then give the bot (in the web panel, port 8080 of the host itself: the
+    # ports mapping above is not needed then)
     #   postgres://homebot:homebot@127.0.0.1:5432/homebot?sslmode=disable
     #     as the database (the POSTGRES_HOST_PORT value instead of 5432 if you
     #     changed it: with host networking the bot reaches the db through that

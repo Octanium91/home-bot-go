@@ -104,6 +104,11 @@ type Deps struct {
 	// CheckDatabase tries a connection string before it is stored
 	// (postgres.Check).
 	CheckDatabase func(ctx context.Context, dsn string) error
+	// SaveToken checks a new Telegram token with Telegram and stores it
+	// (/settings → 🛠 Bot); it returns the username of the bot, an error
+	// wrapping web.ErrTokenUnknown when Telegram does not know the token.
+	// nil: the token is not changed here.
+	SaveToken func(ctx context.Context, token string) (string, error)
 	// Restart starts the bot again with the settings changed; it is called
 	// once the update that changed them is handled.
 	Restart func()
@@ -180,6 +185,10 @@ type Bot struct {
 	inputs map[fsm.State]textInput
 	// photoWake wakes the photo worker up when a photo was queued.
 	photoWake chan struct{}
+	// refused is set once Telegram refused the token; stopRun ends Run.
+	refused atomic.Bool
+	stopMu  sync.Mutex
+	stopRun context.CancelFunc
 	// waiting are the progress messages that show a photo in the queue, by
 	// photo id (photo_wait.go).
 	waitingMu sync.Mutex
@@ -214,6 +223,10 @@ func (b *Bot) lockUser(userID int64) func() {
 // and the inverter monitor.
 var _ domain.Notifier = (*Bot)(nil)
 
+// ErrTokenRefused ends Run: Telegram refuses the token (revoked in
+// @BotFather), the bot cannot go on with it.
+var ErrTokenRefused = errors.New("telegram: Telegram refuses the token")
+
 // New creates the bot client and registers every dialogue handler. It does
 // not talk to Telegram yet (see Run), so a network outage at start-up does
 // not prevent the rest of the application from coming up.
@@ -239,6 +252,10 @@ func New(cfg *config.Config, deps Deps) (*Bot, error) {
 		bot.WithDefaultHandler(b.onUpdate),
 		bot.WithAllowedUpdates(bot.AllowedUpdates{"message", "callback_query"}),
 		bot.WithErrorsHandler(func(err error) {
+			if errors.Is(err, bot.ErrorUnauthorized) {
+				b.refuseToken()
+				return
+			}
 			// While Telegram is known to be unreachable every poll fails;
 			// the outage itself is logged once by the link watcher.
 			if isNetworkError(err) && b.link.offline() {
@@ -286,17 +303,27 @@ func newBot(cfg *config.Config, deps Deps, a api) *Bot {
 // Telegram (link.go), reads the queued photos (photos.go) and polls for
 // updates until ctx is cancelled. It returns nil on cancellation.
 func (b *Bot) Run(ctx context.Context) error {
-	b.setCommands(ctx)
-	b.refreshChatCommands(ctx)
-	b.refreshMenus(ctx)
-	if me, err := b.api.GetMe(ctx); err != nil {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	b.stopMu.Lock()
+	b.stopRun = cancel
+	b.stopMu.Unlock()
+	me, err := b.api.GetMe(ctx)
+	switch {
+	case errors.Is(err, bot.ErrorUnauthorized):
+		b.log.Error("telegram: Telegram refuses the token (revoked in @BotFather?): the bot waits for another")
+		return ErrTokenRefused
+	case err != nil:
 		b.log.Warn("telegram: getMe failed (token or network problem?)", "err", err)
-	} else {
+	default:
 		b.log.Info("telegram: bot identified", "username", me.Username, "id", me.ID)
 		b.username.Lock()
 		b.username.name = me.Username
 		b.username.Unlock()
 	}
+	b.setCommands(ctx)
+	b.refreshChatCommands(ctx)
+	b.refreshMenus(ctx)
 	if has, err := b.deps.Repos.Users.HasSuperuser(ctx); err != nil {
 		b.log.Warn("telegram: look for the superuser", "err", err)
 	} else if !has {
@@ -321,7 +348,32 @@ func (b *Bot) Run(ctx context.Context) error {
 	b.api.Start(ctx)
 	watcher.Wait()
 	b.log.Info("telegram: polling stopped")
+	if b.refused.Load() {
+		return ErrTokenRefused
+	}
 	return nil
+}
+
+// refuseToken stops the bot: Telegram refuses its token.
+func (b *Bot) refuseToken() {
+	if b.refused.Swap(true) {
+		return
+	}
+	b.log.Error("telegram: Telegram refuses the token (revoked in @BotFather?): the bot stops until it gets another")
+	b.stopMu.Lock()
+	stop := b.stopRun
+	b.stopMu.Unlock()
+	if stop != nil {
+		stop()
+	}
+}
+
+// LinkState reports whether Telegram answers, and since when it does not
+// (for the web panel).
+func (b *Bot) LinkState() (online bool, offlineSince time.Time) {
+	b.link.mu.Lock()
+	defer b.link.mu.Unlock()
+	return b.link.offlineID == 0, b.link.offlineSince
 }
 
 // Send implements domain.Notifier: plain text with an optional inline

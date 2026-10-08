@@ -2,6 +2,8 @@ package telegram
 
 import (
 	"context"
+	"errors"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/fsm"
 	"github.com/Octanium91/home-bot-go/internal/service"
+	"github.com/Octanium91/home-bot-go/internal/web"
 )
 
 // settings_bot.go is the "🛠 Bot" submenu of /settings ("set:bot:<arg>"):
@@ -43,7 +46,15 @@ func (b *Bot) botSettingsMenu(c *call) (string, *models.InlineKeyboardMarkup) {
 	if len(s.ScanSubnets) > 0 {
 		subnets = strings.Join(s.ScanSubnets, ", ")
 	}
+	web := b.t(lang, "bot.botset.web_off")
+	webBtn := "bot.botset.btn_web_off"
+	if !s.WebDisabled {
+		_, port, _ := net.SplitHostPort(s.WebAddr)
+		web = b.t(lang, "bot.botset.web_on", map[string]any{"Port": port})
+		webBtn = "bot.botset.btn_web_on"
+	}
 	text := b.t(lang, "bot.botset.summary", map[string]any{
+		"Web":           web,
 		"Database":      config.DatabaseName(s.DatabaseURL),
 		"OllamaTimeout": shortDuration(s.OllamaTimeout),
 		"Subnets":       subnets,
@@ -58,20 +69,24 @@ func (b *Bot) botSettingsMenu(c *call) (string, *models.InlineKeyboardMarkup) {
 	set := func(id, arg string) models.InlineKeyboardButton {
 		return btn(b.t(lang, id), cbSet+"bot:"+arg)
 	}
-	return text, keyboard(
-		row(set("bot.botset.btn_db", "db")),
+	rows := [][]models.InlineKeyboardButton{row(set("bot.botset.btn_db", "db"), set(webBtn, "web"))}
+	if b.deps.SaveToken != nil {
+		rows = append(rows, row(set("bot.botset.btn_token", "token")))
+	}
+	return text, keyboard(append(rows,
 		row(set("bot.botset.btn_ollama_timeout", "ollama_timeout"), set("bot.botset.btn_subnets", "subnets")),
 		row(set("bot.botset.btn_ports", "ports"), set("bot.botset.btn_scan_timeout", "scan_timeout")),
 		row(set("bot.botset.btn_concurrency", "concurrency"), set("bot.botset.btn_poll", "poll")),
 		row(set("bot.botset.btn_prolonged", "prolonged"), set("bot.botset.btn_tz", "tz")),
 		row(set("bot.botset.btn_log", "log")),
 		b.backRow(lang, cbSet+"more"),
-	)
+	)...)
 }
 
 // botStates are the text inputs of the menu by their argument.
 var botStates = map[string]fsm.State{
 	"db":             stSettingsBotDB,
+	"token":          stSettingsBotToken,
 	"ollama_timeout": stSettingsBotOllamaTimeout,
 	"subnets":        stSettingsBotSubnets,
 	"ports":          stSettingsBotPorts,
@@ -95,6 +110,17 @@ func (b *Bot) cbBotSettings(ctx context.Context, c *call, parts []string) {
 		text, kb := b.botSettingsMenu(c)
 		b.answer(ctx, c, "", false)
 		b.edit(ctx, c, text, kb)
+	case arg == "web":
+		// The panel comes and goes with the restart.
+		if err := b.deps.Settings.Update(func(s *config.Config) { s.WebDisabled = !s.WebDisabled }); err != nil {
+			b.answer(ctx, c, b.errorMessage(lang, err), true)
+			return
+		}
+		b.answer(ctx, c, "", false)
+		b.edit(ctx, c, b.t(lang, "bot.botset.saved"), nil)
+		b.restartWanted.Store(true)
+	case arg == "token" && b.deps.SaveToken == nil:
+		b.answer(ctx, c, b.t(lang, "core.invalid_choice"), false)
 	case arg == "log" && part(parts, 2) == "":
 		cur := b.deps.Settings.Get().LogLevel
 		var levels []models.InlineKeyboardButton
@@ -163,6 +189,10 @@ func (b *Bot) registerBotSettingsStates() {
 		return config.DatabaseName(s.DatabaseURL)
 	})}
 	b.fsm.Register(stSettingsBotDB, b.withCall(b.stBotDatabase))
+	b.inputs[stSettingsBotToken] = textInput{prompt: func(_ context.Context, c *call, _ *fsm.Session) (string, *models.InlineKeyboardMarkup) {
+		return b.t(c.lang, "bot.botset.prompt.token"), keyboard(b.cancelRow(c.lang, cbSet+"cancel"))
+	}}
+	b.fsm.Register(stSettingsBotToken, b.withCall(b.stBotToken))
 
 	durations := []struct {
 		state fsm.State
@@ -278,6 +308,43 @@ func (b *Bot) stBotDatabase(ctx context.Context, c *call, s *fsm.Session, ev fsm
 	}
 	b.log.Info("telegram: the database is changed", "database", name, "by", c.actor.ID)
 	b.reply(ctx, c, b.t(lang, "bot.botset.db_saved", map[string]any{"Name": name}), nil)
+	b.restartWanted.Store(true)
+	return fsm.StateIdle, nil
+}
+
+// stBotToken takes another Telegram token: Telegram must know it before it
+// is stored (sealed, in the database), then the bot restarts with it.
+func (b *Bot) stBotToken(ctx context.Context, c *call, s *fsm.Session, ev fsm.Event) (fsm.State, error) {
+	lang := c.lang
+	if ev.Kind != fsm.EventText {
+		b.answer(ctx, c, b.t(lang, "core.invalid_choice"), false)
+		text, kb := b.inputs[stSettingsBotToken].prompt(ctx, c, s)
+		b.reply(ctx, c, text, kb)
+		return s.State, nil
+	}
+	// It is the key to the bot: gone from the chat at once.
+	b.deleteMessage(ctx, c.chatID, c.in.messageID)
+	token := strings.TrimSpace(ev.Text)
+	switch {
+	case !web.ValidToken(token):
+		b.reply(ctx, c, b.t(lang, "bot.botset.token_bad"), keyboard(b.cancelRow(lang, cbSet+"cancel")))
+		return s.State, nil
+	case token == b.cfg.TelegramToken:
+		b.reply(ctx, c, b.t(lang, "bot.botset.token_same"), nil)
+		return fsm.StateIdle, nil
+	case b.deps.SaveToken == nil:
+		return s.State, domain.ErrFeatureDisabled
+	}
+	username, err := b.deps.SaveToken(ctx, token)
+	if errors.Is(err, web.ErrTokenUnknown) {
+		b.reply(ctx, c, b.t(lang, "bot.botset.token_unknown"), keyboard(b.cancelRow(lang, cbSet+"cancel")))
+		return s.State, nil
+	}
+	if err != nil {
+		return s.State, err
+	}
+	b.log.Info("telegram: the token is changed", "bot", username, "by", c.actor.ID)
+	b.reply(ctx, c, b.t(lang, "bot.botset.token_saved", map[string]any{"Bot": username}), nil)
 	b.restartWanted.Store(true)
 	return fsm.StateIdle, nil
 }

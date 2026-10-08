@@ -3,8 +3,10 @@ package telegram
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +15,7 @@ import (
 	"github.com/go-telegram/bot/models"
 
 	"github.com/Octanium91/home-bot-go/internal/config"
+	"github.com/Octanium91/home-bot-go/internal/web"
 )
 
 // withBotSettings gives tb the settings of the bot in a temporary file and
@@ -199,4 +202,59 @@ func containsInt(ns []int, n int) bool {
 		}
 	}
 	return false
+}
+
+// TestBotSettingsWebAndToken: the owner switches the web panel off and on,
+// and changes the token: Telegram must know it, the message with it goes at
+// once, the bot restarts with it.
+func TestBotSettingsWebAndToken(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	store, _ := withBotSettings(t, tb)
+	var saved []string
+	tb.Bot.deps.SaveToken = func(_ context.Context, token string) (string, error) {
+		if strings.HasPrefix(token, "999") {
+			return "", fmt.Errorf("getMe: %w", web.ErrTokenUnknown)
+		}
+		saved = append(saved, token)
+		return "home_test_bot", nil
+	}
+
+	tb.text(t, "/settings")
+	menu := tb.api.last()
+	tb.press(t, menu.messageID, cbSet+"bot")
+	summary := tb.expectLast(t, "🖥 Web panel: on, port 8080 (from the home network only)")
+	if got := tb.buttonText(t, summary, cbSet+"bot:web"); got != "🖥 Web panel: on" || !summary.hasButton(cbSet+"bot:token") {
+		t.Errorf("web button = %q, buttons %v", got, summary.inlineData())
+	}
+	tb.press(t, menu.messageID, cbSet+"bot:web")
+	if !store.Get().WebDisabled || !tb.restartAsked() {
+		t.Fatal("the panel is not switched off")
+	}
+	tb.press(t, menu.messageID, cbSet+"bot")
+	if got := tb.buttonText(t, tb.api.last(), cbSet+"bot:web"); got != "🖥 Web panel: off" {
+		t.Errorf("web button after = %q", got)
+	}
+	tb.press(t, menu.messageID, cbSet+"bot:web")
+	if store.Get().WebDisabled || !tb.restartAsked() {
+		t.Fatal("the panel is not switched on again")
+	}
+
+	tb.press(t, menu.messageID, cbSet+"bot:token")
+	tb.expectLast(t, "Send the new token of this bot from @BotFather")
+	tb.text(t, "hello")
+	typed := tb.nextMsg
+	tb.expectLast(t, "That does not look like a bot token")
+	tb.text(t, "999999:AAEunknownTokenOfNobody_000")
+	tb.expectLast(t, "Telegram does not know this token")
+	tb.text(t, "123456789:AAEtheNewTokenOfThisBot_42")
+	tb.expectLast(t, "✅ The token is checked and saved (@home_test_bot)")
+	if len(saved) != 1 || saved[0] != "123456789:AAEtheNewTokenOfThisBot_42" || !tb.restartAsked() || tb.state(t) != "" {
+		t.Errorf("saved %v, state %q", saved, tb.state(t))
+	}
+	for _, id := range []int{typed, typed + 1, tb.nextMsg} {
+		if !slices.Contains(tb.api.deleted, id) {
+			t.Errorf("the message %d with a token is kept: deleted %v", id, tb.api.deleted)
+		}
+	}
 }

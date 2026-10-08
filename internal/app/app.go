@@ -9,11 +9,14 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/Octanium91/home-bot-go/internal/buildinfo"
 	"github.com/Octanium91/home-bot-go/internal/config"
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/gemini"
@@ -26,9 +29,11 @@ import (
 	"github.com/Octanium91/home-bot-go/internal/ollama"
 	"github.com/Octanium91/home-bot-go/internal/repository/postgres"
 	"github.com/Octanium91/home-bot-go/internal/scheduler"
+	"github.com/Octanium91/home-bot-go/internal/secret"
 	"github.com/Octanium91/home-bot-go/internal/service"
 	"github.com/Octanium91/home-bot-go/internal/setup"
 	"github.com/Octanium91/home-bot-go/internal/telegram"
+	"github.com/Octanium91/home-bot-go/internal/web"
 )
 
 // setupRetry is how often a stored database that cannot be reached is tried
@@ -39,24 +44,60 @@ const setupRetry = time.Minute
 // /settings: Run starts it again with them.
 var errRestart = errors.New("app: restart with the changed settings")
 
-// Run serves until ctx is cancelled. While there is no database that
-// answers, the set-up asks for one over Telegram (internal/setup); then the
-// bot runs, and a change of its settings in /settings starts it again with
-// them. The Telegram updates handled go from one to the next, so none is
-// handled twice. Telegram's time (domain.ServerTime) stays known across.
-func Run(ctx context.Context, token string, store *config.Store) error {
+// Run serves until ctx is cancelled. The web panel (internal/web) comes
+// first: while there is no database that answers (the one of docker compose
+// is taken when it does) and while there is no Telegram token, it asks for
+// them; afterwards it shows how the bot is doing, unless switched off. A
+// stored database that does not answer is told to the owner over Telegram
+// (internal/setup, with the copy of the token). Then the bot runs, and a
+// change of its settings in /settings starts it again with them. The
+// Telegram updates handled go from one to the next, so none is handled
+// twice. Telegram's time (domain.ServerTime) stays known across. envToken
+// is TELEGRAM_BOT_TOKEN of an earlier version, taken over into the database.
+func Run(ctx context.Context, store *config.Store, envToken string) error {
 	tr, err := i18n.New()
 	if err != nil {
 		return fmt.Errorf("load translations: %w", err)
 	}
+	dir := filepath.Dir(store.Path())
+	box, err := secret.Open(filepath.Join(dir, secret.KeyFile))
+	if err != nil {
+		return err
+	}
+	r := &runner{
+		store:     store,
+		tr:        tr,
+		box:       box,
+		tokens:    &tokens{box: box, path: filepath.Join(dir, tokenFile), env: envToken},
+		dbChanged: make(chan struct{}, 1),
+		tokenSet:  make(chan struct{}, 1),
+	}
+	r.panel = web.New(tr, nil, web.Hooks{Database: r.setDatabase, Token: r.setToken}, buildinfo.Get().Started, nil)
+	defer r.panel.Close()
+
 	serverTime := &domain.ServerTime{}
-	var last int64
+	var (
+		last    int64
+		refused string // the token Telegram refused
+	)
 	for {
 		cfg := store.Get()
-		cfg.TelegramToken = token
 		logger := newLogger(cfg.LogLevel)
 		slog.SetDefault(logger)
+		if zone, err := time.LoadLocation(cfg.DefaultTimezone); err == nil {
+			r.panel.SetZone(zone)
+		}
+		r.show(web.PhaseStarting, nil, cfg)
 
+		// The database: the one of docker compose when it answers with its
+		// default password, else the one the set-up gives.
+		if cfg.DatabaseURL == "" && postgres.Check(ctx, config.DefaultDatabaseURL) == nil {
+			if err := store.Update(func(c *config.Config) { c.DatabaseURL = config.DefaultDatabaseURL }); err != nil {
+				return fmt.Errorf("store the database: %w", err)
+			}
+			logger.Info("app: the database of docker compose answers: taken", "database", config.DatabaseName(config.DefaultDatabaseURL))
+			continue
+		}
 		var pool *pgxpool.Pool
 		failure := errors.New("no database yet")
 		if cfg.DatabaseURL != "" {
@@ -66,26 +107,252 @@ func Run(ctx context.Context, token string, store *config.Store) error {
 			return nil
 		}
 		if pool == nil {
-			p := setup.Params{Store: store, Translator: tr, Logger: logger, Check: postgres.Check}
-			if cfg.DatabaseURL != "" {
-				p.Failure, p.Retry = failure, setupRetry
-			}
-			if last, err = setup.Run(ctx, token, last, p); err != nil {
-				if ctx.Err() != nil {
-					return nil
-				}
+			if last, err = r.waitDatabase(ctx, cfg, failure, last); err != nil {
 				return fmt.Errorf("set-up: %w", err)
+			}
+			if ctx.Err() != nil {
+				return nil
 			}
 			continue
 		}
-		next, err := serve(ctx, &cfg, store, pool, tr, serverTime, logger, last)
+
+		// The token: from the database, else from the web panel.
+		if n, err := postgres.SealSecrets(ctx, pool, box); err != nil {
+			logger.Warn("app: seal the secrets kept as they are", "err", err)
+		} else if n > 0 {
+			logger.Info("app: secrets sealed", "count", n)
+		}
+		secrets := postgres.NewSecrets(pool)
+		token, err := r.tokens.load(ctx, secrets)
+		if err != nil {
+			pool.Close()
+			return err
+		}
+		if token == "" || token == refused {
+			phase := web.PhaseToken
+			if token != "" {
+				phase = web.PhaseTokenRefused
+			}
+			r.waitToken(ctx, secrets, phase, cfg)
+			pool.Close()
+			if ctx.Err() != nil {
+				return nil
+			}
+			refused = ""
+			continue
+		}
+
+		cfg.TelegramToken = token
+		next, err := serve(ctx, &cfg, store, pool, tr, serverTime, logger, last, r)
+		r.panel.Set(web.PhaseStarting, nil)
 		pool.Close()
 		last = next
-		if errors.Is(err, errRestart) {
+		switch {
+		case errors.Is(err, errRestart):
 			logger.Info("restarting with the changed settings")
+			continue
+		case errors.Is(err, telegram.ErrTokenRefused):
+			refused = token
 			continue
 		}
 		return err
+	}
+}
+
+// runner is what Run keeps between the runs of the bot: the web panel and
+// what its set-up does.
+type runner struct {
+	store  *config.Store
+	tr     *i18n.Translator
+	box    *secret.Box
+	tokens *tokens
+	panel  *web.Panel
+
+	// dbChanged and tokenSet wake Run up when the web panel stored a
+	// database or a token.
+	dbChanged chan struct{}
+	tokenSet  chan struct{}
+
+	mu      sync.Mutex
+	secrets secretStore // the database of the token step
+}
+
+// show puts the panel in phase (live tells how the running bot is doing)
+// and lets it listen unless switched off; the set-up opens it anyway while
+// the bot cannot work without it.
+func (r *runner) show(phase web.Phase, live func(context.Context) web.Live, cfg config.Config) {
+	r.panel.Set(phase, live)
+	needed := phase == web.PhaseDatabase || phase == web.PhaseToken || phase == web.PhaseTokenRefused
+	if cfg.WebDisabled && !needed {
+		r.panel.Close()
+		return
+	}
+	if cfg.WebDisabled && !r.panel.Listening() {
+		slog.Warn("app: the web panel is switched off, but the bot cannot work without it now: it listens until the set-up is done")
+	}
+	if err := r.panel.Listen(cfg.WebAddr); err != nil {
+		slog.Error("app: the web panel cannot listen", "addr", cfg.WebAddr, "err", err)
+	}
+}
+
+// waitDatabase waits for a database while the stored one does not answer
+// (failure) or none is stored: the web panel asks for one at the first
+// set-up; with a token known the owner is asked over Telegram too
+// (internal/setup), and the stored database is tried again every
+// setupRetry. It returns the last Telegram update handled.
+func (r *runner) waitDatabase(ctx context.Context, cfg config.Config, failure error, last int64) (int64, error) {
+	drain(r.dbChanged)
+	phase := web.PhaseDatabase
+	if cfg.DatabaseURL != "" {
+		phase = web.PhaseDatabaseDown
+		slog.Warn("app: the database does not answer", "database", config.DatabaseName(cfg.DatabaseURL), "err", failure)
+	}
+	r.show(phase, nil, cfg)
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type result struct {
+		last int64
+		err  error
+	}
+	done := make(chan result, 1)
+	started := false
+	if token := r.tokens.cached(); token != "" {
+		started = true
+		p := setup.Params{Store: r.store, Translator: r.tr, Logger: slog.Default(), Check: postgres.Check}
+		if cfg.DatabaseURL != "" {
+			p.Failure, p.Retry = failure, setupRetry
+		}
+		go func() {
+			l, err := setup.Run(sctx, token, last, p)
+			done <- result{l, err}
+		}()
+	} else if cfg.DatabaseURL != "" {
+		// Nobody to tell: the database is tried again in a while.
+		started = true
+		go func() {
+			t := time.NewTimer(setupRetry)
+			defer t.Stop()
+			select {
+			case <-sctx.Done():
+			case <-t.C:
+			}
+			done <- result{last, nil}
+		}()
+	} else {
+		slog.Info("app: no database yet: the web panel asks for it", "addr", cfg.WebAddr)
+	}
+	var res result
+	select {
+	case <-ctx.Done():
+	case res = <-done:
+		started = false
+	case <-r.dbChanged:
+	}
+	cancel()
+	if started {
+		res = <-done
+	}
+	if res.err != nil && !errors.Is(res.err, context.Canceled) {
+		return res.last, res.err
+	}
+	if res.last != 0 {
+		last = res.last
+	}
+	return last, nil
+}
+
+// waitToken waits for the web panel to be given a token (phase: the first
+// one, or one replacing a token Telegram refuses).
+func (r *runner) waitToken(ctx context.Context, secrets secretStore, phase web.Phase, cfg config.Config) {
+	drain(r.tokenSet)
+	r.mu.Lock()
+	r.secrets = secrets
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		r.secrets = nil
+		r.mu.Unlock()
+	}()
+	if phase == web.PhaseTokenRefused {
+		slog.Error("app: Telegram refuses the token: give the new one in the web panel", "addr", cfg.WebAddr)
+	} else {
+		slog.Info("app: no Telegram token yet: the web panel asks for it", "addr", cfg.WebAddr)
+	}
+	r.show(phase, nil, cfg)
+	select {
+	case <-ctx.Done():
+	case <-r.tokenSet:
+	}
+}
+
+// setDatabase is the database step of the web panel: the connection
+// string must answer, then it is stored.
+func (r *runner) setDatabase(ctx context.Context, dsn string) error {
+	name := config.DatabaseName(dsn)
+	if err := postgres.Check(ctx, dsn); err != nil {
+		return &web.DatabaseError{Name: name, Reason: config.HidePassword(err.Error(), dsn, 300)}
+	}
+	if err := r.store.Update(func(c *config.Config) { c.DatabaseURL = dsn }); err != nil {
+		return err
+	}
+	slog.Info("app: the database is given in the web panel", "database", name)
+	notify(r.dbChanged)
+	return nil
+}
+
+// setToken is the token step of the web panel: Telegram is asked about the
+// token (stored unchecked when it cannot be asked: a wrong one is refused
+// later and asked for again), then it is stored, sealed.
+func (r *runner) setToken(ctx context.Context, token string, webOff bool) (string, bool, error) {
+	username, err := checkToken(ctx, token)
+	checked := !errors.Is(err, errTelegramUnreachable)
+	if err != nil && checked {
+		return "", false, err
+	}
+	r.mu.Lock()
+	secrets := r.secrets
+	r.mu.Unlock()
+	if secrets == nil {
+		return "", false, web.ErrNotNow
+	}
+	if err := r.tokens.save(ctx, secrets, token); err != nil {
+		return "", false, err
+	}
+	if webOff {
+		if err := r.store.Update(func(c *config.Config) { c.WebDisabled = true }); err != nil {
+			slog.Warn("app: switch the web panel off", "err", err)
+		}
+	}
+	slog.Info("app: the Telegram token is given in the web panel", "bot", username, "checked", checked, "web_off", webOff)
+	notify(r.tokenSet)
+	return username, checked, nil
+}
+
+// saveToken changes the token from /settings: Telegram must know it.
+func (r *runner) saveToken(ctx context.Context, secrets secretStore, token string) (string, error) {
+	username, err := checkToken(ctx, token)
+	if errors.Is(err, errTelegramUnreachable) {
+		return "", errors.New("app: Telegram cannot be asked about the token now")
+	}
+	if err != nil {
+		return "", err
+	}
+	return username, r.tokens.save(ctx, secrets, token)
+}
+
+// notify wakes up whoever waits on ch.
+func notify(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+// drain forgets a wake-up left from before.
+func drain(ch chan struct{}) {
+	select {
+	case <-ch:
+	default:
 	}
 }
 
@@ -107,8 +374,9 @@ func openDatabase(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 // cancelled, a component fails or the settings changed (errRestart); it
 // returns the last Telegram update handled.
 func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *pgxpool.Pool, tr *i18n.Translator,
-	serverTime *domain.ServerTime, logger *slog.Logger, last int64) (int64, error) {
-	repos := postgres.NewRepositories(pool)
+	serverTime *domain.ServerTime, logger *slog.Logger, last int64, r *runner) (int64, error) {
+	repos := postgres.NewRepositories(pool, postgres.WithSecrets(r.box))
+	secrets := postgres.NewSecrets(pool)
 	noteOwner(ctx, repos, store, logger)
 
 	// --- Inverter integration ---------------------------------------------
@@ -156,6 +424,9 @@ func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *p
 		ServerTime:    serverTime,
 		Settings:      store,
 		CheckDatabase: postgres.Check,
+		SaveToken: func(ctx context.Context, token string) (string, error) {
+			return r.saveToken(ctx, secrets, token)
+		},
 		Restart: func() {
 			select {
 			case restart <- struct{}{}:
@@ -170,6 +441,23 @@ func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *p
 	}
 	// The bot is the notification channel for background workers.
 	mon.SetNotifier(bot)
+	// The web panel shows how it is doing.
+	r.show(web.PhaseRunning, func(ctx context.Context) web.Live {
+		l := web.Live{DatabaseOK: pool.Ping(ctx) == nil}
+		l.TelegramOnline, l.OfflineSince = bot.LinkState()
+		if invs, err := repos.Inverters.ListEnabled(ctx); err == nil {
+			l.Inverters = len(invs)
+			for _, inv := range invs {
+				if st, ok := mon.State(inv.ID); ok && st != nil && st.Online {
+					l.Answering++
+				}
+			}
+		}
+		if n, err := repos.Photos.Ahead(ctx, 0, "", 0); err == nil {
+			l.PhotosWaiting = n
+		}
+		return l
+	}, *cfg)
 
 	sched := scheduler.New(repos, tr, bot, logger)
 

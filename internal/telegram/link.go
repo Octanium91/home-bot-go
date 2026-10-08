@@ -223,6 +223,10 @@ func (b *Bot) checkLink(ctx context.Context) {
 		b.linkFailed(ctx, err)
 		return
 	}
+	if errors.Is(err, bot.ErrorUnauthorized) {
+		b.refuseToken()
+		return
+	}
 	if err != nil {
 		b.log.Warn("telegram: getMe failed", "err", err)
 	}

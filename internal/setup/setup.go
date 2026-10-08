@@ -1,8 +1,10 @@
 // Package setup asks for the database over Telegram while the bot has none
-// that answers. With no connection string stored it is the first step of
-// the set-up: whoever writes first to the bot gives it (or takes the
-// default of docker-compose), like the first visitor becomes its superuser
-// afterwards. With a stored one that cannot be reached only the owner
+// that answers but knows its token (the sealed copy in its volume, or the
+// environment of an earlier version; a new install is set up in the web
+// panel, internal/web). With no connection string stored whoever writes
+// first to the bot gives it (or takes the default of docker-compose), like
+// the first visitor becomes its superuser afterwards. With a stored one that
+// cannot be reached only the owner
 // (config.Config.OwnerTelegramID) is asked: told at once, offered another
 // connection string, and the stored one is tried again every Retry by
 // itself. Nobody else gets an answer then: a database down must not open

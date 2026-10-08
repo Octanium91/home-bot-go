@@ -22,19 +22,33 @@ connection were.
 ## Quick start
 
 ```bash
-cp .env.example .env        # set TELEGRAM_BOT_TOKEN
+cp .env.example .env        # the database password, the port of the web panel
 docker compose up -d --build
 docker compose logs -f bot
 ```
 
-The token is the only setting in `.env` (besides the `POSTGRES_*` of the
-database container). Open the bot in Telegram and write to it right after
-the first start; the set-up begins with the database: send its connection
-string, or take the database of docker-compose with one button
-(`postgres://homebot:homebot@db:5432/homebot?sslmode=disable`; with
-`network_mode: host` it is `127.0.0.1` and the `POSTGRES_HOST_PORT`
-instead). The message with the string is deleted at once. Then the first
-Telegram user who writes to the bot becomes its superuser, the owner of the
+Then open the web panel, `http://<this machine>:8080`, from the home network
+(it answers private addresses only) and paste the token of your bot from
+@BotFather. The bot keeps it in the database, encrypted with its own key
+(`/data/secret.key`, the volume of the bot, never the database; the Gemini
+key of the photo reader is kept the same way), and a copy of it in the
+volume, so that it can tell its owner when the database does not answer.
+The token is taken once; later it is changed in the bot (/settings → 🛠 Bot
+→ 🔑), and replaced in the panel only when Telegram refuses it (revoked in
+@BotFather). The same over the API: `GET /api/token?token=…` (`&web=off`
+switches the panel off afterwards, as the box of the form does) and
+`GET /api/status`, which, like the page afterwards, shows how the bot is
+doing (Telegram, the database, the inverters answering, the photos
+waiting), statuses only: the way to tell whether the bot works while there
+is no internet. The panel can be switched off and on in the bot (🛠 Bot →
+🖥).
+
+The database of docker compose
+(`postgres://homebot:homebot@db:5432/homebot?sslmode=disable`) is taken by
+itself when it answers; otherwise (another password, `network_mode: host`,
+where it is `127.0.0.1` and the `POSTGRES_HOST_PORT`) the panel asks for
+the connection string first. Then write /start to the bot: the first
+Telegram user who writes to it becomes its superuser, the owner of the
 home (until somebody does, the startup log says that the bot has no
 superuser), and everybody else needs an invitation link of the superuser
 (`/users`). The cold-start wizard takes four steps, mostly buttons, each
@@ -50,10 +64,14 @@ Bot: the time to read a photo, the networks and ports to scan for inverters
 `network_mode: host`; in the bridge network set your LAN, e.g.
 `192.168.1.0/24`), how often the inverters are read, how long overheat or
 full load lasts before it is told, the time zone of new people, the log
-level. A change restarts the bot in place (a few seconds). If the database
-cannot be reached at start-up, the bot tells the owner in Telegram, tries
-again every minute and takes another connection string from them (nobody
-else is answered meanwhile).
+level, the token, the web panel. A change restarts the bot in place (a few
+seconds). If the database cannot be reached at start-up, the bot tells the
+owner in Telegram (with the copy of the token), tries again every minute and
+takes another connection string from them (nobody else is answered
+meanwhile).
+
+An install of an earlier build had `TELEGRAM_BOT_TOKEN` in `.env`: the bot
+takes it over into the database at the first start, then it can go.
 
 * Ollama, the photo reader ("🏠 Home server"), is set in `/settings` → 📷
   Photo recognition → 🛠 For specialists (the Google key is on the menu

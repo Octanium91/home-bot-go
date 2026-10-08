@@ -9,14 +9,40 @@ import (
 	"time"
 )
 
-func TestToken(t *testing.T) {
+func TestEnvToken(t *testing.T) {
 	t.Setenv(TokenEnv, "  ")
-	if _, err := Token(); err == nil {
-		t.Error("an empty token is accepted")
+	if token := EnvToken(); token != "" {
+		t.Errorf("a blank token = %q", token)
 	}
 	t.Setenv(TokenEnv, " 123:abc ")
-	if token, err := Token(); err != nil || token != "123:abc" {
-		t.Errorf("Token = %q, %v", token, err)
+	if token := EnvToken(); token != "123:abc" {
+		t.Errorf("EnvToken = %q", token)
+	}
+}
+
+// TestStoreWeb: the web panel is on by default, on port 8080; switched off
+// and moved it stays so.
+func TestStoreWeb(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Get(); got.WebDisabled || got.WebAddr != ":8080" {
+		t.Fatalf("defaults = %v %q", got.WebDisabled, got.WebAddr)
+	}
+	if err := s.Update(func(c *Config) { c.WebAddr = "nonsense" }); err == nil {
+		t.Error("a bad address is accepted")
+	}
+	if err := s.Update(func(c *Config) { c.WebDisabled, c.WebAddr = true, "127.0.0.1:9090" }); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := again.Get(); !got.WebDisabled || got.WebAddr != "127.0.0.1:9090" {
+		t.Errorf("reopened = %v %q", got.WebDisabled, got.WebAddr)
 	}
 }
 

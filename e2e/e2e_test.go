@@ -64,12 +64,14 @@ func (e entry) button(t *testing.T, prefix string) string {
 	return ""
 }
 
-// stack is the compose project under test and faketg's control API.
+// stack is the compose project under test, faketg's control API and the
+// web panel of the bot.
 type stack struct {
 	t       *testing.T
 	root    string
 	env     []string
 	control string
+	web     string
 	seen    int // the last entry of the log looked at
 }
 
@@ -92,9 +94,11 @@ func up(t *testing.T) *stack {
 		t.Fatal(err)
 	}
 	port := getenv("E2E_CONTROL_PORT", "18080")
-	s := &stack{t: t, root: root, control: "http://127.0.0.1:" + port, env: append(os.Environ(),
-		// A token of nobody's bot: Telegram is faketg.
-		"TELEGRAM_BOT_TOKEN=123456:e2e-fake-token",
+	webPort := getenv("E2E_WEB_PORT", "18081")
+	s := &stack{t: t, root: root, control: "http://127.0.0.1:" + port, web: "http://127.0.0.1:" + webPort, env: append(os.Environ(),
+		// No token in the environment: the web panel takes it.
+		"TELEGRAM_BOT_TOKEN=",
+		"HOMEBOT_WEB_PORT=127.0.0.1:"+webPort,
 		"E2E_CONTROL_PORT="+port,
 		"POSTGRES_HOST_PORT="+getenv("E2E_DB_PORT", "55433"),
 		"POSTGRES_USER=homebot", "POSTGRES_PASSWORD=homebot", "POSTGRES_DB=homebot",
@@ -218,6 +222,37 @@ func (s *stack) expectButton(data string, within time.Duration) entry {
 	return entry{}
 }
 
+// webGet asks the web panel for path: the status code and the body (0 when
+// the panel does not answer).
+func (s *stack) webGet(path string) (int, string) {
+	resp, err := http.Get(s.web + path)
+	if err != nil {
+		return 0, err.Error()
+	}
+	defer resp.Body.Close()
+	var buf bytes.Buffer
+	_, _ = buf.ReadFrom(resp.Body)
+	return resp.StatusCode, buf.String()
+}
+
+// webStatus waits for the web panel to report phase and returns the status.
+func (s *stack) webStatus(phase string, within time.Duration) map[string]any {
+	s.t.Helper()
+	deadline := time.Now().Add(within)
+	var last string
+	for time.Now().Before(deadline) {
+		code, body := s.webGet("/api/status")
+		var st map[string]any
+		if code == http.StatusOK && json.Unmarshal([]byte(body), &st) == nil && st["phase"] == phase {
+			return st
+		}
+		last = body
+		time.Sleep(time.Second)
+	}
+	s.t.Fatalf("the web panel is not at %q within %s; last: %s", phase, within, last)
+	return nil
+}
+
 // count is how many calls of the bot so far contain substr.
 func (s *stack) count(substr string) int {
 	n := 0
@@ -275,25 +310,35 @@ func TestFromScratch(t *testing.T) {
 	me := s.person(owner)
 	const wait = 45 * time.Second
 
-	// Step 0: the database. A connection string that does not connect is
-	// deleted at once and asked again; the one of docker-compose works.
-	me.send("/start")
-	prompt := s.expect("Before we start: where to keep the data", 2*time.Minute)
-	prompt.button(t, "setup:default")
-	typed := me.send("postgres://homebot:WrongPassword9@db:5432/homebot?sslmode=disable")
-	failed := s.expect("does not answer", wait)
-	if strings.Contains(failed.Text, "WrongPassword9") {
-		t.Errorf("the password shows: %q", failed.Text)
+	// Step 0: the database of docker compose is taken by itself; the web
+	// panel asks for the Telegram token, takes it once (even by a GET) and
+	// keeps it in the database, sealed.
+	st := s.webStatus("token", 2*time.Minute)
+	if st["database"] != "ok" {
+		t.Errorf("status at the token step = %v", st)
 	}
-	deleted := false
-	for _, e := range s.all() {
-		deleted = deleted || (e.Method == "deleteMessage" && e.MessageID == typed)
+	if code, page := s.webGet("/?lang=en"); code != http.StatusOK || !strings.Contains(page, "Step 2 of 2") {
+		t.Errorf("token page = %d\n%s", code, page)
 	}
-	if !deleted {
-		t.Error("the message with the password is kept")
+	if code, body := s.webGet("/api/token?token=nonsense"); code != http.StatusBadRequest {
+		t.Errorf("a bad token = %d %s", code, body)
 	}
-	me.press(prompt.MessageID, "setup:default")
-	s.expect("Tap /start to set up the home", wait)
+	const token = "123456:e2e-fake-token"
+	if code, body := s.webGet("/api/token?token=" + token); code != http.StatusOK || !strings.Contains(body, "test_home_bot") {
+		t.Fatalf("the token = %d %s", code, body)
+	}
+	if code, body := s.webGet("/api/token?token=654321:e2e-other-token"); code != http.StatusConflict {
+		t.Errorf("a second token = %d %s", code, body)
+	}
+	st = s.webStatus("running", 2*time.Minute)
+	if st["telegram"] != "online" || st["database"] != "ok" {
+		t.Errorf("status of the running bot = %v", st)
+	}
+	stored, err := s.composeMay("exec", "-T", "db", "psql", "-U", "homebot", "-d", "homebot", "-At",
+		"-c", "SELECT value FROM bot_secrets WHERE name = 'telegram_token'")
+	if err != nil || !strings.HasPrefix(strings.TrimSpace(stored), "enc1:") || strings.Contains(stored, "e2e-fake-token") {
+		t.Errorf("the token in the database = %q, %v", stored, err)
+	}
 
 	// The wizard: an own home; an inverter looked for and not found.
 	me.send("/start")
@@ -385,8 +430,8 @@ func TestFromScratch(t *testing.T) {
 	s.compose("restart", "bot")
 	me.send("/status")
 	s.expect("🏠 Home · ", 2*time.Minute)
-	if n := s.count("Before we start: where to keep the data"); n != 2 {
-		t.Errorf("the set-up asked for the database again: %d prompts", n)
+	if n := s.count("Before we start: where to keep the data"); n != 0 {
+		t.Errorf("the set-up asked for the database over Telegram: %d prompts", n)
 	}
 
 	// The database cannot be reached at start-up: the owner is told and
@@ -396,6 +441,11 @@ func TestFromScratch(t *testing.T) {
 	down := s.expect("cannot be reached", 3*time.Minute)
 	if down.ChatID != owner {
 		t.Errorf("told chat %d, want the owner", down.ChatID)
+	}
+	// The panel tells it too, and takes no database from the network.
+	s.webStatus("database_down", wait)
+	if code, _ := s.webGet("/api/token?token=" + token); code != http.StatusConflict {
+		t.Errorf("a token while the database is down = %d", code)
 	}
 	down.button(t, "setup:retry")
 	other := s.person(stranger)
@@ -410,6 +460,27 @@ func TestFromScratch(t *testing.T) {
 	other.send("/start")
 	if refused := s.expect("This bot is private", wait); refused.ChatID != stranger {
 		t.Errorf("refusal went to %d", refused.ChatID)
+	}
+	me.send("/status")
+	s.expect("🏠 Home · ", wait)
+
+	// The owner switches the web panel off in the bot: it is gone after the
+	// restart, the bot works on.
+	me.send("/settings")
+	menu := s.expectButton("set:more", wait)
+	me.press(menu.MessageID, "set:bot")
+	panel := s.expectButton("set:bot:web", wait)
+	me.press(panel.MessageID, "set:bot:web")
+	s.expect("The bot restarts", wait)
+	deadline := time.Now().Add(time.Minute)
+	for {
+		if code, _ := s.webGet("/api/status"); code == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the web panel still answers after it was switched off")
+		}
+		time.Sleep(time.Second)
 	}
 	me.send("/status")
 	s.expect("🏠 Home · ", wait)

@@ -64,6 +64,7 @@ const (
 	stSettingsGeminiModel fsm.State = "settings_gemini_model"
 	// the settings of the bot (settings_bot.go)
 	stSettingsBotDB            fsm.State = "settings_bot_db"
+	stSettingsBotToken         fsm.State = "settings_bot_token"
 	stSettingsBotOllamaTimeout fsm.State = "settings_bot_ollama_timeout"
 	stSettingsBotSubnets       fsm.State = "settings_bot_subnets"
 	stSettingsBotPorts         fsm.State = "settings_bot_ports"

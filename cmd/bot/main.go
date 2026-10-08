@@ -1,9 +1,12 @@
 // Command bot is the entry point of the home management Telegram bot.
 //
-// The Telegram bot token comes from the environment (TELEGRAM_BOT_TOKEN);
-// everything else the bot keeps in its settings file (-settings, the
-// container's volume by default), asked for over Telegram and changed in
-// /settings. The process runs until SIGINT / SIGTERM.
+// The bot keeps its settings in a file (-settings, the container's volume by
+// default) and sets itself up in its web panel (port 8080, the home network
+// only): the database when the one of docker compose does not answer, then
+// the Telegram token, which it keeps in the database, sealed. A
+// TELEGRAM_BOT_TOKEN in the environment (an earlier version needed it) is
+// taken over into the database once. The process runs until SIGINT /
+// SIGTERM.
 package main
 
 import (
@@ -28,11 +31,6 @@ func main() {
 		return
 	}
 
-	token, err := config.Token()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "config:", err)
-		os.Exit(2)
-	}
 	store, err := config.Open(*path)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "config:", err)
@@ -42,7 +40,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	if err := app.Run(ctx, token, store); err != nil && ctx.Err() == nil {
+	if err := app.Run(ctx, store, config.EnvToken()); err != nil && ctx.Err() == nil {
 		fmt.Fprintln(os.Stderr, "fatal:", err)
 		os.Exit(1)
 	}

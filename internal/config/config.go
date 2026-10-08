@@ -1,9 +1,9 @@
-// Package config holds the settings of the bot. The Telegram bot token is
-// the one thing read from the environment (TELEGRAM_BOT_TOKEN): without it
-// the bot cannot ask anything. Everything else lives in a file the bot keeps
-// itself (Store): the connection to the database, asked for over Telegram
-// in the first step of the set-up (internal/setup), and the settings of the
-// whole bot, changed in /settings → 🛠 Bot.
+// Package config holds the settings of the bot: a file the bot keeps itself
+// (Store) with the connection to the database, the web panel and the
+// settings of the whole bot, changed in /settings → 🛠 Bot. The Telegram
+// token is not among them: it is given in the web panel (internal/web) and
+// kept in the database, sealed (internal/secret); TELEGRAM_BOT_TOKEN in the
+// environment is taken over into the database once.
 package config
 
 import (
@@ -30,6 +30,8 @@ const (
 	// DefaultDatabaseURL is the database the set-up offers: the one of
 	// docker-compose.yml.
 	DefaultDatabaseURL = "postgres://homebot:homebot@db:5432/homebot?sslmode=disable"
+	// DefaultWebAddr is where the web panel listens.
+	DefaultWebAddr = ":8080"
 )
 
 // Log levels.
@@ -37,8 +39,8 @@ var LogLevels = []string{"debug", "info", "warn", "error"}
 
 // Config is the resolved configuration of the bot.
 type Config struct {
-	// TelegramToken is the bot token from @BotFather (the environment; it
-	// is never written to the file).
+	// TelegramToken is the bot token from @BotFather (from the database;
+	// it is never written to the file).
 	TelegramToken string
 
 	// DatabaseURL is a pgx/libpq connection string; empty until the set-up
@@ -50,6 +52,11 @@ type Config struct {
 	OwnerTelegramID int64
 	// OwnerLanguage is the owner's language then ("" until known).
 	OwnerLanguage string
+
+	// WebDisabled switches the web panel off (the set-up opens it anyway
+	// while the bot cannot work without it); WebAddr is where it listens.
+	WebDisabled bool
+	WebAddr     string
 
 	// OllamaTimeout bounds one read of a photo by Ollama.
 	OllamaTimeout time.Duration
@@ -94,16 +101,15 @@ func Defaults() Config {
 		InverterProlongedDuration: 2 * time.Minute,
 		DefaultTimezone:           "Europe/Kyiv",
 		LogLevel:                  "info",
+		WebAddr:                   DefaultWebAddr,
 	}
 }
 
-// Token reads the Telegram bot token from the environment.
-func Token() (string, error) {
-	token := strings.TrimSpace(os.Getenv(TokenEnv))
-	if token == "" {
-		return "", errors.New(TokenEnv + " is required")
-	}
-	return token, nil
+// EnvToken is the Telegram bot token of the environment ("" without one):
+// an earlier version read it from there, the bot takes it over into the
+// database once.
+func EnvToken() string {
+	return strings.TrimSpace(os.Getenv(TokenEnv))
 }
 
 // Validate checks every setting and reports all problems in one joined
@@ -145,6 +151,9 @@ func (c Config) Validate() error {
 		if _, err := url.Parse(c.DatabaseURL); err != nil {
 			errs = append(errs, errors.New("database_url does not parse"))
 		}
+	}
+	if _, _, err := net.SplitHostPort(c.WebAddr); err != nil {
+		errs = append(errs, fmt.Errorf("web_addr: %w", err))
 	}
 	return errors.Join(errs...)
 }
@@ -284,6 +293,8 @@ type file struct {
 	DatabaseURL               string   `json:"database_url,omitempty"`
 	OwnerTelegramID           int64    `json:"owner_telegram_id,omitempty"`
 	OwnerLanguage             string   `json:"owner_language,omitempty"`
+	WebDisabled               bool     `json:"web_disabled,omitempty"`
+	WebAddr                   string   `json:"web_addr,omitempty"`
 	OllamaTimeout             string   `json:"ollama_timeout,omitempty"`
 	ScanSubnets               []string `json:"scan_subnets,omitempty"`
 	ScanPorts                 []int    `json:"scan_ports,omitempty"`
@@ -301,6 +312,7 @@ type file struct {
 func toFile(c Config) file {
 	return file{
 		DatabaseURL: c.DatabaseURL, OwnerTelegramID: c.OwnerTelegramID, OwnerLanguage: c.OwnerLanguage,
+		WebDisabled: c.WebDisabled, WebAddr: c.WebAddr,
 		OllamaTimeout: c.OllamaTimeout.String(), ScanSubnets: c.ScanSubnets, ScanPorts: c.ScanPorts,
 		ScanTimeout: c.ScanTimeout.String(), ScanConcurrency: c.ScanConcurrency,
 		InverterPollInterval: c.InverterPollInterval.String(), InverterProlongedDuration: c.InverterProlongedDuration.String(),
@@ -324,6 +336,10 @@ func fromFile(f file) (Config, error) {
 		*into = d
 	}
 	c.DatabaseURL, c.OwnerTelegramID, c.OwnerLanguage = strings.TrimSpace(f.DatabaseURL), f.OwnerTelegramID, f.OwnerLanguage
+	c.WebDisabled = f.WebDisabled
+	if f.WebAddr != "" {
+		c.WebAddr = f.WebAddr
+	}
 	duration("ollama_timeout", f.OllamaTimeout, &c.OllamaTimeout)
 	duration("scan_timeout", f.ScanTimeout, &c.ScanTimeout)
 	duration("inverter_poll_interval", f.InverterPollInterval, &c.InverterPollInterval)
