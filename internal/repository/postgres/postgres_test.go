@@ -18,6 +18,7 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -164,6 +165,15 @@ func TestConnectIntegration(t *testing.T) {
 	mustNoErr(t, "connect", err)
 	defer pool.Close()
 	mustNoErr(t, "ping", pool.Ping(ctx))
+
+	// Check: once, and an error for a database that does not answer.
+	mustNoErr(t, "check", Check(ctx, dsn))
+	if err := Check(ctx, "postgres://homebot:x@127.0.0.1:1/homebot?sslmode=disable&connect_timeout=2"); err == nil {
+		t.Error("Check of a closed port passed")
+	}
+	if err := Check(ctx, "postgres://homebot:x@[::1"); err == nil || strings.Contains(err.Error(), ":x@") {
+		t.Errorf("Check of nonsense = %v", err)
+	}
 }
 
 func TestMigrateIsIdempotent(t *testing.T) {

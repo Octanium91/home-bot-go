@@ -99,7 +99,7 @@ func TestOnboardingOwnedHome(t *testing.T) {
 	if !ok {
 		t.Fatal("summary missing")
 	}
-	for _, want := range []string{"• No rent; payments in EUR", "• No meters: no readings are submitted", "📷 Photo recognition: off", "• Reminders at 9:00"} {
+	for _, want := range []string{"• No rent; payments in EUR", "• No meters: no readings are submitted", "📷 Photo recognition: Ollama", "• Reminders at 9:00"} {
 		if !strings.Contains(saved.text, want) {
 			t.Errorf("summary lacks %q:\n%s", want, saved.text)
 		}

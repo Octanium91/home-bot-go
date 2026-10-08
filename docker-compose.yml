@@ -5,7 +5,9 @@
 #   - golang:1.27.1-alpine   (build stage, see Dockerfile)
 #   - alpine:3.23            (runtime stage, see Dockerfile)
 #
-# Copy .env.example to .env and fill in TELEGRAM_BOT_TOKEN before `docker compose up -d`.
+# Copy .env.example to .env and fill in TELEGRAM_BOT_TOKEN before `docker compose up -d`,
+# then write to the bot: it asks for the database first (the db below is the
+# default it offers) and keeps its settings in the botdata volume.
 
 services:
   db:
@@ -23,7 +25,8 @@ services:
       # Loopback-only. Change POSTGRES_HOST_PORT in .env when a PostgreSQL
       # already listens on 5432 on the host; the bot itself reaches the
       # database over the compose network (host "db"), this mapping is for
-      # psql / integration tests / network_mode: host.
+      # psql / integration tests / network_mode: host (the bot is given
+      # 127.0.0.1 and that port then).
       - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-homebot} -d ${POSTGRES_DB:-homebot}"]
@@ -39,38 +42,36 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    env_file:
-      - path: .env
-        required: false
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgres://homebot:homebot@db:5432/homebot?sslmode=disable}
-      # Deliberately the "unset only" form (no colon): an explicitly empty
-      # OLLAMA_URL= in .env must stay empty, that is how the default Ollama
-      # photo reader is removed.
-      OLLAMA_URL: ${OLLAMA_URL-http://host.docker.internal:11434}
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5vl}
-      SCAN_SUBNETS: ${SCAN_SUBNETS:-}
-      DEFAULT_TIMEZONE: ${DEFAULT_TIMEZONE:-Europe/Kyiv}
-      LOG_LEVEL: ${LOG_LEVEL:-info}
+      # The only setting from the environment; everything else the bot asks
+      # for over Telegram and keeps in /data/settings.json.
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?set TELEGRAM_BOT_TOKEN in .env}
+    volumes:
+      - botdata:/data
     extra_hosts:
       # Makes host.docker.internal resolve to the Docker host on Linux (Docker
-      # Desktop provides it on its own). host-gateway is the bridge gateway IP
-      # (172.17.0.1 by default), and Ollama binds 127.0.0.1 only by default, so
-      # on Linux start it with OLLAMA_HOST=0.0.0.0 (systemd: `systemctl edit
-      # ollama` -> Environment="OLLAMA_HOST=0.0.0.0") or point OLLAMA_URL at
-      # the host's LAN IP; otherwise every photo fails with "connection refused".
+      # Desktop provides it on its own): the default address of Ollama, the
+      # photo reader. host-gateway is the bridge gateway IP (172.17.0.1 by
+      # default), and Ollama binds 127.0.0.1 only by default, so on Linux
+      # start it with OLLAMA_HOST=0.0.0.0 (systemd: `systemctl edit ollama`
+      # -> Environment="OLLAMA_HOST=0.0.0.0") or give the bot the host's LAN
+      # IP in /settings -> Photo recognition; otherwise every photo fails with
+      # "connection refused".
       - "host.docker.internal:host-gateway"
     # --- LAN access for inverter discovery ---------------------------------
-    # In the default bridge network the bot can TCP-scan your LAN as long as
-    # SCAN_SUBNETS is set (e.g. 192.168.1.0/24). UDP broadcast discovery of
-    # Solarman loggers only works with host networking. On Linux you can enable
-    # it by uncommenting the next line and switching, in .env,
-    #   DATABASE_URL to postgres://homebot:homebot@127.0.0.1:5432/homebot?sslmode=disable
-    #     (use the POSTGRES_HOST_PORT value instead of 5432 if you changed it;
-    #     with host networking the bot reaches the db through that published port)
-    #   OLLAMA_URL to http://127.0.0.1:11434
-    #     (host.docker.internal still resolves to the bridge IP, not to loopback)
+    # In the default bridge network the bot can TCP-scan your LAN once its
+    # networks are set (/settings -> Bot -> Networks, e.g. 192.168.1.0/24).
+    # UDP broadcast discovery of Solarman loggers only works with host
+    # networking. On Linux you can enable it by uncommenting the next line;
+    # then give the bot
+    #   postgres://homebot:homebot@127.0.0.1:5432/homebot?sslmode=disable
+    #     as the database (the POSTGRES_HOST_PORT value instead of 5432 if you
+    #     changed it: with host networking the bot reaches the db through that
+    #     published port, and the db:5432 of the set-up does not resolve)
+    #   http://127.0.0.1:11434 as the Ollama address in /settings -> Photo
+    #     recognition (host.docker.internal is the bridge IP, not loopback)
     # network_mode: host
 
 volumes:
   pgdata:
+  botdata:

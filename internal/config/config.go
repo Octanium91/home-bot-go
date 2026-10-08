@@ -1,32 +1,60 @@
-// Package config loads the application configuration from environment
-// variables (see .env.example for the full list).
+// Package config holds the settings of the bot. The Telegram bot token is
+// the one thing read from the environment (TELEGRAM_BOT_TOKEN): without it
+// the bot cannot ask anything. Everything else lives in a file the bot keeps
+// itself (Store): the connection to the database, asked for over Telegram
+// in the first step of the set-up (internal/setup), and the settings of the
+// whole bot, changed in /settings → 🛠 Bot.
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
-// Config is the fully resolved application configuration.
+const (
+	// TokenEnv is the environment variable of the Telegram bot token.
+	TokenEnv = "TELEGRAM_BOT_TOKEN"
+	// DefaultPath is where the container keeps the settings file (the bot's
+	// volume).
+	DefaultPath = "/data/settings.json"
+	// DefaultDatabaseURL is the database the set-up offers: the one of
+	// docker-compose.yml.
+	DefaultDatabaseURL = "postgres://homebot:homebot@db:5432/homebot?sslmode=disable"
+)
+
+// Log levels.
+var LogLevels = []string{"debug", "info", "warn", "error"}
+
+// Config is the resolved configuration of the bot.
 type Config struct {
-	// TelegramToken is the bot token from @BotFather.
+	// TelegramToken is the bot token from @BotFather (the environment; it
+	// is never written to the file).
 	TelegramToken string
 
-	// DatabaseURL is a pgx/libpq connection string.
+	// DatabaseURL is a pgx/libpq connection string; empty until the set-up
+	// asked for it.
 	DatabaseURL string
+	// OwnerTelegramID is the superuser's Telegram id, noted so that only
+	// they are asked for another database while the one stored cannot be
+	// reached (0: not known yet).
+	OwnerTelegramID int64
+	// OwnerLanguage is the owner's language then ("" until known).
+	OwnerLanguage string
 
-	// OllamaURL is the base URL of the local Ollama instance; empty disables OCR.
-	OllamaURL string
-	// OllamaModel is the vision model name (qwen2.5vl, llama3.2-vision, ...).
-	OllamaModel string
-	// OllamaTimeout bounds one OCR request.
+	// OllamaTimeout bounds one read of a photo by Ollama.
 	OllamaTimeout time.Duration
 
-	// ScanSubnets lists CIDRs to scan; empty = auto-detect local interfaces.
+	// ScanSubnets lists CIDRs to scan; empty = the container's own networks.
 	ScanSubnets []string
 	// ScanPorts are the TCP ports probed on each host.
 	ScanPorts []int
@@ -47,124 +75,348 @@ type Config struct {
 	LogLevel string
 }
 
-// Load reads the configuration from the environment and validates it.
-//
-// Every variable is checked and all problems are reported together in one
-// joined error: missing required values, unparsable or non-positive numbers
-// and durations (OLLAMA_TIMEOUT=300 without a unit is an error, not the
-// default), bad ports in SCAN_PORTS, an unknown time zone. Empty optional
-// variables fall back to their defaults.
-func Load() (*Config, error) {
+// Defaults returns the configuration of a bot nobody has set up yet (no
+// database).
+func Defaults() Config {
+	return Config{
+		OllamaTimeout:             120 * time.Second,
+		ScanPorts:                 []int{502, 8899},
+		ScanTimeout:               500 * time.Millisecond,
+		ScanConcurrency:           64,
+		InverterPollInterval:      10 * time.Second,
+		InverterProlongedDuration: 2 * time.Minute,
+		DefaultTimezone:           "Europe/Kyiv",
+		LogLevel:                  "info",
+	}
+}
+
+// Token reads the Telegram bot token from the environment.
+func Token() (string, error) {
+	token := strings.TrimSpace(os.Getenv(TokenEnv))
+	if token == "" {
+		return "", errors.New(TokenEnv + " is required")
+	}
+	return token, nil
+}
+
+// Validate checks every setting and reports all problems in one joined
+// error. An empty DatabaseURL is valid: the set-up asks for it.
+func (c Config) Validate() error {
 	var errs []error
-	duration := func(key string, def time.Duration) time.Duration {
-		d, err := getDuration(key, def)
-		if err != nil {
-			errs = append(errs, err)
+	positive := func(name string, d time.Duration) {
+		if d <= 0 {
+			errs = append(errs, fmt.Errorf("%s must be positive, got %s", name, d))
 		}
-		return d
 	}
-	integer := func(key string, def int) int {
-		n, err := getInt(key, def)
-		if err != nil {
-			errs = append(errs, err)
+	positive("ollama_timeout", c.OllamaTimeout)
+	positive("scan_timeout", c.ScanTimeout)
+	positive("inverter_poll_interval", c.InverterPollInterval)
+	positive("inverter_prolonged_duration", c.InverterProlongedDuration)
+	if c.ScanConcurrency <= 0 {
+		errs = append(errs, fmt.Errorf("scan_concurrency must be positive, got %d", c.ScanConcurrency))
+	}
+	if len(c.ScanPorts) == 0 {
+		errs = append(errs, errors.New("scan_ports: at least one port"))
+	}
+	for _, p := range c.ScanPorts {
+		if p <= 0 || p > 65535 {
+			errs = append(errs, fmt.Errorf("scan_ports: bad port %d", p))
 		}
-		return n
 	}
-
-	cfg := &Config{
-		TelegramToken:             strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN")),
-		DatabaseURL:               strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		OllamaURL:                 strings.TrimRight(strings.TrimSpace(os.Getenv("OLLAMA_URL")), "/"),
-		OllamaModel:               getenv("OLLAMA_MODEL", "qwen2.5vl"),
-		OllamaTimeout:             duration("OLLAMA_TIMEOUT", 120*time.Second),
-		ScanSubnets:               splitList(os.Getenv("SCAN_SUBNETS")),
-		ScanTimeout:               duration("SCAN_TIMEOUT", 500*time.Millisecond),
-		ScanConcurrency:           integer("SCAN_CONCURRENCY", 64),
-		InverterPollInterval:      duration("INVERTER_POLL_INTERVAL", 10*time.Second),
-		InverterProlongedDuration: duration("INVERTER_PROLONGED_DURATION", 2*time.Minute),
-		DefaultTimezone:           getenv("DEFAULT_TIMEZONE", "Europe/Kyiv"),
-		LogLevel:                  strings.ToLower(getenv("LOG_LEVEL", "info")),
-	}
-
-	for _, s := range splitList(getenv("SCAN_PORTS", "502,8899")) {
-		p, err := strconv.Atoi(s)
-		if err != nil || p <= 0 || p > 65535 {
-			errs = append(errs, fmt.Errorf("SCAN_PORTS: bad port %q", s))
-			continue
+	for _, s := range c.ScanSubnets {
+		if _, _, err := net.ParseCIDR(s); err != nil {
+			errs = append(errs, fmt.Errorf("scan_subnets: %w", err))
 		}
-		cfg.ScanPorts = append(cfg.ScanPorts, p)
 	}
-
-	if cfg.TelegramToken == "" {
-		errs = append(errs, errors.New("TELEGRAM_BOT_TOKEN is required"))
+	if err := ValidTimezone(c.DefaultTimezone); err != nil {
+		errs = append(errs, fmt.Errorf("default_timezone: %w", err))
 	}
-	if cfg.DatabaseURL == "" {
-		errs = append(errs, errors.New("DATABASE_URL is required"))
+	if !slices.Contains(LogLevels, c.LogLevel) {
+		errs = append(errs, fmt.Errorf("log_level: %q is not one of %s", c.LogLevel, strings.Join(LogLevels, ", ")))
 	}
-	if tz := cfg.DefaultTimezone; strings.EqualFold(tz, "Local") {
-		// time.LoadLocation accepts "Local", but it names the container's
-		// own zone, not an IANA zone that can be stored per user; the Home
-		// service would silently fall back to UTC for every new user.
-		errs = append(errs, fmt.Errorf("DEFAULT_TIMEZONE: %q is not an IANA zone name", tz))
-	} else if _, err := time.LoadLocation(tz); err != nil {
-		errs = append(errs, fmt.Errorf("DEFAULT_TIMEZONE: %w", err))
+	if c.DatabaseURL != "" {
+		if _, err := url.Parse(c.DatabaseURL); err != nil {
+			errs = append(errs, errors.New("database_url does not parse"))
+		}
 	}
-	if len(errs) > 0 {
-		return nil, errors.Join(errs...)
-	}
-	return cfg, nil
+	return errors.Join(errs...)
 }
 
-func getenv(key, def string) string {
-	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
-		return v
-	}
-	return def
+// clone copies the slices of c.
+func (c Config) clone() Config {
+	c.ScanSubnets = slices.Clone(c.ScanSubnets)
+	c.ScanPorts = slices.Clone(c.ScanPorts)
+	return c
 }
 
-// getInt reads key as a positive integer. An empty value yields def; a
-// malformed or non-positive one is an error so that a typo cannot silently
-// fall back to the default.
-func getInt(key string, def int) (int, error) {
-	v := strings.TrimSpace(os.Getenv(key))
-	if v == "" {
-		return def, nil
+// ValidTimezone accepts an IANA zone name. "Local" is refused: it names the
+// container's own zone, not one that can be stored per user.
+func ValidTimezone(tz string) error {
+	if tz == "" || strings.EqualFold(tz, "Local") {
+		return fmt.Errorf("%q is not an IANA zone name", tz)
 	}
-	n, err := strconv.Atoi(v)
+	_, err := time.LoadLocation(tz)
+	return err
+}
+
+// ParseDuration reads a positive Go duration ("500ms", "2m", "1h30m"); a
+// bare number without a unit is an error.
+func ParseDuration(s string) (time.Duration, error) {
+	d, err := time.ParseDuration(strings.TrimSpace(s))
 	if err != nil {
-		return 0, fmt.Errorf("%s: invalid value %q: %w", key, v, err)
-	}
-	if n <= 0 {
-		return 0, fmt.Errorf("%s: must be positive, got %q", key, v)
-	}
-	return n, nil
-}
-
-// getDuration reads key as a positive Go duration ("500ms", "45m", "1h30m").
-// An empty value yields def; a malformed one (including a bare number with
-// no unit) or a non-positive one is an error so that a typo cannot silently
-// fall back to the default.
-func getDuration(key string, def time.Duration) (time.Duration, error) {
-	v := strings.TrimSpace(os.Getenv(key))
-	if v == "" {
-		return def, nil
-	}
-	d, err := time.ParseDuration(v)
-	if err != nil {
-		return 0, fmt.Errorf("%s: invalid value %q: %w", key, v, err)
+		return 0, err
 	}
 	if d <= 0 {
-		return 0, fmt.Errorf("%s: must be positive, got %q", key, v)
+		return 0, fmt.Errorf("must be positive, got %s", d)
 	}
 	return d, nil
 }
 
+// ParsePorts reads a list of TCP ports ("502, 8899").
+func ParsePorts(s string) ([]int, error) {
+	var out []int
+	for _, p := range splitList(s) {
+		n, err := strconv.Atoi(p)
+		if err != nil || n <= 0 || n > 65535 {
+			return nil, fmt.Errorf("bad port %q", p)
+		}
+		if !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("no port")
+	}
+	return out, nil
+}
+
+// ParseSubnets reads a list of CIDRs ("192.168.1.0/24, 10.0.0.0/24");
+// "auto" (or nothing) is the container's own networks, an empty list.
+func ParseSubnets(s string) ([]string, error) {
+	if strings.EqualFold(strings.TrimSpace(s), "auto") {
+		return nil, nil
+	}
+	var out []string
+	for _, p := range splitList(s) {
+		_, n, err := net.ParseCIDR(p)
+		if err != nil {
+			return nil, err
+		}
+		if c := n.String(); !slices.Contains(out, c) {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
 func splitList(s string) []string {
 	var out []string
-	for _, p := range strings.Split(s, ",") {
+	for _, p := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ';' || r == ' ' || r == '\n' }) {
 		if p = strings.TrimSpace(p); p != "" {
 			out = append(out, p)
 		}
 	}
 	return out
+}
+
+// RedactURL hides the password of a connection string ("<invalid URL>" when
+// it does not parse).
+func RedactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" {
+		return "<invalid URL>"
+	}
+	return u.Redacted()
+}
+
+// DatabaseName describes a connection string for people: user@host:port/db,
+// no password ("" when it does not parse).
+func DatabaseName(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	name := u.Host + u.Path
+	if user := u.User.Username(); user != "" {
+		name = user + "@" + name
+	}
+	return name
+}
+
+// HidePassword removes the password of dsn from text (an error quoting the
+// connection string) and cuts it to max characters (0: no limit).
+func HidePassword(text, dsn string, max int) string {
+	var pw string
+	if u, err := url.Parse(dsn); err == nil && u.User != nil {
+		pw, _ = u.User.Password()
+	}
+	for _, kv := range strings.Fields(dsn) {
+		if v, ok := strings.CutPrefix(kv, "password="); ok {
+			pw = v
+		}
+	}
+	if pw != "" {
+		text = strings.ReplaceAll(text, pw, "•••")
+	}
+	if r := []rune(text); max > 0 && len(r) > max {
+		text = string(r[:max]) + "…"
+	}
+	return text
+}
+
+// file is the settings file: durations as text, a value left out (or zero)
+// is the default.
+type file struct {
+	DatabaseURL               string   `json:"database_url,omitempty"`
+	OwnerTelegramID           int64    `json:"owner_telegram_id,omitempty"`
+	OwnerLanguage             string   `json:"owner_language,omitempty"`
+	OllamaTimeout             string   `json:"ollama_timeout,omitempty"`
+	ScanSubnets               []string `json:"scan_subnets,omitempty"`
+	ScanPorts                 []int    `json:"scan_ports,omitempty"`
+	ScanTimeout               string   `json:"scan_timeout,omitempty"`
+	ScanConcurrency           int      `json:"scan_concurrency,omitempty"`
+	InverterPollInterval      string   `json:"inverter_poll_interval,omitempty"`
+	InverterProlongedDuration string   `json:"inverter_prolonged_duration,omitempty"`
+	DefaultTimezone           string   `json:"default_timezone,omitempty"`
+	LogLevel                  string   `json:"log_level,omitempty"`
+}
+
+func toFile(c Config) file {
+	return file{
+		DatabaseURL: c.DatabaseURL, OwnerTelegramID: c.OwnerTelegramID, OwnerLanguage: c.OwnerLanguage,
+		OllamaTimeout: c.OllamaTimeout.String(), ScanSubnets: c.ScanSubnets, ScanPorts: c.ScanPorts,
+		ScanTimeout: c.ScanTimeout.String(), ScanConcurrency: c.ScanConcurrency,
+		InverterPollInterval: c.InverterPollInterval.String(), InverterProlongedDuration: c.InverterProlongedDuration.String(),
+		DefaultTimezone: c.DefaultTimezone, LogLevel: c.LogLevel,
+	}
+}
+
+func fromFile(f file) (Config, error) {
+	c := Defaults()
+	var errs []error
+	duration := func(name, v string, into *time.Duration) {
+		if v == "" {
+			return
+		}
+		d, err := ParseDuration(v)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", name, err))
+			return
+		}
+		*into = d
+	}
+	c.DatabaseURL, c.OwnerTelegramID, c.OwnerLanguage = strings.TrimSpace(f.DatabaseURL), f.OwnerTelegramID, f.OwnerLanguage
+	duration("ollama_timeout", f.OllamaTimeout, &c.OllamaTimeout)
+	duration("scan_timeout", f.ScanTimeout, &c.ScanTimeout)
+	duration("inverter_poll_interval", f.InverterPollInterval, &c.InverterPollInterval)
+	duration("inverter_prolonged_duration", f.InverterProlongedDuration, &c.InverterProlongedDuration)
+	c.ScanSubnets = f.ScanSubnets
+	if len(f.ScanPorts) > 0 {
+		c.ScanPorts = f.ScanPorts
+	}
+	if f.ScanConcurrency != 0 {
+		c.ScanConcurrency = f.ScanConcurrency
+	}
+	if f.DefaultTimezone != "" {
+		c.DefaultTimezone = f.DefaultTimezone
+	}
+	if f.LogLevel != "" {
+		c.LogLevel = strings.ToLower(f.LogLevel)
+	}
+	if err := errors.Join(errs...); err != nil {
+		return c, err
+	}
+	return c, c.Validate()
+}
+
+// Store keeps the settings in a JSON file (mode 0600: it holds the database
+// password). Safe for concurrent use.
+type Store struct {
+	path string
+	mu   sync.Mutex
+	cur  Config
+}
+
+// Open reads the settings file at path. A missing file is a bot nobody has
+// set up: the defaults, without a database. A file that does not parse or
+// whose values are wrong is an error: the bot refuses to start rather than
+// guess.
+func Open(path string) (*Store, error) {
+	s := &Store{path: path, cur: Defaults()}
+	data, err := os.ReadFile(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return s, nil
+	case err != nil:
+		return nil, fmt.Errorf("read settings: %w", err)
+	}
+	var f file
+	if err := json.Unmarshal(data, &f); err != nil {
+		return nil, fmt.Errorf("settings file %s: %w", path, err)
+	}
+	if s.cur, err = fromFile(f); err != nil {
+		return nil, fmt.Errorf("settings file %s: %w", path, err)
+	}
+	return s, nil
+}
+
+// Path is the file of the settings.
+func (s *Store) Path() string { return s.path }
+
+// Get returns a copy of the settings.
+func (s *Store) Get() Config {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cur.clone()
+}
+
+// Update applies fn to a copy of the settings, validates the result and
+// writes the file (a temporary file renamed over it, so a crash never
+// leaves half of one); the settings change only when that worked.
+func (s *Store) Update(fn func(*Config)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.cur.clone()
+	fn(&next)
+	next.TelegramToken = ""
+	if err := next.Validate(); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(toFile(next), "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := writeFile(s.path, append(data, '\n')); err != nil {
+		return fmt.Errorf("write settings: %w", err)
+	}
+	s.cur = next
+	return nil
+}
+
+func writeFile(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".settings-*.json")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // a no-op once renamed
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }

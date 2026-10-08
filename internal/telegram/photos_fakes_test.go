@@ -363,8 +363,7 @@ func setupReaders(t *testing.T, tb *testBot, ext *ocr.Extraction, err error, gem
 	}))
 	t.Cleanup(srv.Close)
 	tb.Bot.api = &fileAPI{fakeAPI: tb.api, link: srv.URL + "/photo.jpg"}
-	tb.Bot.cfg.OllamaURL = "http://ollama.test:11434"
-	tb.Bot.cfg.OllamaModel = "vision-test"
+	tb.setOCR(t, func(o *domain.OCRSettings) { o.OllamaURL, o.OllamaModel = "http://ollama.test:11434", "vision-test" })
 	f := &fakeReaders{
 		ollama: &fakeReader{name: ocr.ReaderOllama, ext: ext, err: err},
 		gemini: &fakeReader{name: ocr.ReaderGemini, ext: &ocr.Extraction{Kind: ocr.KindUnknown}},

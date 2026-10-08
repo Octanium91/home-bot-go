@@ -18,7 +18,7 @@ import (
 // ("set:ocr:<arg>"): who reads the photos of meters and receipts. Ollama
 // (the local server, the primary reader) and Gemini (the fallback) are
 // switched on and off independently; the Ollama address and model default
-// to OLLAMA_URL / OLLAMA_MODEL of the server, Gemini needs an API key. The
+// to ollama.DefaultURL / DefaultModel, Gemini needs an API key. The
 // key is a secret: the message that carries it is deleted as soon as it is
 // read, and it is only ever shown masked.
 

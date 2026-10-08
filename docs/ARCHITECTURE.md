@@ -21,6 +21,7 @@ bills, reports) and monitors solar/hybrid inverters on the local network.
 │  internal/telegram            update routing, commands, callbacks,   │
 │                               onboarding wizard (fsm), Notifier impl │
 │  internal/scheduler           cron-driven reminder jobs              │
+│  internal/setup               the database step over Telegram        │
 │  internal/inverter/monitor    telemetry pollers + event FSM          │
 ├──────────────────────────────────────────────────────────────────────┤
 │ SERVICES                                                             │
@@ -41,7 +42,7 @@ bills, reports) and monitors solar/hybrid inverters on the local network.
 │                    interfaces, sentinel errors, callback prefixes    │
 │  internal/i18n     go-i18n wrapper + embedded JSON catalogues        │
 │  internal/fsm      persisted per-user dialogue state machine         │
-│  internal/config   environment configuration                         │
+│  internal/config   the token (env) + the settings file (Store)       │
 │  internal/journal  journal.Record, the history pruner (Pruner)       │
 │  migrations        embedded SQL (goose)                              │
 └──────────────────────────────────────────────────────────────────────┘
@@ -101,6 +102,28 @@ separately (`Other`) and listed below the totals.
   during onboarding, where `/cancel` keeps the wizard progress (resumable)
   and commands other than `/start`, `/cancel`, `/reset` and `/language`
   are refused with a reminder of the current step.
+
+### Step 0: the database (`internal/setup`)
+
+The bot proper needs the database for everything (the people of the home,
+the dialogues), so the set-up starts before it, as a small Telegram
+dialogue of its own with the same token: while the settings file holds no
+connection string, whoever writes first to the bot (in a private chat) is
+asked for one, with a button for the database of docker-compose
+(`config.DefaultDatabaseURL`). The message carrying the string is deleted
+at once (the password), the string must connect (`postgres.Check`, 10 s)
+and is then stored, and the bot proper starts: `/start` (a one-time
+keyboard button) goes on with `onb_language`, the first visitor becoming
+the superuser. The last update handled is handed over (`WithInitialOffset`),
+so no update is handled twice.
+
+The same dialogue comes back when a stored database cannot be reached at
+start-up (Connect gives up after about a minute, or the migration fails):
+then only the owner (`OwnerTelegramID`, noted with their language in the
+settings whenever the superuser writes) is told and answered, offered
+another connection string or a retry, and the stored one is tried again
+every minute by itself; a stranger gets no answer, so a database down never
+opens the bot to anybody else.
 
 ### Cold-start wizard states
 
@@ -177,10 +200,10 @@ and -585.2 kWh).
 
 ### 4.3 Discovery (`internal/inverter/discovery`)
 
-1. Determine target subnets: `SCAN_SUBNETS` or the container's own IPv4
+1. Determine target subnets: the networks of `/settings` → 🛠 Bot or the container's own IPv4
    networks (private ranges, capped to /24).
 2. UDP broadcast Solarman discovery on 48899 (best effort).
-3. Bounded-concurrency TCP connect sweep over every host × `SCAN_PORTS`.
+3. Bounded-concurrency TCP connect sweep over every host × the ports to probe.
 4. For each open port, try to identify: Modbus TCP read of serial/rated
    power; Solarman read when a logger serial is known.
 5. Return `[]domain.DiscoveredDevice`. The Telegram layer runs the scan in a
@@ -341,7 +364,8 @@ answer wins:
    images, the prompt and the JSON schema of the answer (`format`,
    structured outputs), `think: false` (a thinking model such as gemma4
    would otherwise write its thoughts into the JSON). Address and model come
-   from the user's settings or default to `OLLAMA_URL` / `OLLAMA_MODEL`.
+   from the user's settings or default to `http://host.docker.internal:11434`
+   (the Docker host) / `qwen2.5vl` (`ollama.DefaultURL` / `DefaultModel`).
 2. **Gemini** (`internal/gemini`): `POST
    /v1beta/models/{model}:generateContent` with the image inline and
    `responseMimeType: application/json`, the key in `x-goog-api-key` (never
@@ -401,7 +425,9 @@ is pulled, the key is accepted).
 
 | Package | Signature |
 |---------|-----------|
-| `postgres` | `Connect(ctx, dsn) (*pgxpool.Pool, error)`; `Migrate(ctx, pool) error`; `NewRepositories(pool) *domain.Repositories` |
+| `config` | `Token() (string, error)` (the environment); `Open(path) (*Store, error)`; `Store.Get() Config`; `Store.Update(func(*Config)) error` |
+| `setup` | `Run(ctx, token, last int64, Params{Store, Translator, Logger, Check, Failure, Retry}) (last int64, error)` |
+| `postgres` | `Connect(ctx, dsn) (*pgxpool.Pool, error)`; `Check(ctx, dsn) error`; `Migrate(ctx, pool) error`; `NewRepositories(pool) *domain.Repositories` |
 | `service` | `NewHome(repos, defaultTZ) *Home`; `NewRent(repos) *Rent`; `NewMeters(repos) *Meters`; `NewBills(repos) *Bills`; `NewReports(repos) *Reports`; `NewInverters(repos, domain.Scanner, domain.DriverFactory) *Inverters`; `NewPhotos(repos, *Meters, *Bills) *Photos` |
 | `discovery` | `New(Config{Subnets, Ports, Timeout, Concurrency, Logger}) *Scanner` (implements `domain.Scanner`) |
 | `driver` | `Open(ctx, *domain.Inverter) (domain.Driver, error)` |
@@ -409,18 +435,25 @@ is pulled, the key is accepted).
 | `ollama` | `New(baseURL, model, timeout) *Client` (an `ocr.Reader`: `Read(ctx, ocr.Request) (*ocr.Extraction, error)`, `Check(ctx) error`) |
 | `gemini` | `New(apiKey, model, timeout) *Client` (an `ocr.Reader`) |
 | `scheduler` | `New(repos, *i18n.Translator, domain.Notifier, *slog.Logger) *Scheduler`; `Run(ctx) error`; `RunOnce(ctx, now time.Time) error` |
-| `telegram` | `New(*config.Config, Deps) (*Bot, error)`; `RecordStartup(ctx)`; `Run(ctx) error`; `*Bot` implements `domain.Notifier`. `Deps.Monitor` is satisfied by `*monitor.Monitor`; `Deps.Readers` (`ReaderFactory`: `Ollama(url, model)`, `Gemini(key, model)`) creates the photo readers of a user; `Deps.ServerTime` learns Telegram's time |
+| `telegram` | `New(*config.Config, Deps) (*Bot, error)`; `RecordStartup(ctx)`; `Run(ctx) error`; `*Bot` implements `domain.Notifier`. `Deps.Monitor` is satisfied by `*monitor.Monitor`; `Deps.Readers` (`ReaderFactory`: `Ollama(url, model)`, `Gemini(key, model)`) creates the photo readers of a user; `Deps.ServerTime` learns Telegram's time; `Deps.Settings` (`*config.Store`), `Deps.CheckDatabase`, `Deps.Restart` serve `/settings` → 🛠 Bot; `Deps.LastUpdate` / `LastUpdate() int64` hand the Telegram offset from run to run |
 | `journal` | `Record(ctx, domain.JournalRepository, domain.JournalEntry)`; `NewPruner(domain.JournalRepository, *domain.ServerTime, *slog.Logger) *Pruner`; `Run(ctx) error` |
 
-Wiring order in `app.Run`: repositories → translator → scanner, driver
-factory, monitor → services → the server time (`domain.ServerTime`, given to
-the monitor) → Telegram bot (receives the monitor, the photo service, the
-reader factory and the server time) → `monitor.SetNotifier(bot)` → scheduler (with
-the bot as notifier) → `bot.RecordStartup` (before any worker, see §10) →
-`errgroup` running `bot.Run` (which also runs the photo worker),
-`monitor.Run`, `scheduler.Run` and the journal pruner's `Run` (with the server
-time); each returns
-nil on context cancellation.
+`main` reads the token (`config.Token`) and the settings file
+(`config.Open`, `-settings`, `/data/settings.json` by default) and calls
+`app.Run(ctx, token, store)`, a loop: without a database that answers it
+runs `setup.Run` (§3), then `serve` until ctx ends or the settings change
+(`errRestart`, asked for by `Deps.Restart` once the update that changed them
+is handled), and around again with the settings as they are then; the
+translator and the server time (`domain.ServerTime`) last across the runs,
+the last Telegram update handled is passed on. Wiring order in `serve`:
+repositories (the owner noted in the settings) → scanner, driver factory,
+monitor → services → Telegram bot (receives the monitor, the photo service,
+the reader factory, the server time and the settings) →
+`monitor.SetNotifier(bot)` → scheduler (with the bot as notifier) →
+`bot.RecordStartup` (before any worker, see §10) → `errgroup` running
+`bot.Run` (which also runs the photo worker), `monitor.Run`,
+`scheduler.Run`, the journal pruner's `Run` (with the server time) and the
+wait for a restart; each returns nil on context cancellation.
 
 ## 8. i18n
 
@@ -440,14 +473,36 @@ id referenced from Go exists and renders without `<no value>`.
 
 ## 9. Configuration
 
-See [`.env.example`](../.env.example). Required: `TELEGRAM_BOT_TOKEN`,
-`DATABASE_URL`. Everything else has defaults.
+The environment holds one setting, `TELEGRAM_BOT_TOKEN` (see
+[`.env.example`](../.env.example); the `POSTGRES_*` there are for the
+database container). Everything else is the bot's own settings file
+(`config.Store`, JSON, mode 0600: it holds the database password, written
+through a temporary file renamed over it), `/data/settings.json` in the
+container (the `botdata` volume; `-settings` elsewhere):
 
-`config.Load` fails fast and reports every problem in one joined error:
-missing required values, unparsable or non-positive numbers and durations
-(`OLLAMA_TIMEOUT=300` without a unit is an error, not the default), bad
-entries in `SCAN_PORTS`, an unknown `DEFAULT_TIMEZONE`. Only an *empty*
-optional variable maps to its default.
+| Setting | Default | Set in |
+|---------|---------|--------|
+| `database_url` | none: the set-up asks (`postgres://homebot:homebot@db:5432/homebot?sslmode=disable` offered) | step 0 (§3); `/settings` → 🛠 Bot → 🗄 |
+| `owner_telegram_id`, `owner_language` | noted by the bot | — (the set-up while the database is down) |
+| `ollama_timeout` | `2m` | 🛠 Bot → 📷 |
+| `scan_subnets` | empty: the container's own networks | 🛠 Bot → 🌐 |
+| `scan_ports` | `502, 8899` | 🛠 Bot → 🔌 |
+| `scan_timeout`, `scan_concurrency` | `500ms`, `64` | 🛠 Bot → ⏳, 🧵 |
+| `inverter_poll_interval` | `10s` | 🛠 Bot → 🔁 |
+| `inverter_prolonged_duration` | `2m` | 🛠 Bot → 🌡 |
+| `default_timezone` | `Europe/Kyiv` | 🛠 Bot → 🕐 |
+| `log_level` | `info` | 🛠 Bot → 📝 |
+
+A missing file is a bot nobody has set up; a file that does not parse or
+holds a wrong value (a duration without a unit, a port out of range, an
+unknown zone) stops the bot with the reason instead of a guess. `Update`
+validates before it writes. A change in 🛠 Bot (superuser only, like all of
+`/settings`) restarts the bot in place: the dialogue state is saved, the
+update is confirmed, the pollers and the photo worker start again. Another
+database is tried before it is stored (the message with the string is
+deleted at once) and has its own data: the bot starts with what is in it.
+The Ollama address and model are settings of the home (📷), defaulting to
+the Docker host.
 
 Nothing in the configuration names the owner: the first Telegram user who
 writes to the bot becomes its superuser (§13), and `Bot.Run` logs at

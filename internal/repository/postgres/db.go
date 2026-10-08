@@ -59,6 +59,24 @@ func Connect(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 	return pool, nil
 }
 
+// Check tries the connection string dsn once: it must parse, connect and
+// answer a ping within connectAttemptTimeout. A connection string given
+// over Telegram is checked before it is stored.
+func Check(ctx context.Context, dsn string) error {
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return fmt.Errorf("postgres: parse dsn: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, connectAttemptTimeout)
+	defer cancel()
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(context.WithoutCancel(ctx))
+	return conn.Ping(ctx)
+}
+
 // pinger is the part of *pgxpool.Pool that pingWithRetry needs. It is an
 // interface so the retry loop can be unit tested without a database.
 type pinger interface {

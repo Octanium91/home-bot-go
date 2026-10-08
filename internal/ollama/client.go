@@ -48,6 +48,9 @@ import (
 const (
 	// DefaultModel is used when New receives an empty model name.
 	DefaultModel = "qwen2.5vl"
+	// DefaultURL is the Ollama of a home that set none: the Docker host
+	// (docker-compose.yml maps host.docker.internal on Linux too).
+	DefaultURL = "http://host.docker.internal:11434"
 	// DefaultTimeout is used when New receives a non-positive timeout.
 	// Vision models on CPU-only hosts can easily take a minute per image.
 	DefaultTimeout = 120 * time.Second

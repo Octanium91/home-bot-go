@@ -64,7 +64,7 @@ func (b *Bot) settingsMenu(ctx context.Context, c *call) (string, *models.Inline
 		"Meters":      b.meterList(lang, st.Meters),
 		"OCR":         b.ocrSummary(lang, st),
 	})
-	kb := keyboard(
+	rows := [][]models.InlineKeyboardButton{
 		row(btn(b.t(lang, "bot.settings.btn_language"), cbSet+"lang"),
 			btn(b.t(lang, "bot.settings.btn_tz"), cbSet+"tz")),
 		row(btn(b.t(lang, "bot.settings.btn_location"), cbSet+"location"),
@@ -75,9 +75,12 @@ func (b *Bot) settingsMenu(ctx context.Context, c *call) (string, *models.Inline
 			btn(b.t(lang, "bot.settings.btn_history"), cbSet+"history")),
 		row(btn(b.t(lang, "bot.settings.btn_ocr"), cbSet+"ocr")),
 		row(toggleButton(st.UtilitiesEnabled, b.t(lang, "bot.settings.btn_utilities"), cbSet+"utilities")),
-		row(btn(b.t(lang, "bot.settings.btn_close"), cbSet+"close")),
-	)
-	return text, kb
+	}
+	if b.deps.Settings != nil {
+		rows = append(rows, row(btn(b.t(lang, "bot.settings.btn_bot"), cbSet+"bot")))
+	}
+	rows = append(rows, row(btn(b.t(lang, "bot.settings.btn_close"), cbSet+"close")))
+	return text, keyboard(rows...)
 }
 
 // meterList names the meters of the home ("⚡ Electricity, 💧 Cold water"),
@@ -269,6 +272,8 @@ func (b *Bot) cbSettings(ctx context.Context, c *call, arg string) {
 		show(b.settingsMenu(ctx, c))
 	case "inv":
 		show(b.inverterList(ctx, c))
+	case "bot":
+		b.cbBotSettings(ctx, c, parts)
 	default:
 		b.answer(ctx, c, b.t(lang, "core.invalid_choice"), false)
 	}
@@ -456,4 +461,5 @@ func (b *Bot) registerSettingsStates() {
 		done: b.settingsSaved,
 	})
 	b.registerOCRStates()
+	b.registerBotSettingsStates()
 }

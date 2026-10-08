@@ -22,37 +22,48 @@ connection were.
 ## Quick start
 
 ```bash
-cp .env.example .env        # set TELEGRAM_BOT_TOKEN, SCAN_SUBNETS, OLLAMA_URL
+cp .env.example .env        # set TELEGRAM_BOT_TOKEN
 docker compose up -d --build
 docker compose logs -f bot
 ```
 
-Malformed values anywhere in `.env` (for example a duration without a unit,
-`INVERTER_PROLONGED_DURATION=45`) stop the bot with a message naming the
-variable instead of silently using the default.
-
-* `OLLAMA_URL` / `OLLAMA_MODEL` — the default address and vision model of
-  the Ollama photo reader (each user can switch it off or point it elsewhere
-  in `/settings` → 📷 Photo recognition, where the Gemini API key is entered
-  too). To have no default keep the line in `.env` with an empty value
-  (`OLLAMA_URL=`); a missing line gets the compose default
-  `http://host.docker.internal:11434`. On Linux Ollama binds `127.0.0.1`
-  only by default while the container connects through the Docker bridge IP,
-  so run it with `OLLAMA_HOST=0.0.0.0` (systemd: `systemctl edit ollama` →
-  `Environment="OLLAMA_HOST=0.0.0.0"`) or point `OLLAMA_URL` at the host's
-  LAN IP. With `network_mode: host` use `http://127.0.0.1:11434`.
-* `POSTGRES_HOST_PORT` — the database is published on
-  `127.0.0.1:<POSTGRES_HOST_PORT>` (default 5432). Change it when a local
-  PostgreSQL already uses 5432, otherwise `docker compose up` fails with
-  "port is already allocated".
-
-Open the bot in Telegram and send `/start` right after the first start:
-the first Telegram user who writes to it becomes its superuser, the owner of
-the home (until somebody does, the startup log says that the bot has no
+The token is the only setting in `.env` (besides the `POSTGRES_*` of the
+database container). Open the bot in Telegram and write to it right after
+the first start; the set-up begins with the database: send its connection
+string, or take the database of docker-compose with one button
+(`postgres://homebot:homebot@db:5432/homebot?sslmode=disable`; with
+`network_mode: host` it is `127.0.0.1` and the `POSTGRES_HOST_PORT`
+instead). The message with the string is deleted at once. Then the first
+Telegram user who writes to the bot becomes its superuser, the owner of the
+home (until somebody does, the startup log says that the bot has no
 superuser), and everybody else needs an invitation link of the superuser
 (`/users`). The cold-start wizard walks through language, address, whether
 the home is rented (and the rent), the meters of the home and their day,
 inverter discovery and alerts.
+
+The bot keeps its own settings in `/data/settings.json` (the `botdata`
+volume): the database, and what the superuser changes in `/settings` → 🛠
+Bot: the time to read a photo, the networks and ports to scan for inverters
+(empty: the container's own networks, which only works with
+`network_mode: host`; in the bridge network set your LAN, e.g.
+`192.168.1.0/24`), how often the inverters are read, how long overheat or
+full load lasts before it is told, the time zone of new people, the log
+level. A change restarts the bot in place (a few seconds). If the database
+cannot be reached at start-up, the bot tells the owner in Telegram, tries
+again every minute and takes another connection string from them (nobody
+else is answered meanwhile).
+
+* Ollama, the photo reader, is set in `/settings` → 📷 Photo recognition
+  (with the Gemini API key); its default address is
+  `http://host.docker.internal:11434`, the Docker host. On Linux Ollama
+  binds `127.0.0.1` only by default while the container connects through
+  the Docker bridge IP, so run it with `OLLAMA_HOST=0.0.0.0` (systemd:
+  `systemctl edit ollama` → `Environment="OLLAMA_HOST=0.0.0.0"`) or give the
+  host's LAN IP. With `network_mode: host` use `http://127.0.0.1:11434`.
+* `POSTGRES_HOST_PORT` — the database is published on
+  `127.0.0.1:<POSTGRES_HOST_PORT>` (default 5432). Change it when a local
+  PostgreSQL already uses 5432, otherwise `docker compose up` fails with
+  "port is already allocated".
 
 ## Commands
 
@@ -108,7 +119,7 @@ only.
 go build ./...          # needs Go 1.27.1 (go.mod pins the toolchain)
 go vet ./...
 go test ./...
-go run ./cmd/bot        # reads the environment, see .env.example
+TELEGRAM_BOT_TOKEN=... go run ./cmd/bot -settings data/settings.json
 ```
 
 ### Testing

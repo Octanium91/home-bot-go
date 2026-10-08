@@ -148,8 +148,8 @@ type HomeSettings struct {
 // OCRSettings selects the photo readers: the local Ollama server first, then
 // the Gemini API as the fallback. Either may be switched off; with both off
 // the values on the photos are typed by hand. Empty URL and model names
-// mean the defaults of the server (OLLAMA_URL, OLLAMA_MODEL) and of the
-// Gemini client.
+// mean the defaults of the clients (ollama.DefaultURL, the Docker host, and
+// the default models).
 type OCRSettings struct {
 	OllamaEnabled bool
 	OllamaURL     string

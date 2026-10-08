@@ -59,6 +59,16 @@ const (
 	stSettingsOllamaModel fsm.State = "settings_ollama_model"
 	stSettingsGeminiKey   fsm.State = "settings_gemini_key"
 	stSettingsGeminiModel fsm.State = "settings_gemini_model"
+	// the settings of the bot (settings_bot.go)
+	stSettingsBotDB            fsm.State = "settings_bot_db"
+	stSettingsBotOllamaTimeout fsm.State = "settings_bot_ollama_timeout"
+	stSettingsBotSubnets       fsm.State = "settings_bot_subnets"
+	stSettingsBotPorts         fsm.State = "settings_bot_ports"
+	stSettingsBotScanTimeout   fsm.State = "settings_bot_scan_timeout"
+	stSettingsBotConcurrency   fsm.State = "settings_bot_concurrency"
+	stSettingsBotPoll          fsm.State = "settings_bot_poll"
+	stSettingsBotProlonged     fsm.State = "settings_bot_prolonged"
+	stSettingsBotTimezone      fsm.State = "settings_bot_timezone"
 
 	// --- per-inverter settings inputs (inverters.go) ----------------------
 	stSettingsInvName      fsm.State = "settings_inv_name"

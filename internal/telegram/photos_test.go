@@ -586,7 +586,7 @@ func TestSettingsPhotoRecognition(t *testing.T) {
 		t.Errorf("a reader that is off is not checked: %q", c.text)
 	}
 
-	// A custom Ollama address; "-" goes back to the server's.
+	// A custom Ollama address; "-" goes back to the default one.
 	tb.press(t, menu.messageID, cbSet+"ocr:ollama")
 	tb.press(t, menu.messageID, cbSet+"ocr:url")
 	tb.text(t, "192.168.1.5:11434")
@@ -602,7 +602,7 @@ func TestSettingsPhotoRecognition(t *testing.T) {
 	tb.expectLast(t, "    http://192.168.1.5:11434 · gemma3:12b")
 	tb.press(t, tb.api.last().messageID, cbSet+"ocr:url")
 	tb.text(t, "-")
-	tb.expectLast(t, "    http://ollama.test:11434 · gemma3:12b")
+	tb.expectLast(t, "    http://host.docker.internal:11434 · gemma3:12b")
 
 	// "-" removes the key and switches Gemini off.
 	tb.press(t, tb.api.last().messageID, cbSet+"ocr:key")

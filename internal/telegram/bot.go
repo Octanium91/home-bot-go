@@ -32,6 +32,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -97,7 +98,25 @@ type Deps struct {
 	// for the pruner and the monitor to check the wall clock against; nil
 	// learns nothing.
 	ServerTime *domain.ServerTime
+	// Settings are the settings of the whole bot (config.Store): changed in
+	// /settings → 🛠 Bot, which then asks for a Restart; nil hides them.
+	Settings Settings
+	// CheckDatabase tries a connection string before it is stored
+	// (postgres.Check).
+	CheckDatabase func(ctx context.Context, dsn string) error
+	// Restart starts the bot again with the settings changed; it is called
+	// once the update that changed them is handled.
+	Restart func()
+	// LastUpdate is the last Telegram update a previous run (or the set-up)
+	// handled: polling goes on after it, so none is handled twice.
+	LastUpdate int64
 	Logger     *slog.Logger
+}
+
+// Settings is the store of the settings of the bot (config.Store).
+type Settings interface {
+	Get() config.Config
+	Update(fn func(*config.Config)) error
 }
 
 // validate reports the first missing mandatory dependency.
@@ -170,6 +189,10 @@ type Bot struct {
 	userLocks sync.Map
 	// username is the bot's Telegram username (for invitation links).
 	username cachedName
+	// lastUpdate is the last update handled; restartWanted asks for
+	// Deps.Restart once the update being handled is done.
+	lastUpdate    atomic.Int64
+	restartWanted atomic.Bool
 	// now is overridable in tests.
 	now func() time.Time
 }
@@ -202,6 +225,7 @@ func New(cfg *config.Config, deps Deps) (*Bot, error) {
 	}
 	b := newBot(cfg, deps, nil)
 	tg, err := bot.New(cfg.TelegramToken,
+		bot.WithInitialOffset(deps.LastUpdate),
 		// The library's own client, but for the Date header of the answers.
 		bot.WithHTTPClient(time.Minute, &http.Client{
 			Timeout:   time.Minute,

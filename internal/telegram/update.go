@@ -10,6 +10,7 @@ import (
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 
+	"github.com/Octanium91/home-bot-go/internal/config"
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/fsm"
 	"github.com/Octanium91/home-bot-go/internal/i18n"
@@ -226,7 +227,43 @@ func callOf(ev fsm.Event) *call {
 
 // onUpdate is the go-telegram/bot default handler.
 func (b *Bot) onUpdate(ctx context.Context, _ *bot.Bot, upd *models.Update) {
+	for {
+		// Updates are handled concurrently: keep the highest id.
+		last := b.lastUpdate.Load()
+		if upd.ID <= last || b.lastUpdate.CompareAndSwap(last, upd.ID) {
+			break
+		}
+	}
 	b.handleUpdate(ctx, upd)
+	if b.restartWanted.Load() && b.deps.Restart != nil {
+		b.deps.Restart()
+	}
+}
+
+// LastUpdate is the last Telegram update the bot handled (Deps.LastUpdate of
+// the next run).
+func (b *Bot) LastUpdate() int64 {
+	if last := b.lastUpdate.Load(); last > b.deps.LastUpdate {
+		return last
+	}
+	return b.deps.LastUpdate
+}
+
+// noteOwner keeps the superuser's Telegram id and language with the
+// settings of the bot: while the database cannot be reached only they are
+// asked for another one (internal/setup).
+func (b *Bot) noteOwner(u *domain.User) {
+	if b.deps.Settings == nil || u.Role != domain.RoleSuperuser {
+		return
+	}
+	if s := b.deps.Settings.Get(); s.OwnerTelegramID == u.TelegramID && s.OwnerLanguage == string(u.Language) {
+		return
+	}
+	if err := b.deps.Settings.Update(func(c *config.Config) {
+		c.OwnerTelegramID, c.OwnerLanguage = u.TelegramID, string(u.Language)
+	}); err != nil {
+		b.log.Warn("telegram: note the owner in the settings", "err", err)
+	}
 }
 
 // handleUpdate lets the sender in (Home.Admit: one of the home, the first
@@ -252,6 +289,7 @@ func (b *Bot) handleUpdate(ctx context.Context, upd *models.Update) {
 		b.refuse(ctx, in, err)
 		return
 	}
+	b.noteOwner(actor)
 	home := actor
 	if actor.HomeID != 0 {
 		if home, err = b.deps.Home.User(ctx, actor.HomeID); err != nil {

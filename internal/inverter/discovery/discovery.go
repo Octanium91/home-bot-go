@@ -85,7 +85,7 @@ const (
 
 // ErrNoTargets is returned by Scan when neither Config.Subnets nor the
 // host's interfaces yield a private IPv4 network to scan (typically a
-// container in bridge mode without SCAN_SUBNETS).
+// container in bridge mode without networks set in /settings → 🛠 Bot).
 var ErrNoTargets = errors.New("discovery: no subnets to scan")
 
 // Config configures a Scanner. Zero values take the package defaults.

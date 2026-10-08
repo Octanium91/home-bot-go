@@ -121,11 +121,8 @@ type readerConfig struct {
 // asked: Ollama first, Gemini as the fallback.
 func (b *Bot) readerConfigs(o domain.OCRSettings) []readerConfig {
 	ol := readerConfig{name: ocr.ReaderOllama, on: o.OllamaEnabled, url: o.OllamaURL, model: o.OllamaModel}
-	if ol.url == "" && b.cfg != nil {
-		ol.url = b.cfg.OllamaURL
-	}
-	if ol.model == "" && b.cfg != nil {
-		ol.model = b.cfg.OllamaModel
+	if ol.url == "" {
+		ol.url = ollama.DefaultURL
 	}
 	if ol.model == "" {
 		ol.model = ollama.DefaultModel

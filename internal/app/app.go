@@ -5,12 +5,13 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
-	"net/url"
 	"os"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/Octanium91/home-bot-go/internal/config"
@@ -26,32 +27,89 @@ import (
 	"github.com/Octanium91/home-bot-go/internal/repository/postgres"
 	"github.com/Octanium91/home-bot-go/internal/scheduler"
 	"github.com/Octanium91/home-bot-go/internal/service"
+	"github.com/Octanium91/home-bot-go/internal/setup"
 	"github.com/Octanium91/home-bot-go/internal/telegram"
 )
 
-// Run builds the dependency graph and blocks until ctx is cancelled or a
-// component fails.
-func Run(ctx context.Context, cfg *config.Config) error {
-	logger := newLogger(cfg.LogLevel)
-	slog.SetDefault(logger)
+// setupRetry is how often a stored database that cannot be reached is tried
+// again while the set-up asks the owner for another one.
+const setupRetry = time.Minute
 
-	// --- Persistence -------------------------------------------------------
-	pool, err := postgres.Connect(ctx, cfg.DatabaseURL)
-	if err != nil {
-		return fmt.Errorf("connect database: %w", err)
-	}
-	defer pool.Close()
+// errRestart ends a run of the bot whose settings were changed in
+// /settings: Run starts it again with them.
+var errRestart = errors.New("app: restart with the changed settings")
 
-	if err := postgres.Migrate(ctx, pool); err != nil {
-		return fmt.Errorf("migrate database: %w", err)
-	}
-	repos := postgres.NewRepositories(pool)
-
-	// --- Cross-cutting -----------------------------------------------------
+// Run serves until ctx is cancelled. While there is no database that
+// answers, the set-up asks for one over Telegram (internal/setup); then the
+// bot runs, and a change of its settings in /settings starts it again with
+// them. The Telegram updates handled go from one to the next, so none is
+// handled twice. Telegram's time (domain.ServerTime) stays known across.
+func Run(ctx context.Context, token string, store *config.Store) error {
 	tr, err := i18n.New()
 	if err != nil {
 		return fmt.Errorf("load translations: %w", err)
 	}
+	serverTime := &domain.ServerTime{}
+	var last int64
+	for {
+		cfg := store.Get()
+		cfg.TelegramToken = token
+		logger := newLogger(cfg.LogLevel)
+		slog.SetDefault(logger)
+
+		var pool *pgxpool.Pool
+		failure := errors.New("no database yet")
+		if cfg.DatabaseURL != "" {
+			pool, failure = openDatabase(ctx, cfg.DatabaseURL)
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		if pool == nil {
+			p := setup.Params{Store: store, Translator: tr, Logger: logger, Check: postgres.Check}
+			if cfg.DatabaseURL != "" {
+				p.Failure, p.Retry = failure, setupRetry
+			}
+			if last, err = setup.Run(ctx, token, last, p); err != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				return fmt.Errorf("set-up: %w", err)
+			}
+			continue
+		}
+		next, err := serve(ctx, &cfg, store, pool, tr, serverTime, logger, last)
+		pool.Close()
+		last = next
+		if errors.Is(err, errRestart) {
+			logger.Info("restarting with the changed settings")
+			continue
+		}
+		return err
+	}
+}
+
+// openDatabase connects (Connect waits about a minute for the database to
+// come up) and migrates.
+func openDatabase(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
+	pool, err := postgres.Connect(ctx, dsn)
+	if err != nil {
+		return nil, fmt.Errorf("connect database: %w", err)
+	}
+	if err := postgres.Migrate(ctx, pool); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("migrate database: %w", err)
+	}
+	return pool, nil
+}
+
+// serve builds the dependency graph on pool and runs it until ctx is
+// cancelled, a component fails or the settings changed (errRestart); it
+// returns the last Telegram update handled.
+func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *pgxpool.Pool, tr *i18n.Translator,
+	serverTime *domain.ServerTime, logger *slog.Logger, last int64) (int64, error) {
+	repos := postgres.NewRepositories(pool)
+	noteOwner(ctx, repos, store, logger)
 
 	// --- Inverter integration ---------------------------------------------
 	scanner := discovery.New(discovery.Config{
@@ -81,25 +139,34 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	// Telegram's time, which the wall clock is checked against before the
 	// history is dated or pruned by it (the host's time sync has run 17
 	// months ahead for hours).
-	serverTime := &domain.ServerTime{}
 	mon.SetServerTime(serverTime)
+	restart := make(chan struct{}, 1)
 	bot, err := telegram.New(cfg, telegram.Deps{
-		Repos:      repos,
-		Translator: tr,
-		Home:       home,
-		Rent:       rent,
-		Meters:     meters,
-		Bills:      bills,
-		Reports:    reports,
-		Inverters:  inverters,
-		Monitor:    mon,
-		Photos:     photos,
-		Readers:    readerFactory{ollamaTimeout: cfg.OllamaTimeout},
-		ServerTime: serverTime,
+		Repos:         repos,
+		Translator:    tr,
+		Home:          home,
+		Rent:          rent,
+		Meters:        meters,
+		Bills:         bills,
+		Reports:       reports,
+		Inverters:     inverters,
+		Monitor:       mon,
+		Photos:        photos,
+		Readers:       readerFactory{ollamaTimeout: cfg.OllamaTimeout},
+		ServerTime:    serverTime,
+		Settings:      store,
+		CheckDatabase: postgres.Check,
+		Restart: func() {
+			select {
+			case restart <- struct{}{}:
+			default:
+			}
+		},
+		LastUpdate: last,
 		Logger:     logger,
 	})
 	if err != nil {
-		return fmt.Errorf("create telegram bot: %w", err)
+		return last, fmt.Errorf("create telegram bot: %w", err)
 	}
 	// The bot is the notification channel for background workers.
 	mon.SetNotifier(bot)
@@ -117,22 +184,47 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	g.Go(func() error { return mon.Run(gctx) })
 	g.Go(func() error { return sched.Run(gctx) })
 	g.Go(func() error { return journal.NewPruner(repos.Journal, serverTime, logger).Run(gctx) })
+	g.Go(func() error {
+		select {
+		case <-gctx.Done():
+			return nil
+		case <-restart:
+			return errRestart
+		}
+	})
 
 	logger.Info("home bot started",
-		"ollama_url", redactURL(cfg.OllamaURL),
+		"database", config.DatabaseName(cfg.DatabaseURL),
 		"scan_subnets", cfg.ScanSubnets,
 		"poll_interval", cfg.InverterPollInterval,
 	)
-	return g.Wait()
+	err = g.Wait()
+	return bot.LastUpdate(), err
 }
 
-// redactURL hides a password in a URL before it is logged.
-func redactURL(raw string) string {
-	u, err := url.Parse(raw)
+// noteOwner keeps the superuser's Telegram id and language with the
+// settings, for the set-up to know whom to ask while the database cannot be
+// reached (the bot notes it again whenever they write).
+func noteOwner(ctx context.Context, repos *domain.Repositories, store *config.Store, logger *slog.Logger) {
+	homes, err := repos.Users.ListHomes(ctx)
 	if err != nil {
-		return "<invalid URL>"
+		logger.Warn("app: find the owner", "err", err)
+		return
 	}
-	return u.Redacted()
+	for _, u := range homes {
+		if u.Role != domain.RoleSuperuser {
+			continue
+		}
+		if s := store.Get(); s.OwnerTelegramID == u.TelegramID && s.OwnerLanguage == string(u.Language) {
+			return
+		}
+		if err := store.Update(func(c *config.Config) {
+			c.OwnerTelegramID, c.OwnerLanguage = u.TelegramID, string(u.Language)
+		}); err != nil {
+			logger.Warn("app: note the owner in the settings", "err", err)
+		}
+		return
+	}
 }
 
 // readerFactory creates the photo readers: a local Ollama server and the

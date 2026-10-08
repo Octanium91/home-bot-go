@@ -109,6 +109,7 @@ func TestReferencedKeysExist(t *testing.T) {
 		service.ReasonProtocol, service.ReasonLoggerSerial, service.ReasonRatedPower,
 		service.ReasonBatteryThreshold, service.ReasonOverheatTemp, service.ReasonInverterMode, service.ReasonEvent,
 		service.ReasonAlreadyExists, service.ReasonUser,
+		reasonBotDuration, reasonBotPorts, reasonBotSubnets, reasonBotConcurrency,
 	} {
 		refs["bot.validation."+reason] = struct{}{}
 	}

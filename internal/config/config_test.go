@@ -1,162 +1,158 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 )
 
-// envKeys are all variables Load reads; setEnv clears every one of them so
-// the host's environment cannot leak into a test.
-var envKeys = []string{
-	"TELEGRAM_BOT_TOKEN", "DATABASE_URL",
-	"OLLAMA_URL", "OLLAMA_MODEL", "OLLAMA_TIMEOUT",
-	"SCAN_SUBNETS", "SCAN_PORTS", "SCAN_TIMEOUT", "SCAN_CONCURRENCY",
-	"INVERTER_POLL_INTERVAL", "INVERTER_PROLONGED_DURATION",
-	"DEFAULT_TIMEZONE", "LOG_LEVEL",
-}
-
-// setEnv installs a minimal valid environment (token, database)
-// and applies overrides on top. Everything else is empty so defaults apply.
-func setEnv(t *testing.T, overrides map[string]string) {
-	t.Helper()
-	for _, k := range envKeys {
-		t.Setenv(k, "")
+func TestToken(t *testing.T) {
+	t.Setenv(TokenEnv, "  ")
+	if _, err := Token(); err == nil {
+		t.Error("an empty token is accepted")
 	}
-	t.Setenv("TELEGRAM_BOT_TOKEN", "123:abc")
-	t.Setenv("DATABASE_URL", "postgres://u:p@localhost/db")
-	for k, v := range overrides {
-		t.Setenv(k, v)
+	t.Setenv(TokenEnv, " 123:abc ")
+	if token, err := Token(); err != nil || token != "123:abc" {
+		t.Errorf("Token = %q, %v", token, err)
 	}
 }
 
-func TestLoadDefaults(t *testing.T) {
-	setEnv(t, nil)
-
-	cfg, err := Load()
+// TestStoreMissingFile: a bot nobody has set up has the defaults and no
+// database.
+func TestStoreMissingFile(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "settings.json"))
 	if err != nil {
-		t.Fatalf("Load: %v", err)
+		t.Fatal(err)
 	}
-	want := &Config{
-		TelegramToken:             "123:abc",
-		DatabaseURL:               "postgres://u:p@localhost/db",
-		OllamaModel:               "qwen2.5vl",
-		OllamaTimeout:             120 * time.Second,
-		ScanPorts:                 []int{502, 8899},
-		ScanTimeout:               500 * time.Millisecond,
-		ScanConcurrency:           64,
-		InverterPollInterval:      10 * time.Second,
-		InverterProlongedDuration: 2 * time.Minute,
-		DefaultTimezone:           "Europe/Kyiv",
-		LogLevel:                  "info",
+	got := s.Get()
+	if !reflect.DeepEqual(got, Defaults()) || got.DatabaseURL != "" {
+		t.Errorf("Get = %+v, want the defaults", got)
 	}
-	if !reflect.DeepEqual(cfg, want) {
-		t.Errorf("Load() = %+v\nwant     %+v", cfg, want)
+	if err := Defaults().Validate(); err != nil {
+		t.Errorf("the defaults do not validate: %v", err)
 	}
 }
 
-func TestLoadParsesValues(t *testing.T) {
-	setEnv(t, map[string]string{
-		"OLLAMA_URL":                  " http://ollama:11434/ ",
-		"OLLAMA_MODEL":                "llama3.2-vision",
-		"OLLAMA_TIMEOUT":              "5m",
-		"SCAN_SUBNETS":                "10.0.0.0/24, 192.168.1.0/24",
-		"SCAN_PORTS":                  " 502 , 1502",
-		"SCAN_TIMEOUT":                "1s",
-		"SCAN_CONCURRENCY":            " 8 ",
-		"INVERTER_POLL_INTERVAL":      "30s",
-		"INVERTER_PROLONGED_DURATION": "1h30m",
-		"DEFAULT_TIMEZONE":            "UTC",
-		"LOG_LEVEL":                   "DEBUG",
-	})
-
-	cfg, err := Load()
+// TestStoreRoundTrip: what Update writes Open reads back; the file is not
+// readable by others and never carries the token.
+func TestStoreRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "data", "settings.json")
+	s, err := Open(path)
 	if err != nil {
-		t.Fatalf("Load: %v", err)
+		t.Fatal(err)
 	}
-	want := &Config{
-		TelegramToken:             "123:abc",
-		DatabaseURL:               "postgres://u:p@localhost/db",
-		OllamaURL:                 "http://ollama:11434",
-		OllamaModel:               "llama3.2-vision",
-		OllamaTimeout:             5 * time.Minute,
-		ScanSubnets:               []string{"10.0.0.0/24", "192.168.1.0/24"},
-		ScanPorts:                 []int{502, 1502},
-		ScanTimeout:               time.Second,
-		ScanConcurrency:           8,
-		InverterPollInterval:      30 * time.Second,
-		InverterProlongedDuration: 90 * time.Minute,
-		DefaultTimezone:           "UTC",
-		LogLevel:                  "debug",
-	}
-	if !reflect.DeepEqual(cfg, want) {
-		t.Errorf("Load() = %+v\nwant     %+v", cfg, want)
-	}
-}
-
-// Malformed or non-positive numbers and durations must fail Load instead
-// of silently falling back to the default (the operator would otherwise
-// only notice through wrong runtime behaviour).
-func TestLoadRejectsMalformedNumbers(t *testing.T) {
-	cases := []struct{ key, value, wantMsg string }{
-		{"INVERTER_PROLONGED_DURATION", "45", "missing unit"},
-		{"OLLAMA_TIMEOUT", "300", "missing unit"},
-		{"SCAN_TIMEOUT", "1000", "missing unit"},
-		{"INVERTER_POLL_INTERVAL", "soon", "invalid duration"},
-		{"SCAN_CONCURRENCY", "abc", "invalid syntax"},
-		{"SCAN_CONCURRENCY", "1.5", "invalid syntax"},
-		{"SCAN_CONCURRENCY", "0", "must be positive"},
-		{"SCAN_CONCURRENCY", "-3", "must be positive"},
-		{"INVERTER_POLL_INTERVAL", "-5s", "must be positive"},
-		{"OLLAMA_TIMEOUT", "0s", "must be positive"},
-		{"SCAN_TIMEOUT", "0", "must be positive"},
-		// Not a number, but the same class of silent misconfiguration:
-		// LoadLocation accepts the pseudo-zone, the Home service does not.
-		{"DEFAULT_TIMEZONE", "Local", "not an IANA zone name"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.key+"="+tc.value, func(t *testing.T) {
-			setEnv(t, map[string]string{tc.key: tc.value})
-			cfg, err := Load()
-			if err == nil {
-				t.Fatalf("Load accepted %s=%q and returned %+v", tc.key, tc.value, cfg)
-			}
-			msg := err.Error()
-			if !strings.Contains(msg, tc.key) || !strings.Contains(msg, tc.value) || !strings.Contains(msg, tc.wantMsg) {
-				t.Errorf("error %q should name %s, quote %q and say %q", msg, tc.key, tc.value, tc.wantMsg)
-			}
-		})
-	}
-}
-
-// Every problem is collected and reported in one error so the operator
-// can fix the whole .env in a single round trip.
-func TestLoadReportsAllErrorsTogether(t *testing.T) {
-	setEnv(t, map[string]string{
-		"TELEGRAM_BOT_TOKEN": "",
-		"DATABASE_URL":       "",
-		"SCAN_PORTS":         "502,70000",
-		"SCAN_CONCURRENCY":   "many",
-		"OLLAMA_TIMEOUT":     "300",
-		"DEFAULT_TIMEZONE":   "Mars/Olympus_Mons",
+	err = s.Update(func(c *Config) {
+		c.TelegramToken = "secret-token"
+		c.DatabaseURL = "postgres://homebot:pw@127.0.0.1:5432/homebot?sslmode=disable"
+		c.OwnerTelegramID = 42
+		c.ScanSubnets = []string{"192.168.1.0/24"}
+		c.ScanPorts = []int{8899}
+		c.InverterProlongedDuration = 5 * time.Minute
+		c.LogLevel = "debug"
 	})
-
-	cfg, err := Load()
-	if err == nil {
-		t.Fatalf("Load accepted an invalid environment: %+v", cfg)
+	if err != nil {
+		t.Fatal(err)
 	}
-	msg := err.Error()
-	for _, want := range []string{
-		"TELEGRAM_BOT_TOKEN is required",
-		"DATABASE_URL is required",
-		`SCAN_PORTS: bad port "70000"`,
-		`SCAN_CONCURRENCY: invalid value "many"`,
-		`OLLAMA_TIMEOUT: invalid value "300"`,
-		"DEFAULT_TIMEZONE",
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "secret-token") || !strings.Contains(string(data), `"inverter_prolonged_duration": "5m0s"`) {
+		t.Errorf("file:\n%s", data)
+	}
+	if fi, err := os.Stat(path); err == nil && os.PathSeparator == '/' && fi.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %v, want 0600", fi.Mode().Perm())
+	}
+	again, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := s.Get()
+	if got := again.Get(); !reflect.DeepEqual(got, want) {
+		t.Errorf("read back %+v\nwant      %+v", got, want)
+	}
+	// The copy handed out is the caller's own.
+	c := again.Get()
+	c.ScanPorts[0] = 1
+	if again.Get().ScanPorts[0] != 8899 {
+		t.Error("Get shares its slices")
+	}
+}
+
+// TestStoreRefusesBadValues: a wrong value is not stored, and a wrong file
+// keeps the bot from starting.
+func TestStoreRefusesBadValues(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	s, _ := Open(path)
+	for name, fn := range map[string]func(*Config){
+		"duration":    func(c *Config) { c.ScanTimeout = 0 },
+		"port":        func(c *Config) { c.ScanPorts = []int{70000} },
+		"subnet":      func(c *Config) { c.ScanSubnets = []string{"192.168.1.0"} },
+		"zone":        func(c *Config) { c.DefaultTimezone = "Local" },
+		"log level":   func(c *Config) { c.LogLevel = "loud" },
+		"concurrency": func(c *Config) { c.ScanConcurrency = -1 },
 	} {
-		if !strings.Contains(msg, want) {
-			t.Errorf("joined error is missing %q:\n%s", want, msg)
+		if err := s.Update(fn); err == nil {
+			t.Errorf("%s: stored", name)
 		}
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Error("a refused change wrote the file")
+	}
+	for name, body := range map[string]string{
+		"not json":     "{",
+		"bad duration": `{"scan_timeout": "500"}`,
+		"bad zone":     `{"default_timezone": "Nowhere/Nope"}`,
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(path); err == nil {
+			t.Errorf("%s: opened", name)
+		}
+	}
+}
+
+func TestParsers(t *testing.T) {
+	if d, err := ParseDuration(" 2m "); err != nil || d != 2*time.Minute {
+		t.Errorf("ParseDuration = %v, %v", d, err)
+	}
+	for _, bad := range []string{"300", "-1s", "0s", "soon"} {
+		if _, err := ParseDuration(bad); err == nil {
+			t.Errorf("ParseDuration(%q) accepted", bad)
+		}
+	}
+	if p, err := ParsePorts("502, 8899 502"); err != nil || !reflect.DeepEqual(p, []int{502, 8899}) {
+		t.Errorf("ParsePorts = %v, %v", p, err)
+	}
+	for _, bad := range []string{"", "0", "65536", "http"} {
+		if _, err := ParsePorts(bad); err == nil {
+			t.Errorf("ParsePorts(%q) accepted", bad)
+		}
+	}
+	if n, err := ParseSubnets("192.168.1.7/24, 10.0.0.0/16"); err != nil || !reflect.DeepEqual(n, []string{"192.168.1.0/24", "10.0.0.0/16"}) {
+		t.Errorf("ParseSubnets = %v, %v", n, err)
+	}
+	if n, err := ParseSubnets("auto"); err != nil || n != nil {
+		t.Errorf("ParseSubnets(auto) = %v, %v", n, err)
+	}
+	if _, err := ParseSubnets("192.168.1.1"); err == nil {
+		t.Error("a subnet without a mask accepted")
+	}
+}
+
+func TestDatabaseNames(t *testing.T) {
+	raw := "postgres://homebot:s3cret@127.0.0.1:5432/homebot?sslmode=disable"
+	if got := DatabaseName(raw); got != "homebot@127.0.0.1:5432/homebot" {
+		t.Errorf("DatabaseName = %q", got)
+	}
+	if got := RedactURL(raw); strings.Contains(got, "s3cret") {
+		t.Errorf("RedactURL = %q", got)
+	}
+	if got := DatabaseName("not a url"); got != "" {
+		t.Errorf("DatabaseName of nonsense = %q", got)
 	}
 }
