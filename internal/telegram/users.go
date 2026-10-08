@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,8 +28,11 @@ import (
 //	usr:block:<id> / unblock:<id> keep a member out, let them in again
 //	usr:del:<id> / delok:<id>     remove a member (asked first)
 //	usr:inv                       invite: pick the role
-//	usr:inv:<role>                pick how long the link works
-//	usr:inv:<role>:<hours>        make the link
+//	usr:inv:<role>                the link, valid a day (defaultInviteTTL),
+//	                              with a share button
+//	usr:inv:<role>:<hours>        the link, valid that long
+//	usr:ttl:<id>:<role>:<hours>   another lifetime: the link <id> is
+//	                              withdrawn and a new one made
 //	usr:links                     the unused invitations
 //	usr:revoke:<id>               withdraw one
 //	usr:close                     close the menu
@@ -188,6 +192,13 @@ func (b *Bot) cbUsers(ctx context.Context, c *call, arg string) {
 		showList()
 	case "inv":
 		b.cbInvite(ctx, c, parts[1:], show)
+	case "ttl":
+		// The link of another lifetime replaces the one shown.
+		if err := b.deps.Home.RevokeInvite(ctx, c.home.ID, id); err != nil && service.ValidationReason(err) != service.ReasonInvite {
+			b.reportError(ctx, c, err)
+			return
+		}
+		b.cbInvite(ctx, c, parts[2:], show)
 	case "links":
 		b.showInvites(ctx, c, "")
 	case "revoke":
@@ -270,8 +281,13 @@ func (b *Bot) tellMember(ctx context.Context, m *domain.User, id string, markup 
 	}
 }
 
-// cbInvite walks through an invitation: the role, how long the link works,
-// then the link.
+// defaultInviteTTL is how long a link works unless the superuser picks
+// another lifetime.
+const defaultInviteTTL = 24 * time.Hour
+
+// cbInvite walks through an invitation: the role, then the link at once,
+// valid a day, with the buttons that send it, give it another lifetime or
+// withdraw it.
 func (b *Bot) cbInvite(ctx context.Context, c *call, args []string, show func(string, *models.InlineKeyboardMarkup)) {
 	lang := c.lang
 	role := domain.Role(part(args, 0))
@@ -286,32 +302,41 @@ func (b *Bot) cbInvite(ctx context.Context, c *call, args []string, show func(st
 	case !role.Member():
 		b.answer(ctx, c, b.t(lang, "core.invalid_choice"), false)
 		return
-	case len(args) == 1:
-		var ttls []models.InlineKeyboardButton
-		for _, ttl := range service.InviteTTLs {
-			hours := strconv.Itoa(int(ttl / time.Hour))
-			ttls = append(ttls, btn(b.t(lang, "bot.members.ttl."+hours), cbUsers+"inv:"+string(role)+":"+hours))
+	}
+	ttl := defaultInviteTTL
+	if len(args) > 1 {
+		hours, err := strconv.Atoi(part(args, 1))
+		if err != nil {
+			b.answer(ctx, c, b.t(lang, "core.invalid_choice"), false)
+			return
 		}
-		show(b.t(lang, "bot.members.invite_ttl", map[string]any{"Role": b.roleName(lang, role)}), keyboard(ttls, b.backRow(lang, cbUsers+"inv")))
-		return
+		ttl = time.Duration(hours) * time.Hour
 	}
-	hours, err := strconv.Atoi(part(args, 1))
-	if err != nil {
-		b.answer(ctx, c, b.t(lang, "core.invalid_choice"), false)
-		return
-	}
-	token, inv, err := b.deps.Home.Invite(ctx, c.actor, role, time.Duration(hours)*time.Hour)
+	token, inv, err := b.deps.Home.Invite(ctx, c.actor, role, ttl)
 	if err != nil {
 		b.reportError(ctx, c, err)
 		return
 	}
+	hours := int(ttl / time.Hour)
 	b.log.Info("telegram: invitation made", "home", c.home.ID, "invite", inv.ID, "role", role, "hours", hours)
+	link := "https://t.me/" + b.botUsername(ctx) + "?start=" + token
 	text := b.t(lang, "bot.members.invite_link", map[string]any{
-		"Role": b.roleName(lang, role), "Until": b.formatTime(lang, inv.ExpiresAt.In(c.home.Location())),
-		"Link": "https://t.me/" + b.botUsername(ctx) + "?start=" + token,
+		"Role": b.roleName(lang, role), "Until": b.formatTime(lang, inv.ExpiresAt.In(c.home.Location())), "Link": link,
 	})
+	// The next lifetime, round the list.
+	next := service.InviteTTLs[0]
+	for i, t := range service.InviteTTLs {
+		if t == ttl && i+1 < len(service.InviteTTLs) {
+			next = service.InviteTTLs[i+1]
+		}
+	}
+	id := strconv.FormatInt(inv.ID, 10)
+	share := "https://t.me/share/url?url=" + url.QueryEscape(link) + "&text=" + url.QueryEscape(b.t(lang, "bot.members.share_text"))
 	show(text, keyboard(
-		row(btn(b.t(lang, "bot.members.btn_revoke"), cbUsers+"revoke:"+strconv.FormatInt(inv.ID, 10))),
+		row(models.InlineKeyboardButton{Text: b.t(lang, "bot.members.btn_share"), URL: share}),
+		row(btn(b.t(lang, "bot.members.btn_ttl", map[string]any{"TTL": b.t(lang, "bot.members.ttl."+strconv.Itoa(hours))}),
+			cbUsers+"ttl:"+id+":"+string(role)+":"+strconv.Itoa(int(next/time.Hour)))),
+		row(btn(b.t(lang, "bot.members.btn_revoke"), cbUsers+"revoke:"+id)),
 		b.backRow(lang, cbUsers+"list"),
 	))
 }
@@ -364,7 +389,7 @@ func (b *Bot) welcomeMember(ctx context.Context, c *call) {
 	lang := c.home.Lang()
 	if err := b.sendText(ctx, c.home.ChatID, b.t(lang, "bot.members.joined", map[string]any{
 		"Name": c.actor.DisplayName(), "Role": b.roleName(lang, role),
-	}), nil); err != nil {
+	}), keyboard(row(btn(b.t(lang, "bot.members.btn_open"), cbUsers+"m:"+strconv.FormatInt(c.actor.ID, 10))))); err != nil {
 		b.log.Warn("telegram: tell the superuser about a member", "member", c.actor.ID, "err", err)
 	}
 }

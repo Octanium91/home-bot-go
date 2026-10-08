@@ -44,10 +44,16 @@ func (b *Bot) helpScreen(c *call) (string, *models.InlineKeyboardMarkup) {
 	sb.WriteString(b.t(lang, "bot.help.title"))
 	sb.WriteString("\n")
 	for _, l := range helpLines {
-		if allows(role, commandPerms[l.cmd]) {
-			sb.WriteString("\n")
-			sb.WriteString(b.t(lang, "bot.help.line."+l.key))
+		if !allows(role, commandPerms[l.cmd]) {
+			continue
 		}
+		key := "bot.help.line." + l.key
+		if l.cmd == cmdSettings && !role.Configures() {
+			// A member's settings are their own.
+			key = "bot.help.line.settings_member"
+		}
+		sb.WriteString("\n")
+		sb.WriteString(b.t(lang, key))
 	}
 	sb.WriteString("\n\n")
 	if role.Records() {

@@ -924,7 +924,7 @@ func TestEvaluate_PVStartAndDebouncedStop(t *testing.T) {
 }
 
 func TestEvaluate_OfflineAndOnlineCounting(t *testing.T) {
-	cfg := domain.MonitorConfig{OfflineAfterErrors: 3}
+	cfg := domain.MonitorConfig{OfflineAfterErrors: 3, OfflineAlertAfter: 20 * time.Second}
 	boom := errors.New("boom")
 	runScenario(t, testInverter(), cfg, nil, []step{
 		{name: "error 1", err: boom, check: func(t *testing.T, st *domain.InverterState, _ []domain.InverterEvent) {
@@ -947,6 +947,9 @@ func TestEvaluate_OfflineAndOnlineCounting(t *testing.T) {
 				}
 				if got := detail(t, evs, domain.EventOffline, detailErrors); got != 3 {
 					t.Errorf("consecutive_errors detail = %v", got)
+				}
+				if got := detail(t, evs, domain.EventOffline, detailMinutes); got != 0 {
+					t.Errorf("minutes detail = %v", got)
 				}
 			},
 		},
@@ -977,6 +980,40 @@ func TestEvaluate_OfflineAndOnlineCounting(t *testing.T) {
 		{name: "offline again", at: 80 * time.Second, err: boom, want: []domain.EventType{domain.EventOffline}},
 		{name: "back with same levels: only online", at: 90 * time.Second, t: sample(gridOff, battery(-800)), want: []domain.EventType{domain.EventOnline}},
 		{name: "back and grid restored", at: 100 * time.Second, t: sample(battery(300)), want: []domain.EventType{domain.EventGridRestored, domain.EventChargingStarted}},
+	})
+}
+
+// TestEvaluate_OfflineToldAfterAWhile: an inverter is marked offline after
+// a few failed reads, but the alert waits for OfflineAlertAfter; a blip
+// shorter than that is not told, nor is the return from it.
+func TestEvaluate_OfflineToldAfterAWhile(t *testing.T) {
+	cfg := domain.MonitorConfig{OfflineAfterErrors: 3, OfflineAlertAfter: 5 * time.Minute}
+	boom := errors.New("boom")
+	runScenario(t, testInverter(), cfg, nil, []step{
+		{name: "seen", t: sample()},
+		{name: "error 1", at: 10 * time.Second, err: boom},
+		{name: "error 2", at: 20 * time.Second, err: boom},
+		{name: "error 3: offline, not told", at: 30 * time.Second, err: boom, check: func(t *testing.T, st *domain.InverterState, _ []domain.InverterEvent) {
+			if st.Online || st.OfflineAlerted || st.FailingSince == nil || !st.FailingSince.Equal(base.Add(10*time.Second)) {
+				t.Errorf("state = %+v", st)
+			}
+		}},
+		{name: "back after a blip: not told", at: 2 * time.Minute, t: sample(), check: func(t *testing.T, st *domain.InverterState, _ []domain.InverterEvent) {
+			if !st.Online || st.FailingSince != nil || st.OfflineAlerted {
+				t.Errorf("state = %+v", st)
+			}
+		}},
+		{name: "error 1", at: 3 * time.Minute, err: boom},
+		{name: "error 2", at: 4 * time.Minute, err: boom},
+		{name: "error 3", at: 5 * time.Minute, err: boom},
+		{name: "6 min since last seen: told", at: 8 * time.Minute, err: boom, want: []domain.EventType{domain.EventOffline},
+			check: func(t *testing.T, st *domain.InverterState, evs []domain.InverterEvent) {
+				if got := detail(t, evs, domain.EventOffline, detailMinutes); got != 6 {
+					t.Errorf("minutes = %v, want 6 (since last seen)", got)
+				}
+			}},
+		{name: "no repeat", at: 20 * time.Minute, err: boom},
+		{name: "back: told", at: 21 * time.Minute, t: sample(), want: []domain.EventType{domain.EventOnline}},
 	})
 }
 

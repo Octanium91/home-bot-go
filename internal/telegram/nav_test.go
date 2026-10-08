@@ -35,12 +35,12 @@ func TestMainMenuLayout(t *testing.T) {
 	if owner.InputFieldPlaceholder == "" {
 		t.Error("no hint in the input field")
 	}
-	admin := [][]string{{"🏠 Дом"}, {"💸 Записать оплату", "🔢 Показания"}, {"📊 Отчёты", "❓ Помощь"}}
+	admin := [][]string{{"🏠 Дом"}, {"💸 Записать оплату", "🔢 Показания"}, {"📊 Отчёты", "⚙️ Настройки"}, {"❓ Помощь"}}
 	if got := menuRows(tb.mainMenu(domain.LangRU, domain.RoleAdmin)); !reflect.DeepEqual(got, admin) {
 		t.Errorf("helper menu = %v", got)
 	}
 	viewer := tb.mainMenu(domain.LangRU, domain.RoleObserver)
-	if got := menuRows(viewer); !reflect.DeepEqual(got, [][]string{{"🏠 Дом"}, {"❓ Помощь"}}) {
+	if got := menuRows(viewer); !reflect.DeepEqual(got, [][]string{{"🏠 Дом"}, {"⚙️ Настройки", "❓ Помощь"}}) {
 		t.Errorf("viewer menu = %v", got)
 	}
 	if viewer.InputFieldPlaceholder != "Нажмите «🏠 Дом»" {

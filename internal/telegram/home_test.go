@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -45,27 +46,30 @@ func TestHomeStatus(t *testing.T) {
 		Details:    map[string]any{"since": now.Add(-2*time.Hour - 40*time.Second).UTC().Format(time.RFC3339), "minutes": float64(0)}})
 
 	tb.text(t, "/status")
-	want := "🏠 Home status\n" +
+	// The power first, each inverter by its name (there are two), then the
+	// money and the readings, the last outage of the connection.
+	want := "🏠 Home · 14:00:00\n" +
 		"\n" +
-		"🌐 Internet: online, last outage Mar 9, 2026 14:00 (1 h)\n" +
-		"💰 Rent for February 2026: ❗ 33 days overdue (₴12,000.50)\n" +
-		"🧾 Utilities for February 2026: ⏳ nothing recorded yet\n" +
-		"🔢 Meter readings for February 2026: ❗ not submitted, 10 days overdue\n" +
+		"☀️ Garage\n" +
+		"🟢 Power is on\n" +
+		"🔋 Battery 78%, charging +1500 W\n" +
+		"🏠 The house uses 1600 W\n" +
+		"☀️ The sun gives 3200 W\n" +
 		"\n" +
-		"🔌 Garage\n" +
-		"⚡ Grid: on\n" +
-		"☀️ Solar: 3200 W\n" +
-		"🔋 Battery: 78%, charging 1500 W\n" +
-		"🏠 Load: 1600 W\n" +
-		"🌡 Temperature: 41 °C\n" +
+		"☀️ Roof\n" +
+		"🟠 The inverter does not answer\n" +
+		"Last answered 5 min ago.\n" +
 		"\n" +
-		"🔌 Roof\n" +
-		"🔴 Offline\n" +
-		"Last seen 5 min ago.\n" +
-		"\n" +
-		"🕒 Updated 14:00:00"
-	if got := tb.api.last().text; got != want {
-		t.Errorf("home status =\n%s\nwant\n%s", got, want)
+		"💰 Rent for February: ❗ 33 days overdue (₴12,000.50)\n" +
+		"🧾 Utilities for February: ⏳ nothing recorded yet\n" +
+		"🔢 Meter readings for February: ❗ not submitted, 10 days overdue\n" +
+		"📶 Last internet outage: Mar 9, 2026 14:00 (1 h)"
+	status := tb.api.last()
+	if status.text != want {
+		t.Errorf("home status =\n%s\nwant\n%s", status.text, want)
+	}
+	if got := strings.Join(status.inlineData(), " "); got != "home:refresh" {
+		t.Errorf("buttons of a home with two inverters = %s", got)
 	}
 
 	// February and March paid, February's readings submitted: the status
@@ -87,8 +91,8 @@ func TestHomeStatus(t *testing.T) {
 	tb.text(t, "/status")
 	got := tb.api.last().text
 	for _, line := range []string{
-		"💰 Rent for March 2026: ✅ paid",
-		"🔢 Meter readings for March 2026: ⏳ due Mar 31, 2026, in 21 days",
+		"💰 Rent for March: ✅ paid",
+		"🔢 Meter readings for March: ⏳ due Mar 31, in 21 days",
 	} {
 		if !strings.Contains(got, line) {
 			t.Errorf("home status lacks %q:\n%s", line, got)
@@ -154,10 +158,9 @@ func TestHomeStatusUkrainianPlurals(t *testing.T) {
 	tb.text(t, "/status")
 	got := tb.api.last().text
 	for _, line := range []string{
-		"🏠 Стан дому",
-		"🌐 Інтернет: є",
-		"💰 Оренда за лютий 2026: ❗ прострочено на 33 дні (12\u00a0000,50\u00a0₴)",
-		"🔢 Показники за лютий 2026: ❗ не передано, прострочено на 10 днів",
+		"🏠 Дім · 14:00:00",
+		"💰 Оренда за лютий: ❗ прострочено на 33 дні (12\u00a0000,50\u00a0₴)",
+		"🔢 Показники за лютий: ❗ не передано, прострочено на 10 днів",
 		"Інверторів ще не налаштовано.",
 	} {
 		if !strings.Contains(got, line) {
@@ -169,13 +172,48 @@ func TestHomeStatusUkrainianPlurals(t *testing.T) {
 	}
 }
 
+// TestHomeStatusPowerOut: in a home with one inverter its name is left out;
+// the power out says for how long, the battery how long it lasts at the
+// pace it has been falling; an overheating shows. The details are a button
+// away.
+func TestHomeStatusPowerOut(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	ctx := context.Background()
+	user := tb.user(t)
+	now := tb.now()
+	garage, err := tb.deps.Inverters.AddDiscovered(ctx, user.ID, sampleDevice(), "Garage")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, hot := now.Add(-80*time.Minute), now.Add(-10*time.Minute)
+	tb.mon.states[garage.ID] = &domain.InverterState{InverterID: garage.ID, Initialized: true, Online: true, LastSeenAt: &now,
+		OffGridSince: &out, OverheatSince: &hot,
+		DrainWindow: []domain.DrainSample{{At: now.Add(-30 * time.Minute), SOC: 70}, {At: now, SOC: 64}},
+		Last:        &domain.Telemetry{TakenAt: now, GridPresent: false, BatterySOC: 64, BatteryPowerW: -450, LoadPowerW: 450, TempC: 71}}
+	tb.text(t, "/status")
+	status := tb.api.last()
+	want := "🏠 Home · 14:00:00\n" +
+		"\n" +
+		"🔴 Power has been out for 1 h 20 min\n" +
+		"🔋 Battery 64%, giving 450 W · lasts ≈ 5 h 20 min\n" +
+		"🏠 The house uses 450 W\n" +
+		"🔥 Overheating: 71 °C\n"
+	if !strings.HasPrefix(status.text, want) {
+		t.Errorf("home status =\n%s\nwant it to start with\n%s", status.text, want)
+	}
+	if !status.hasButton(domain.CBInverterStatus + strconv.FormatInt(garage.ID, 10)) {
+		t.Errorf("no details button: %v", status.inlineData())
+	}
+}
+
 // TestHomeStatusWithoutMeters: a home without meters has no meter line.
 func TestHomeStatusWithoutMeters(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
 	tb.setSettings(t, func(s *domain.HomeSettings) { s.Meters = nil })
 	tb.text(t, "/status")
-	if got := tb.api.last().text; strings.Contains(got, "Meter readings") || !strings.Contains(got, "💰 Rent for February 2026") {
+	if got := tb.api.last().text; strings.Contains(got, "Meter readings") || !strings.Contains(got, "💰 Rent for February") {
 		t.Errorf("home status without meters:\n%s", got)
 	}
 }

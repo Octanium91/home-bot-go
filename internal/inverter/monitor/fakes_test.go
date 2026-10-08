@@ -75,8 +75,11 @@ func (f *fakeUsers) SetProfile(context.Context, int64, int64, string, string) er
 }
 func (f *fakeUsers) SetRole(context.Context, int64, domain.Role) error { return nil }
 func (f *fakeUsers) SetBlocked(context.Context, int64, bool) error     { return nil }
-func (f *fakeUsers) Remove(context.Context, int64, time.Time) error    { return nil }
-func (f *fakeUsers) Rejoin(context.Context, *domain.User) error        { return nil }
+func (f *fakeUsers) SetAlerts(context.Context, int64, domain.AlertLevel, bool) error {
+	return nil
+}
+func (f *fakeUsers) Remove(context.Context, int64, time.Time) error { return nil }
+func (f *fakeUsers) Rejoin(context.Context, *domain.User) error     { return nil }
 
 // Members returns the home's user and its members, oldest first.
 func (f *fakeUsers) Members(_ context.Context, homeID int64, _ bool) ([]*domain.User, error) {
@@ -478,6 +481,8 @@ type sentMessage struct {
 	chatID  int64
 	text    string
 	buttons [][]domain.InlineButton
+	// quiet: sent without a sound (domain.Quiet).
+	quiet bool
 }
 
 type recordingNotifier struct {
@@ -487,7 +492,7 @@ type recordingNotifier struct {
 	doPanic bool
 }
 
-func (n *recordingNotifier) Send(_ context.Context, chatID int64, text string, buttons [][]domain.InlineButton) error {
+func (n *recordingNotifier) Send(ctx context.Context, chatID int64, text string, buttons [][]domain.InlineButton) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.doPanic {
@@ -496,7 +501,7 @@ func (n *recordingNotifier) Send(_ context.Context, chatID int64, text string, b
 	if n.err != nil {
 		return n.err
 	}
-	n.sent = append(n.sent, sentMessage{chatID: chatID, text: text, buttons: buttons})
+	n.sent = append(n.sent, sentMessage{chatID: chatID, text: text, buttons: buttons, quiet: domain.Quiet(ctx)})
 	return nil
 }
 
@@ -588,6 +593,7 @@ func fastConfig() domain.MonitorConfig {
 		PollInterval:       10 * time.Millisecond,
 		HistoryInterval:    10 * time.Millisecond,
 		OfflineAfterErrors: 3,
+		OfflineAlertAfter:  time.Millisecond,
 		ProlongedDuration:  time.Hour,
 		// The second sample with the sun confirms the panels.
 		SolarConfirm: time.Millisecond,

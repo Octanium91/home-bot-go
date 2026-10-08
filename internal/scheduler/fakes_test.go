@@ -48,8 +48,11 @@ func (f *fakeUsers) SetProfile(context.Context, int64, int64, string, string) er
 }
 func (f *fakeUsers) SetRole(context.Context, int64, domain.Role) error { return errNotImplemented }
 func (f *fakeUsers) SetBlocked(context.Context, int64, bool) error     { return errNotImplemented }
-func (f *fakeUsers) Remove(context.Context, int64, time.Time) error    { return errNotImplemented }
-func (f *fakeUsers) Rejoin(context.Context, *domain.User) error        { return errNotImplemented }
+func (f *fakeUsers) SetAlerts(context.Context, int64, domain.AlertLevel, bool) error {
+	return errNotImplemented
+}
+func (f *fakeUsers) Remove(context.Context, int64, time.Time) error { return errNotImplemented }
+func (f *fakeUsers) Rejoin(context.Context, *domain.User) error     { return errNotImplemented }
 
 // ListHomes returns the onboarded users that are no member of another home.
 func (f *fakeUsers) ListHomes(context.Context) ([]*domain.User, error) {

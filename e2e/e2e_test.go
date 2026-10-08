@@ -363,9 +363,9 @@ func TestFromScratch(t *testing.T) {
 	// The settings of the bot: a change is stored and restarts the bot in
 	// place; the update that made it is not handled again.
 	me.send("/settings")
-	settings := s.expectButton("set:bot", wait)
+	settings := s.expectButton("set:more", wait)
 	me.press(settings.MessageID, "set:bot")
-	if bot := s.expect("🛠 The bot", wait); !strings.Contains(bot.Text, "Networks to scan: auto") ||
+	if bot := s.expect("🛠 For technicians", wait); !strings.Contains(bot.Text, "Networks searched for inverters: auto") ||
 		!strings.Contains(bot.Text, "Database: homebot@db:5432/homebot") {
 		t.Errorf("bot settings = %q", bot.Text)
 	}
@@ -374,19 +374,19 @@ func TestFromScratch(t *testing.T) {
 	me.send("192.168.77.0/24")
 	s.expect("Saved. The bot restarts", wait)
 	me.send("/status")
-	s.expect("Home status", time.Minute)
+	s.expect("🏠 Home · ", time.Minute)
 	if n := s.count("Saved. The bot restarts"); n != 1 {
 		t.Errorf("the change was handled %d times", n)
 	}
 	me.send("/settings")
-	settings = s.expectButton("set:bot", wait)
+	settings = s.expectButton("set:more", wait)
 	me.press(settings.MessageID, "set:bot")
-	s.expect("Networks to scan: 192.168.77.0/24", wait)
+	s.expect("Networks searched for inverters: 192.168.77.0/24", wait)
 
 	// A restart of the container keeps the database and the home.
 	s.compose("restart", "bot")
 	me.send("/status")
-	s.expect("Home status", 2*time.Minute)
+	s.expect("🏠 Home · ", 2*time.Minute)
 	if n := s.count("Step 1 of the set-up"); n != 2 {
 		t.Errorf("the set-up asked for the database again: %d prompts", n)
 	}
@@ -414,5 +414,5 @@ func TestFromScratch(t *testing.T) {
 		t.Errorf("refusal went to %d", refused.ChatID)
 	}
 	me.send("/status")
-	s.expect("Home status", wait)
+	s.expect("🏠 Home · ", wait)
 }

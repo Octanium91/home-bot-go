@@ -376,7 +376,7 @@ func (b *Bot) sendMarkup(ctx context.Context, chatID int64, text string, markup 
 	chunks := splitMessage(text, maxMessageLen)
 	var last *models.Message
 	for i, chunk := range chunks {
-		params := &bot.SendMessageParams{ChatID: chatID, Text: chunk}
+		params := &bot.SendMessageParams{ChatID: chatID, Text: chunk, DisableNotification: domain.Quiet(ctx)}
 		if markup != nil && i == len(chunks)-1 {
 			params.ReplyMarkup = markup
 		}

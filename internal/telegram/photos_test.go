@@ -530,7 +530,7 @@ func TestSettingsMeters(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
 	tb.text(t, "/settings")
-	menu := tb.expectLast(t, "🧮 Meters: ⚡ Electricity, 🔥 Gas, 💧 Cold water, ♨️ Hot water, 🌡 Heating")
+	menu := tb.expectLast(t, "Pick what to change.")
 	tb.press(t, menu.messageID, cbSet+"meters")
 	sub := tb.expectLast(t, "🧮 Meters of your home: ⚡ Electricity, 🔥 Gas, 💧 Cold water, ♨️ Hot water, 🌡 Heating")
 	if !sub.hasButton(cbSet + "meters:t:water_hot") {
@@ -563,7 +563,10 @@ func TestSettingsPhotoRecognition(t *testing.T) {
 	onboardWithoutInverter(t, tb)
 	readers := setupOCR(t, tb, meterExt(1, domain.MeterGas), nil)
 	tb.text(t, "/settings")
-	tb.expectLast(t, "📷 Photo recognition: 🏠 Home server")
+	tb.press(t, tb.api.last().messageID, cbSet+"more")
+	if got := tb.buttonText(t, tb.api.last(), cbSet+"ocr"); got != "📷 Photos: 🏠 Home server" {
+		t.Errorf("photo button = %q", got)
+	}
 	tb.press(t, tb.api.last().messageID, cbSet+"ocr")
 	menu := tb.expectLast(t, "🏠 Home server: ✅ on\n    Photos stay at home.")
 	if !strings.Contains(menu.text, "☁️ Google Gemini, the fallback: ❌ off") || strings.Contains(menu.text, "ollama.test") {
@@ -733,7 +736,7 @@ func TestPhotoValueInMeterDialogue(t *testing.T) {
 
 	tb.text(t, "/settings")
 	menu := tb.expectLast(t, "Settings")
-	tb.press(t, menu.messageID, cbSet+"hour")
+	tb.press(t, menu.messageID, cbSet+"hour:other")
 	tb.press(t, card.messageID, photoData("fix", p.ID))
 	if got := tb.lastAnswer(); !strings.Contains(got, "finish the current step") || tb.state(t) != string(stSettingsNotifyHour) {
 		t.Fatalf("✏️ in the settings: %q, state %q", got, tb.state(t))

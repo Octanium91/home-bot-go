@@ -75,14 +75,15 @@ func Evaluate(prev *domain.InverterState, inv *domain.Inverter, t *domain.Teleme
 	}
 
 	// --- Connectivity -----------------------------------------------------
-	// "online" fires on the first success after the failure counter reached
-	// the offline threshold. This is independent of Initialized: a device
-	// that was unreachable right after onboarding and then answers for the
-	// first time is genuinely "back online".
-	wasOffline := next.ConsecutiveErrors >= cfg.OfflineAfterErrors
+	// "online" fires on the first success after the "offline" alert went
+	// out. This is independent of Initialized: a device that was unreachable
+	// right after onboarding and then answers for the first time is
+	// genuinely "back online".
+	wasOffline := next.OfflineAlerted
 	next.Online = true
 	next.ConsecutiveErrors = 0
 	next.LastError = ""
+	next.FailingSince, next.OfflineAlerted = nil, false
 	// The previous successful read bounds the time this sample covers in the
 	// battery drain window.
 	prevSeen := next.LastSeenAt
@@ -364,15 +365,16 @@ func Evaluate(prev *domain.InverterState, inv *domain.Inverter, t *domain.Teleme
 }
 
 // EvaluateFailure records one failed read. After cfg.OfflineAfterErrors
-// consecutive failures the inverter is marked offline and a single "offline"
-// event is produced; further failures only bump the counter. Prolonged
-// timers are deliberately left untouched: a lost connection does not mean
-// the inverter cooled down.
+// consecutive failures the inverter is marked offline; once it has not
+// answered for cfg.OfflineAlertAfter (since it was last seen, or since the
+// failures began when it never was) a single "offline" event is produced
+// with how many minutes that is. Further failures only bump the counter.
+// Prolonged timers are deliberately left untouched: a lost connection does
+// not mean the inverter cooled down.
 //
 // Like Evaluate it never mutates prev and performs no I/O.
 func EvaluateFailure(prev *domain.InverterState, inv *domain.Inverter, err error, now time.Time, cfg domain.MonitorConfig) (*domain.InverterState, []domain.InverterEvent) {
 	next := cloneState(prev, inv.ID)
-	wasOffline := next.ConsecutiveErrors >= cfg.OfflineAfterErrors
 	next.ConsecutiveErrors++
 	if err != nil {
 		next.LastError = err.Error()
@@ -380,17 +382,29 @@ func EvaluateFailure(prev *domain.InverterState, inv *domain.Inverter, err error
 		next.LastError = "read failed"
 	}
 	next.UpdatedAt = now
-
+	if next.FailingSince == nil {
+		since := now
+		next.FailingSince = &since
+	}
+	if next.ConsecutiveErrors < cfg.OfflineAfterErrors {
+		return next, nil
+	}
+	next.Online = false
+	since := *next.FailingSince
+	if next.LastSeenAt != nil && next.LastSeenAt.Before(since) {
+		since = *next.LastSeenAt
+	}
 	var events []domain.InverterEvent
-	if !wasOffline && next.ConsecutiveErrors >= cfg.OfflineAfterErrors {
-		next.Online = false
+	if !next.OfflineAlerted && now.Sub(since) >= cfg.OfflineAlertAfter {
+		next.OfflineAlerted = true
 		events = append(events, domain.InverterEvent{
 			InverterID: inv.ID,
 			Type:       domain.EventOffline,
 			OccurredAt: now,
 			Details: map[string]any{
-				detailError:  next.LastError,
-				detailErrors: next.ConsecutiveErrors,
+				detailError:   next.LastError,
+				detailErrors:  next.ConsecutiveErrors,
+				detailMinutes: int(now.Sub(since) / time.Minute),
 			},
 		})
 	}
@@ -525,6 +539,7 @@ func cloneState(prev *domain.InverterState, inverterID int64) *domain.InverterSt
 	cp := *prev
 	cp.InverterID = inverterID
 	cp.LastSeenAt = cloneTime(prev.LastSeenAt)
+	cp.FailingSince = cloneTime(prev.FailingSince)
 	cp.OverheatSince = cloneTime(prev.OverheatSince)
 	cp.FullLoadSince = cloneTime(prev.FullLoadSince)
 	cp.PVStoppedSince = cloneTime(prev.PVStoppedSince)

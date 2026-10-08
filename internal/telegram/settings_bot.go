@@ -65,7 +65,7 @@ func (b *Bot) botSettingsMenu(c *call) (string, *models.InlineKeyboardMarkup) {
 		row(set("bot.botset.btn_concurrency", "concurrency"), set("bot.botset.btn_poll", "poll")),
 		row(set("bot.botset.btn_prolonged", "prolonged"), set("bot.botset.btn_tz", "tz")),
 		row(set("bot.botset.btn_log", "log")),
-		b.backRow(lang, cbSet+"menu"),
+		b.backRow(lang, cbSet+"more"),
 	)
 }
 

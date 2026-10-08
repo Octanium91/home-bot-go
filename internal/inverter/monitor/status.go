@@ -31,7 +31,7 @@ func formatStatusAt(tr *i18n.Translator, lang domain.Language, inv *domain.Inver
 		b.WriteByte('\n')
 	}
 
-	line("inverter.status.title", map[string]any{"Name": displayName(inv), "Address": inv.Address()})
+	line("inverter.status.title", map[string]any{"Name": displayName(inv)})
 
 	if st == nil {
 		line("inverter.status.no_data", nil)
@@ -65,6 +65,8 @@ func formatStatusAt(tr *i18n.Translator, lang domain.Language, inv *domain.Inver
 
 	// Grid.
 	switch {
+	case !t.GridPresent && st.OffGridSince != nil:
+		line("inverter.status.grid_off_for", map[string]any{"Duration": HumanDuration(tr, lang, now.Sub(*st.OffGridSince))})
 	case !t.GridPresent:
 		line("inverter.status.grid_off", nil)
 	case t.GridPowerW > 0:
@@ -122,12 +124,17 @@ func formatStatusAt(tr *i18n.Translator, lang domain.Language, inv *domain.Inver
 }
 
 // FormatBrief renders the short block of an inverter in the home status:
-// its name, then grid, sun, battery, house load and temperature, or why
-// there is nothing to show (no sample yet, not answering). It reuses the
-// "inverter.status." lines of FormatStatus; now is the moment "last seen N
-// ago" counts from.
-func FormatBrief(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, st *domain.InverterState, now time.Time) string {
-	lines := []string{tr.T(lang, "inverter.status.name", map[string]any{"Name": displayName(inv)})}
+// the power first (how long it has been out), the battery (how long it
+// lasts while it is), the house load, then the sun and the generator when
+// they give power, an overheating and a fault; or why there is nothing to
+// show (no sample yet, not answering). named puts the name of the inverter
+// above (a home with several). It reuses the "inverter.status." lines of
+// FormatStatus; now is the moment the durations count to.
+func FormatBrief(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, st *domain.InverterState, now time.Time, named bool) string {
+	var lines []string
+	if named {
+		lines = append(lines, tr.T(lang, "inverter.status.name", map[string]any{"Name": displayName(inv)}))
+	}
 	add := func(id string, data map[string]any) { lines = append(lines, tr.T(lang, id, data)) }
 	switch {
 	case st == nil || (st.Last == nil && st.ConsecutiveErrors == 0):
@@ -145,6 +152,8 @@ func FormatBrief(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter
 	}
 	t := st.Last
 	switch {
+	case !t.GridPresent && st.OffGridSince != nil:
+		add("inverter.status.grid_off_for", map[string]any{"Duration": HumanDuration(tr, lang, now.Sub(*st.OffGridSince))})
 	case !t.GridPresent:
 		add("inverter.status.grid_off", nil)
 	case t.GridPowerW > 0:
@@ -154,18 +163,43 @@ func FormatBrief(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter
 	default:
 		add("inverter.status.grid_on", nil)
 	}
-	add("inverter.status.pv", map[string]any{"Power": t.PVPowerW})
 	switch {
 	case t.BatteryPowerW > chargeThresholdW:
 		add("inverter.status.battery_charging", map[string]any{"SOC": t.BatterySOC, "Power": t.BatteryPowerW})
 	case t.BatteryPowerW < dischargeThresholdW:
 		add("inverter.status.battery_discharging", map[string]any{"SOC": t.BatterySOC, "Power": -t.BatteryPowerW})
+		if left, ok := BatteryLeft(st, now); ok {
+			lines[len(lines)-1] += " · " + tr.T(lang, "inverter.status.battery_left", map[string]any{"Left": HumanDuration(tr, lang, left)})
+		}
 	default:
 		add("inverter.status.battery_idle", map[string]any{"SOC": t.BatterySOC})
 	}
 	add("inverter.status.load", map[string]any{"Power": t.LoadPowerW})
-	add("inverter.status.temp", map[string]any{"Temp": formatFloat(t.TempC)})
+	if t.PVPowerW > 0 {
+		add("inverter.status.pv", map[string]any{"Power": t.PVPowerW})
+	}
+	if t.GenPowerW > 0 {
+		add("inverter.status.generator", map[string]any{"Power": t.GenPowerW})
+	}
+	if st.OverheatSince != nil {
+		add("inverter.status.overheating", map[string]any{"Temp": formatFloat(t.TempC)})
+	}
+	if t.FaultCode != 0 {
+		add("inverter.status.fault", map[string]any{"Code": t.FaultCode})
+	}
 	return strings.Join(lines, "\n")
+}
+
+// BatteryLeft projects how long the battery lasts while it carries the
+// house without the grid, at the pace its charge fell over the drain window
+// of st; false when that cannot be told (the grid is there, the battery is
+// not giving power, the charge has not fallen yet).
+func BatteryLeft(st *domain.InverterState, now time.Time) (time.Duration, bool) {
+	if st == nil || st.Last == nil || st.Last.GridPresent || st.Last.BatteryPowerW >= dischargeThresholdW {
+		return 0, false
+	}
+	mins, ok := drainMinutesLeft(st.DrainWindow, now, st.Last.BatterySOC)
+	return time.Duration(mins) * time.Minute, ok
 }
 
 // displayName returns the label used for an inverter in messages: the user

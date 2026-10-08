@@ -203,7 +203,7 @@ func TestStatusButtonKeepsAlertTrigger(t *testing.T) {
 	}
 	// So does the inverter submenu, whose text has no blank line.
 	c := tb.newCall(tb.user(t), tb.user(t), input{chatID: tgChat})
-	menuText, _ := tb.inverterMenu(c, inv)
+	menuText, _ := tb.inverterMenu(ctx, c, inv)
 	if err := tb.Send(ctx, tgChat, menuText, button); err != nil {
 		t.Fatal(err)
 	}
@@ -255,13 +255,13 @@ func TestInverterMenuLocalised(t *testing.T) {
 	}
 	user := &domain.User{Timezone: "Europe/Kyiv"}
 	wants := map[domain.Language][]string{
-		domain.LangEN: {"Rated power: 6000 W (read from the device)", "Last seen: Oct 1, 2026 09:15"},
-		domain.LangUK: {"Номінальна потужність: 6000 Вт (зчитано з пристрою)", "Останній зв'язок: 01.10.2026 09:15"},
-		domain.LangRU: {"Номинальная мощность: 6000 Вт (", "Последняя связь: 01.10.2026 09:15"},
+		domain.LangEN: {"Power: 6000 W (from the inverter)", "Last answer: Oct 1, 2026 09:15"},
+		domain.LangUK: {"Потужність: 6000 Вт (з інвертора)", "Останній зв'язок: 01.10.2026 09:15"},
+		domain.LangRU: {"Мощность: 6000 Вт (с инвертора)", "Последняя связь: 01.10.2026 09:15"},
 	}
 	for lang, want := range wants {
 		c := &call{actor: user, home: user, lang: lang, tr: tb.tr}
-		text, _ := tb.inverterMenu(c, inv)
+		text, _ := tb.inverterTech(c, inv)
 		for _, w := range want {
 			if !strings.Contains(text, w) {
 				t.Errorf("%s card missing %q:\n%s", lang, w, text)
@@ -347,7 +347,7 @@ func TestOnboardingFullFlow(t *testing.T) {
 	// Onboarded user: main-menu label routes to /settings.
 	tb.api.reset()
 	tb.text(t, tb.t(domain.LangEN, "bot.menu.settings"))
-	tb.expectLast(t, "Kyiv, Main street 1")
+	tb.expectLast(t, "⚙️ Settings\n\nPick what to change.")
 }
 
 func TestOnboardingResumeAndRefusedCommands(t *testing.T) {
@@ -593,23 +593,23 @@ func TestStatusAndRescan(t *testing.T) {
 	}
 	tb.api.reset()
 	tb.text(t, "/status")
-	status := tb.expectLast(t, "Updated 14:00:00") // 12:00 UTC in Europe/Kyiv (UTC+2 in March)
-	if got := status.inlineData(); len(got) != 1 || got[0] != cbHomePrefix+"refresh" {
+	status := tb.expectLast(t, "🏠 Home · 14:00:00") // 12:00 UTC in Europe/Kyiv (UTC+2 in March)
+	if got := status.inlineData(); len(got) != 2 || got[0] != cbHomePrefix+"refresh" || got[1] != domain.CBInverterStatus+strconv.FormatInt(invs[0].ID, 10) {
 		t.Fatalf("status buttons = %v", got)
 	}
-	if !strings.Contains(status.text, "🔋 Battery: 78%, charging 1500 W") {
+	if !strings.Contains(status.text, "🔋 Battery 78%, charging +1500 W") {
 		t.Errorf("status text should include the battery: %q", status.text)
 	}
 	// Refresh reads the inverters again and edits the message.
 	tb.press(t, status.messageID, cbHomePrefix+"refresh")
 	refreshed := tb.api.last()
-	if !refreshed.edit || !strings.Contains(refreshed.text, "Updated") {
+	if !refreshed.edit || !strings.HasPrefix(refreshed.text, "🏠 Home · ") {
 		t.Errorf("refresh should edit the status message: %+v", refreshed)
 	}
 	// A failed read is noted under the inverter.
 	tb.mon.refreshErr = domain.ErrDeviceUnreachable
 	tb.press(t, status.messageID, cbHomePrefix+"refresh")
-	tb.expectLast(t, "Could not read the device")
+	tb.expectLast(t, "⚠️ The inverter did not answer just now")
 	// The per-inverter Status button of the alerts still refuses unknown ids.
 	tb.press(t, status.messageID, domain.CBInverterStatus+"999")
 	if got := tb.api.answers[len(tb.api.answers)-1]; !strings.Contains(got, "Not found") {
@@ -628,9 +628,18 @@ func TestSettingsMenus(t *testing.T) {
 
 	tb.text(t, "/settings")
 	menu := tb.expectLast(t, "Settings")
-	for _, want := range []string{cbSet + "lang", cbSet + "tz", cbSet + "rent", cbSet + "meters", cbSet + "inv", cbSet + "hour", cbSet + "location", cbSet + "close"} {
+	for _, want := range []string{cbSet + "lang", cbSet + "tz", cbSet + "rent", cbSet + "meters", cbSet + "inv", cbSet + "hour", cbSet + "more", cbMe + "alerts", cbSet + "close"} {
 		if !menu.hasButton(want) {
 			t.Errorf("settings menu lacks %q: %v", want, menu.inlineData())
+		}
+	}
+	// The buttons say what things are set to.
+	for data, want := range map[string]string{
+		cbSet + "rent": "💰 Rent: ₴12,000.50, day 5", cbSet + "meters": "🔢 Meters: by day 31", cbSet + "hour": "⏰ Reminders at 9:00",
+		cbSet + "inv": "☀️ Inverters: 1", cbMe + "alerts": "🔔 My alerts: all", cbSet + "tz": "🕒 Europe/Kyiv",
+	} {
+		if got := tb.buttonText(t, menu, data); got != want {
+			t.Errorf("button %s = %q, want %q", data, got, want)
 		}
 	}
 
@@ -645,9 +654,10 @@ func TestSettingsMenus(t *testing.T) {
 	tb.text(t, "-5")
 	tb.expectLast(t, "valid amount")
 	tb.text(t, "9000")
+	// Back in the rent menu it was changed from.
 	saved := tb.expectLast(t, "Saved")
-	if !strings.Contains(saved.text, "₴9,000") {
-		t.Errorf("summary after save = %q", saved.text)
+	if !strings.Contains(saved.text, "💰 Rent: ₴9,000") || !saved.hasButton(cbSet+"rent:amount") {
+		t.Errorf("rent menu after save = %q %v", saved.text, saved.inlineData())
 	}
 	if tb.state(t) != "" {
 		t.Errorf("state after save = %q", tb.state(t))
@@ -659,8 +669,13 @@ func TestSettingsMenus(t *testing.T) {
 	tb.press(t, pick.messageID, cbSet+"cur:EUR")
 	tb.expectLast(t, "€9,000")
 
-	// Notify hour with validation, then cancel button on a prompt.
+	// The hour: a button, or typed with validation.
 	tb.press(t, menu.messageID, cbSet+"hour")
+	hours := tb.expectLast(t, "When should the reminders come?")
+	if got := tb.buttonText(t, hours, cbSet+"hour:9"); got != "✅ 9:00" {
+		t.Errorf("current hour = %q", got)
+	}
+	tb.press(t, hours.messageID, cbSet+"hour:other")
 	tb.expectLast(t, "which hour")
 	tb.text(t, "25")
 	tb.expectLast(t, "from 0 to 23")
@@ -669,7 +684,25 @@ func TestSettingsMenus(t *testing.T) {
 	if st.NotifyHour != 20 || st.RentCurrency != domain.CurrencyEUR || st.RentAmount != 900000 {
 		t.Errorf("settings = %+v", st)
 	}
+	tb.press(t, menu.messageID, cbSet+"hour:18")
+	if got := tb.buttonText(t, tb.api.last(), cbSet+"hour"); got != "⏰ Reminders at 18:00" {
+		t.Errorf("after the hour button = %q", got)
+	}
+	tb.press(t, menu.messageID, cbSet+"hour:24")
+	if got := tb.lastAnswer(); !strings.Contains(got, "pick one") {
+		t.Errorf("hour 24 = %q", got)
+	}
+	// The time zone: a button, or typed.
 	tb.press(t, menu.messageID, cbSet+"tz")
+	zones := tb.expectLast(t, "🕒 The time zone of the home: Europe/Kyiv")
+	if got := tb.buttonText(t, zones, cbSet+"tz:Europe/Kyiv"); got != "✅ Europe/Kyiv" {
+		t.Errorf("current zone = %q", got)
+	}
+	tb.press(t, zones.messageID, cbSet+"tz:Europe/Berlin")
+	if tb.user(t).Timezone != "Europe/Berlin" {
+		t.Errorf("timezone = %q", tb.user(t).Timezone)
+	}
+	tb.press(t, menu.messageID, cbSet+"tz:other")
 	prompt := tb.expectLast(t, "IANA")
 	if !prompt.hasButton(cbSet + "cancel") {
 		t.Fatalf("prompt lacks cancel: %v", prompt.inlineData())
@@ -679,7 +712,7 @@ func TestSettingsMenus(t *testing.T) {
 	if tb.state(t) != "" {
 		t.Errorf("state after cancel = %q", tb.state(t))
 	}
-	tb.press(t, menu.messageID, cbSet+"tz")
+	tb.press(t, menu.messageID, cbSet+"tz:other")
 	tb.text(t, "Mars/Olympus")
 	tb.expectLast(t, "Unknown time zone")
 	tb.text(t, "Europe/Warsaw")
@@ -687,62 +720,97 @@ func TestSettingsMenus(t *testing.T) {
 		t.Errorf("timezone = %q", tb.user(t).Timezone)
 	}
 
-	// Location: two-step input.
-	tb.press(t, menu.messageID, cbSet+"location")
+	// Location, in More: two-step input, back to More.
+	tb.press(t, menu.messageID, cbSet+"more")
+	more := tb.expectLast(t, "🧰 More\n\n🏠 Address: Kyiv, Main street 1")
+	for _, d := range []string{cbSet + "location", cbSet + "utilities", cbSet + "ocr", cbSet + "history", cbHelp + "about", cbSet + "reset", cbSet + "menu"} {
+		if !more.hasButton(d) {
+			t.Errorf("More lacks %s: %v", d, more.inlineData())
+		}
+	}
+	tb.press(t, more.messageID, cbSet+"location")
 	tb.expectLast(t, "Enter your city")
 	tb.text(t, "Odesa")
 	tb.expectLast(t, "Enter your address")
 	tb.text(t, "Seaside 5")
-	tb.expectLast(t, "Odesa, Seaside 5")
+	tb.expectLast(t, "🧰 More\n\n🏠 Address: Odesa, Seaside 5")
 
-	// Inverter submenu: rename, threshold, alerts, disable, delete.
+	// Inverter submenu: what it is for, the threshold, the alerts, the name;
+	// the technical data, pausing and deleting a button away.
 	tb.press(t, menu.messageID, cbSet+"inv")
 	list := tb.expectLast(t, "Your inverters")
 	if !list.hasButton(cbInv+"menu:1") || !list.hasButton(cbInv+"rescan") {
 		t.Fatalf("inverter list buttons = %v", list.inlineData())
 	}
 	tb.press(t, list.messageID, cbInv+"menu:1")
-	sub := tb.expectLast(t, "Rated power: 6000 W")
-	if !sub.hasButton(cbInv+"alerts:1") || !sub.hasButton(domain.CBInverterStatus+"1") || !sub.hasButton(cbInv+"del:1") {
-		t.Fatalf("submenu buttons = %v", sub.inlineData())
+	sub := tb.expectLast(t, "🔀 What for: 🔄 Find out by itself (now: backup)\n🪫 Battery threshold: 30%\n🔔 Alerts on: 14 of 14")
+	if got := strings.Join(sub.inlineData(), " "); got != "inv:status:1 inv:alerts:1 inv:mode:1 inv:edit:threshold:1 inv:edit:name:1 inv:tech:1 inv:list" {
+		t.Fatalf("submenu buttons = %s", got)
 	}
 	tb.press(t, sub.messageID, cbInv+"edit:name:1")
 	tb.expectLast(t, "new name")
 	tb.text(t, "Garage")
-	tb.expectLast(t, "Garage")
+	tb.expectLast(t, "☀️ Garage · ")
 	tb.press(t, sub.messageID, cbInv+"edit:threshold:1")
 	tb.text(t, "0")
 	tb.expectLast(t, "from 1 to 99")
 	tb.text(t, "45")
-	tb.expectLast(t, "45%")
-	tb.press(t, sub.messageID, cbInv+"edit:overheat:1")
+	if got := tb.buttonText(t, tb.api.last(), cbInv+"edit:threshold:1"); got != "🪫 Threshold: 45%" {
+		t.Errorf("threshold button = %q", got)
+	}
+	tb.press(t, sub.messageID, cbInv+"tech:1")
+	tech := tb.expectLast(t, "🧰 Garage: technical data")
+	if !strings.Contains(tech.text, "Power: 6000 W") || !tech.hasButton(cbInv+"del:1") || !tech.hasButton(cbInv+"toggle:1") {
+		t.Fatalf("technical data = %q %v", tech.text, tech.inlineData())
+	}
+	tb.press(t, tech.messageID, cbInv+"edit:overheat:1")
 	tb.text(t, "70.5")
-	tb.expectLast(t, "70.5°C")
+	tb.expectLast(t, "Overheating: above 70.5 °C")
+
+	// The alerts in groups: a group switches its alerts together.
 	tb.press(t, sub.messageID, cbInv+"alerts:1")
-	al := tb.expectLast(t, "Alerts for Garage")
-	// Press the toggle exactly as the keyboard renders it ("inv:alert:<id>:<event>").
+	al := tb.expectLast(t, "What to tell everyone of the home (Garage)")
+	if got := tb.buttonText(t, al, cbInv+"ag:1:sun"); got != "✅ The sun" {
+		t.Fatalf("sun group = %q (%v)", got, al.inlineData())
+	}
+	tb.press(t, al.messageID, cbInv+"ag:1:sun")
+	alerts, _ := tb.db.repos().Inverters.GetAlerts(context.Background(), 1)
+	if alerts[domain.EventPVStopped] || alerts[domain.EventPVStarted] {
+		t.Error("the sun should be off")
+	}
+	if got := tb.buttonText(t, tb.api.last(), cbInv+"ag:1:sun"); got != "⬜ The sun" {
+		t.Errorf("sun group after = %q", got)
+	}
+	tb.press(t, al.messageID, cbInv+"ag:1:weather")
+	if got := tb.lastAnswer(); got == "" {
+		t.Error("an unknown group is refused")
+	}
+	// One by one: press the toggle exactly as the keyboard renders it
+	// ("inv:alert:<id>:<event>"); one of a group on makes it partly on.
+	tb.press(t, al.messageID, cbInv+"alertsall:1")
+	one := tb.api.last()
 	toggle := ""
-	for _, d := range al.inlineData() {
+	for _, d := range one.inlineData() {
 		if strings.HasSuffix(d, ":"+string(domain.EventPVStopped)) {
 			toggle = d
 		}
 	}
-	if toggle != cbInv+"alert:1:"+string(domain.EventPVStopped) {
-		t.Fatalf("toggle button data = %q, keyboard = %v", toggle, al.inlineData())
+	if toggle != cbInv+"alert:1:"+string(domain.EventPVStopped) || !one.hasButton(cbInv+"alerts:1") {
+		t.Fatalf("toggle button data = %q, keyboard = %v", toggle, one.inlineData())
 	}
-	tb.press(t, al.messageID, toggle)
-	alerts, _ := tb.db.repos().Inverters.GetAlerts(context.Background(), 1)
-	if alerts[domain.EventPVStopped] {
-		t.Error("pv_stopped should be off")
+	tb.press(t, one.messageID, toggle)
+	if alerts, _ := tb.db.repos().Inverters.GetAlerts(context.Background(), 1); !alerts[domain.EventPVStopped] {
+		t.Error("pv_stopped should be on")
 	}
-	if re := tb.api.last(); !re.edit || !strings.Contains(re.text, "Alerts for Garage") {
-		t.Errorf("toggle should re-render the alert keyboard, got %+v", re)
+	tb.press(t, one.messageID, cbInv+"alerts:1")
+	if got := tb.buttonText(t, tb.api.last(), cbInv+"ag:1:sun"); got != "🔸 The sun" {
+		t.Errorf("a group partly on = %q", got)
 	}
 
-	// The operating mode: the menu explains the modes, the choice is stored
-	// and the monitor reloaded.
+	// What it is for: the menu explains, the choice is stored and the
+	// monitor reloaded.
 	tb.press(t, sub.messageID, cbInv+"mode:1")
-	modes := tb.expectLast(t, "Operating mode of Garage: 🔄 Auto (now: backup supply).")
+	modes := tb.expectLast(t, "What is Garage for? Now: 🔄 Find out by itself (now: backup).")
 	if !modes.hasButton(cbInv+"mode:solar:1") || !modes.hasButton(cbInv+"mode:backup:1") || !modes.hasButton(cbInv+"menu:1") {
 		t.Fatalf("mode buttons = %v", modes.inlineData())
 	}
@@ -751,24 +819,28 @@ func TestSettingsMenus(t *testing.T) {
 	if inv, _ := tb.db.repos().Inverters.Get(context.Background(), 1); inv.Mode != domain.ModeSolar || tb.mon.reloads.Load() != before+1 {
 		t.Errorf("mode = %q, reloads = %d", inv.Mode, tb.mon.reloads.Load())
 	}
-	tb.expectLast(t, "Operating mode: ☀️ Solar station")
-	// A solar station's alerts screen marks what it journals only.
-	tb.press(t, sub.messageID, cbInv+"alerts:1")
-	tb.expectLast(t, "📓 A solar station keeps these in the journal only")
+	tb.expectLast(t, "🔀 What for: ☀️ Solar station")
+	// A solar station's alerts marks what it does not send.
+	tb.press(t, sub.messageID, cbInv+"alertsall:1")
+	tb.expectLast(t, "📓 — normal for a solar station")
 	tb.press(t, modes.messageID, cbInv+"mode:sometimes:1")
 	if got := tb.lastAnswer(); !strings.Contains(got, "Unknown operating mode") {
 		t.Errorf("an unknown mode = %q", got)
 	}
 	reloads := tb.mon.reloads.Load()
-	tb.press(t, sub.messageID, cbInv+"toggle:1")
+	tb.press(t, tech.messageID, cbInv+"toggle:1")
 	inv, _ := tb.db.repos().Inverters.Get(context.Background(), 1)
 	if inv.Enabled || tb.mon.reloads.Load() != reloads+1 {
 		t.Errorf("toggle: enabled=%v reloads=%d", inv.Enabled, tb.mon.reloads.Load())
 	}
-	tb.press(t, sub.messageID, cbInv+"del:1")
-	confirm := tb.expectLast(t, "Delete \"Garage\"")
-	if !confirm.hasButton(cbInv+"del:yes:1") || !confirm.hasButton(cbInv+"menu:1") {
-		t.Fatalf("delete confirm buttons = %v", confirm.inlineData())
+	if got := tb.buttonText(t, tb.api.last(), cbInv+"toggle:1"); got != "▶️ Follow it again" {
+		t.Errorf("paused = %q", got)
+	}
+	// Deleting asks with the way back first and the pause named.
+	tb.press(t, tech.messageID, cbInv+"del:1")
+	confirm := tb.expectLast(t, "🗑 Delete «Garage»? All of its history goes.")
+	if got := strings.Join(confirm.inlineData(), " "); got != "inv:tech:1 inv:del:yes:1" {
+		t.Fatalf("delete confirm buttons = %s", got)
 	}
 	tb.press(t, confirm.messageID, cbInv+"del:yes:1")
 	if _, err := tb.db.repos().Inverters.Get(context.Background(), 1); err == nil {

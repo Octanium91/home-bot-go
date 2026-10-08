@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -81,8 +82,7 @@ func (tb *testBot) invite(t *testing.T, role domain.Role) string {
 	menu := tb.expectLast(t, "People of the home")
 	tb.press(t, menu.messageID, cbUsers+"inv")
 	tb.press(t, menu.messageID, cbUsers+"inv:"+string(role))
-	tb.press(t, menu.messageID, cbUsers+"inv:"+string(role)+":24")
-	link := tb.expectLast(t, "Invitation for an "+tb.roleName(domain.LangEN, role))
+	link := tb.expectLast(t, "🔗 The invitation is ready ("+tb.roleName(domain.LangEN, role)+")")
 	m := inviteLink.FindStringSubmatch(link.text)
 	if m == nil {
 		t.Fatalf("no link in %q", link.text)
@@ -131,9 +131,28 @@ func TestInvitationJoinsTheHome(t *testing.T) {
 	onboardWithoutInverter(t, tb)
 	token := tb.invite(t, domain.RoleAdmin)
 	link := tb.api.last()
-	if !strings.Contains(link.text, "for one person") || !link.hasButton(cbUsers+"revoke:1") {
+	if !strings.Contains(link.text, "it works once, until") || !link.hasButton(cbUsers+"revoke:1") || !link.hasButton(cbUsers+"ttl:1:admin:168") {
 		t.Errorf("invitation = %q %v", link.text, link.inlineData())
 	}
+	// The link goes to the person through Telegram's share screen.
+	kb := link.markup.(*models.InlineKeyboardMarkup)
+	if share := kb.InlineKeyboard[0][0]; share.Text != "📤 Send" || !strings.HasPrefix(share.URL, "https://t.me/share/url?url=https%3A%2F%2Ft.me%2Fhome_test_bot%3Fstart%3D"+token) {
+		t.Errorf("share button = %+v", share)
+	}
+	if got := tb.buttonText(t, link, cbUsers+"ttl:1:admin:168"); got != "⏱ Valid: 1 day — change" {
+		t.Errorf("lifetime button = %q", got)
+	}
+	// Another lifetime withdraws the link and makes a new one.
+	tb.press(t, link.messageID, cbUsers+"ttl:1:admin:168")
+	longer := tb.api.last()
+	if !longer.hasButton(cbUsers+"revoke:2") || !longer.hasButton(cbUsers+"ttl:2:admin:1") {
+		t.Fatalf("a week's link = %q %v", longer.text, longer.inlineData())
+	}
+	tb.send(t, olga, "/start "+token)
+	if m := tb.lastTo(t, olga.id); !strings.Contains(m.text, "invitation link does not work") {
+		t.Errorf("the replaced link = %q", m.text)
+	}
+	token = inviteLink.FindStringSubmatch(longer.text)[1]
 
 	member := tb.join(t, ivan, token)
 	if member.Role != domain.RoleAdmin || member.HomeID != tb.user(t).ID || member.Language != domain.LangUK || member.Name != "Ivan" {
@@ -144,11 +163,12 @@ func TestInvitationJoinsTheHome(t *testing.T) {
 		!strings.Contains(welcome.text, "Ви записуєте оплати") || strings.Contains(welcome.text, "/settings") {
 		t.Errorf("welcome =\n%s", welcome.text)
 	}
-	if kb, ok := welcome.markup.(*models.ReplyKeyboardMarkup); !ok || strings.Contains(fmt.Sprint(kb.Keyboard), "Налаштування") {
+	if kb, ok := welcome.markup.(*models.ReplyKeyboardMarkup); !ok || strings.Contains(fmt.Sprint(kb.Keyboard), "Люди") ||
+		!strings.Contains(fmt.Sprint(kb.Keyboard), "Налаштування") {
 		t.Errorf("menu of an administrator = %+v", welcome.markup)
 	}
-	if m := tb.lastTo(t, tgChat); m.text != "👋 New in the home: Ivan (helper)." {
-		t.Errorf("superuser told = %q", m.text)
+	if m := tb.lastTo(t, tgChat); m.text != "👋 New in the home: Ivan (helper)." || !m.hasButton(cbUsers+"m:"+strconv.FormatInt(member.ID, 10)) {
+		t.Errorf("superuser told = %q %v", m.text, m.inlineData())
 	}
 
 	tb.send(t, olga, "/start "+token)
@@ -171,13 +191,43 @@ func TestObserverReadsOnly(t *testing.T) {
 
 	tb.send(t, olga, "/status")
 	status := tb.lastTo(t, olga.id)
-	if strings.Contains(status.text, "Rent") || strings.Contains(status.text, "Utilities") || !strings.Contains(status.text, "Meter readings") {
+	if strings.Contains(status.text, "Rent") || strings.Contains(status.text, "Utilities") || strings.Contains(status.text, "Meter readings") ||
+		!strings.HasPrefix(status.text, "🏠 Home · ") {
 		t.Errorf("observer status =\n%s", status.text)
 	}
 	if status.hasButton(cbInv + "rescan") {
 		t.Error("an observer cannot scan for inverters")
 	}
-	for _, cmd := range []string{"/pay", "/meters", "/current_month", "/report", "/settings", "/users", "/reset", "/rescan"} {
+	// Their settings are their own: the alerts that reach them, the
+	// language.
+	tb.send(t, olga, "/settings")
+	mine := tb.lastTo(t, olga.id)
+	if mine.text != "⚙️ Your settings" || !mine.hasButton(cbMe+"alerts") || mine.hasButton(cbSet+"rent") {
+		t.Fatalf("an observer's settings = %q %v", mine.text, mine.inlineData())
+	}
+	tb.tap(t, olga, mine.messageID, cbMe+"alerts")
+	alerts := tb.lastTo(t, olga.id)
+	if got := tb.buttonText(t, alerts, cbMe+"lvl:all"); got != "✅ 🔔 All" {
+		t.Errorf("level button = %q (%v)", got, alerts.inlineData())
+	}
+	tb.tap(t, olga, alerts.messageID, cbMe+"lvl:important")
+	tb.tap(t, olga, alerts.messageID, cbMe+"night")
+	viewer, _ := tb.db.repos().Users.GetByTelegramID(context.Background(), olga.id)
+	if viewer.Alerts != domain.AlertsImportant || !viewer.QuietNight {
+		t.Errorf("the observer's alerts = %q, quiet night %v", viewer.Alerts, viewer.QuietNight)
+	}
+	if got := tb.buttonText(t, tb.lastTo(t, olga.id), cbMe+"lvl:important"); got != "✅ ❗ Important only" {
+		t.Errorf("picked level = %q", got)
+	}
+	tb.tap(t, olga, alerts.messageID, cbMe+"lvl:loud")
+	if got := tb.lastAnswer(); !strings.Contains(got, "pick one") {
+		t.Errorf("an unknown level = %q", got)
+	}
+	tb.tap(t, olga, alerts.messageID, cbSet+"rent")
+	if got := tb.lastAnswer(); !strings.Contains(got, "Not available for your role") {
+		t.Errorf("the settings of the home = %q", got)
+	}
+	for _, cmd := range []string{"/pay", "/meters", "/current_month", "/report", "/users", "/reset", "/rescan"} {
 		tb.send(t, olga, cmd)
 		if m := tb.lastTo(t, olga.id); !strings.Contains(m.text, "Not available for your role (viewer)") {
 			t.Errorf("%s = %q", cmd, m.text)
@@ -220,8 +270,8 @@ func TestAdministratorRecords(t *testing.T) {
 	owner := tb.user(t)
 
 	tb.send(t, olga, "/settings")
-	if m := tb.lastTo(t, olga.id); !strings.Contains(m.text, "Not available for your role (helper)") {
-		t.Errorf("settings of an administrator = %q", m.text)
+	if m := tb.lastTo(t, olga.id); m.text != "⚙️ Your settings" || m.hasButton(cbSet+"rent") {
+		t.Errorf("settings of an administrator = %q %v", m.text, m.inlineData())
 	}
 	tb.send(t, olga, "/pay")
 	menu := tb.lastTo(t, olga.id)
@@ -315,7 +365,7 @@ func TestSuperuserManagesMembers(t *testing.T) {
 		t.Errorf("an unblocked member's menu = %v", cmds)
 	}
 	tb.send(t, ivan, "/status")
-	if m := tb.lastTo(t, ivan.id); !strings.Contains(m.text, "Стан дому") {
+	if m := tb.lastTo(t, ivan.id); !strings.HasPrefix(m.text, "🏠 Дім · ") {
 		t.Errorf("an unblocked member = %q", m.text)
 	}
 

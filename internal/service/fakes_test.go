@@ -453,6 +453,17 @@ func (f *fakeUsers) SetRole(_ context.Context, id int64, role domain.Role) error
 	return f.member(id, func(u *domain.User) { u.Role = role })
 }
 
+func (f *fakeUsers) SetAlerts(_ context.Context, id int64, level domain.AlertLevel, quiet bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.byID[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	u.Alerts, u.QuietNight = level, quiet
+	return nil
+}
+
 func (f *fakeUsers) SetBlocked(_ context.Context, id int64, blocked bool) error {
 	return f.member(id, func(u *domain.User) { u.Blocked = blocked })
 }

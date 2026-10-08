@@ -16,12 +16,16 @@ import (
 // block a poller for longer than a couple of poll intervals.
 const notifyTimeout = 15 * time.Second
 
-// tell delivers one message about evs to everybody of the home of inv (the
-// owner and the members, each in their language) and sets Notified on the
-// events it told about, which the poller stores. evs is one event, or the
-// grid lost and the battery taking over in one sample, told in one line
-// (see poller.handleEvents). An event whose per-inverter toggle is off is
-// left out of the message; nothing goes out when none is left.
+// tell delivers one message about evs to the people of the home of inv (the
+// owner and the members, each in their language) who want it (User.Alerts)
+// and sets Notified on the events it told about, which the poller stores.
+// evs is one event, or the grid lost and the battery taking over in one
+// sample, told in one line (see poller.handleEvents). An event whose
+// per-inverter toggle is off is left out of the message; nothing goes out
+// when none is left. Routine news (not EventType.Important) makes no
+// sound, nor does anything in the quiet night of whoever asked for it; the
+// panels found (EventSolarFound) are news to the owner only, whose settings
+// they change.
 //
 // Every failure (no notifier yet, repository error, unknown owner, send
 // error, even a panicking notifier) is logged and leaves the events not
@@ -62,11 +66,25 @@ func (m *Monitor) tell(ctx context.Context, inv *domain.Inverter, st *domain.Inv
 		m.logger.Warn("monitor: load the people of the home", "inverter", inv.ID, "user", inv.UserID, "err", err)
 		return
 	}
-	delivered := false
+	routine, solarNews := true, false
+	for _, ev := range told {
+		routine = routine && !ev.Type.Important()
+		solarNews = solarNews || ev.Type == domain.EventSolarFound
+	}
+	now := time.Now()
+	delivered, wanted := false, false
 	for _, user := range people {
 		if !user.Active() || !user.Onboarded || user.ChatID == 0 {
 			continue
 		}
+		if solarNews && user.HomeID != 0 {
+			// A member: the settings are not theirs.
+			continue
+		}
+		if !solarNews && !wants(user.Alerts, told) {
+			continue
+		}
+		wanted = true
 		lang := user.Lang()
 		text := messageText(m.tr, lang, inv, st, told)
 		buttons := [][]domain.InlineButton{{{
@@ -74,6 +92,9 @@ func (m *Monitor) tell(ctx context.Context, inv *domain.Inverter, st *domain.Inv
 			Data: domain.CBInverterStatus + strconv.FormatInt(inv.ID, 10),
 		}}}
 		sctx, cancel := context.WithTimeout(ctx, notifyTimeout)
+		if routine || (user.QuietNight && domain.Night(now.In(user.Location()))) {
+			sctx = domain.WithQuiet(sctx)
+		}
 		err := n.Send(sctx, user.ChatID, text, buttons)
 		cancel()
 		if err != nil {
@@ -81,6 +102,10 @@ func (m *Monitor) tell(ctx context.Context, inv *domain.Inverter, st *domain.Inv
 			continue
 		}
 		delivered = true
+	}
+	if !wanted {
+		m.logger.Debug("monitor: nobody of the home wants the alert", "inverter", inv.ID, "events", typesOf(told))
+		return
 	}
 	if !delivered {
 		m.logger.Warn("monitor: nobody of the home got the alert", "inverter", inv.ID, "events", typesOf(told), "user", inv.UserID)
@@ -100,6 +125,16 @@ func messageText(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter
 		return strings.ReplaceAll(tr.T(lang, "inverter.alert.grid_lost_on_battery", data), "\n", " ")
 	}
 	return alertText(tr, lang, inv, st, evs[0])
+}
+
+// wants reports whether a person at level wants a message about evs.
+func wants(level domain.AlertLevel, evs []*domain.InverterEvent) bool {
+	for _, ev := range evs {
+		if level.Wants(ev.Type) {
+			return true
+		}
+	}
+	return false
 }
 
 // solarRoutine reports whether ev is routine for a solar station
@@ -144,8 +179,8 @@ func alertText(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, 
 // "discharge watts" for on_battery but "generator watts" for
 // generator_started).
 // Percent is Power as a share of Rated, derived last so that the three
-// numbers of a full-load alert always agree. Forecast is the sentence with
-// Left (leading space included) when the event projects a time to empty,
+// numbers of a full-load alert always agree. Forecast is the clause with
+// Left (", " included) when the event projects a time to empty,
 // otherwise empty; Outage likewise tells how long the grid was gone when the
 // event knows it (grid_restored).
 func alertData(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, st *domain.InverterState, ev *domain.InverterEvent) map[string]any {
@@ -212,7 +247,7 @@ func alertData(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, 
 	if v, ok := ev.Details[detailLeft]; ok {
 		if mins, err := strconv.Atoi(detailString(v)); err == nil {
 			data["Left"] = HumanDuration(tr, lang, time.Duration(mins)*time.Minute)
-			data["Forecast"] = " " + tr.T(lang, "inverter.drain_forecast", map[string]any{"Left": data["Left"]})
+			data["Forecast"] = ", " + tr.T(lang, "inverter.drain_forecast", map[string]any{"Left": data["Left"]})
 		}
 	}
 	if v, ok := ev.Details[detailOffMinutes]; ok {

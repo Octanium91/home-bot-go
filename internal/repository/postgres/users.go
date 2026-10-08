@@ -21,7 +21,7 @@ const defaultTimezone = "Europe/Kyiv"
 
 // userColumns is the column list every user query selects, in scanUser order.
 const userColumns = `id, telegram_id, chat_id, language, timezone, onboarded, role, home_id, name, username,
-       blocked, removed_at, invited_by, created_at, updated_at`
+       blocked, removed_at, invited_by, alerts, quiet_night, created_at, updated_at`
 
 const (
 	sqlUserByTelegramID = `SELECT ` + userColumns + ` FROM users WHERE telegram_id = $1`
@@ -54,6 +54,7 @@ RETURNING onboarded, updated_at`
 	sqlUserSetProfile    = `UPDATE users SET chat_id = $2, name = $3, username = $4, updated_at = now() WHERE id = $1`
 	sqlUserSetRole       = `UPDATE users SET role = $2, updated_at = now() WHERE id = $1 AND home_id IS NOT NULL`
 	sqlUserSetBlocked    = `UPDATE users SET blocked = $2, updated_at = now() WHERE id = $1 AND home_id IS NOT NULL`
+	sqlUserSetAlerts     = `UPDATE users SET alerts = $2, quiet_night = $3, updated_at = now() WHERE id = $1`
 	sqlUserRemove        = `
 UPDATE users SET removed_at = $2, blocked = FALSE, updated_at = now() WHERE id = $1 AND home_id IS NOT NULL`
 	sqlUserRejoin = `
@@ -90,7 +91,7 @@ func scanUser(r rowScanner) (*domain.User, error) {
 		removedAt         *time.Time
 	)
 	if err := r.Scan(&u.ID, &u.TelegramID, &u.ChatID, &u.Language, &u.Timezone, &u.Onboarded, &u.Role, &homeID,
-		&u.Name, &u.Username, &u.Blocked, &removedAt, &invitedBy, &u.CreatedAt, &u.UpdatedAt); err != nil {
+		&u.Name, &u.Username, &u.Blocked, &removedAt, &invitedBy, &u.Alerts, &u.QuietNight, &u.CreatedAt, &u.UpdatedAt); err != nil {
 		return nil, err
 	}
 	if homeID != nil {
@@ -103,6 +104,11 @@ func scanUser(r rowScanner) (*domain.User, error) {
 		u.RemovedAt = *removedAt
 	}
 	return &u, nil
+}
+
+// SetAlerts implements domain.UserRepository.
+func (r *Users) SetAlerts(ctx context.Context, id int64, level domain.AlertLevel, quietNight bool) error {
+	return execAffecting(ctx, r.pool, "set user alerts", sqlUserSetAlerts, id, level.OrAll(), quietNight)
 }
 
 // GetByTelegramID implements domain.UserRepository.

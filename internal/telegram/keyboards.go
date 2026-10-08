@@ -19,6 +19,8 @@ const (
 	markOn = "✅"
 	// journalMark marks the alerts a solar station journals only.
 	journalMark = "📓"
+	// markPart marks a group of switches some of which are on.
+	markPart = "🔸"
 	// markOff is a box, not ❌: a cross reads as an error or a deletion.
 	markOff = "⬜"
 )

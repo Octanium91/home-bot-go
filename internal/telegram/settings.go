@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -14,24 +15,69 @@ import (
 )
 
 // settings.go implements /settings: an inline menu ("set:" callbacks) whose
-// leaves either open a picker (language, currency), toggle a meter of the
-// home or start a one-value textInput dialogue (settings_* states).
-// Inverter settings live in inverters.go ("inv:" callbacks) and are reached
-// through the "Inverters" button; the photo readers in settings_ocr.go
-// ("set:ocr").
+// buttons show what they set; their leaves open a picker (language, time
+// zone, hour, currency), toggle a meter of the home or start a one-value
+// textInput dialogue (settings_* states), and come back to where they were
+// opened from. What is set once lives in 🧰 More (the address, the
+// utilities line, photo recognition, the history, the bot itself, the
+// reset). Inverter settings live in inverters.go ("inv:" callbacks); the
+// photo readers in settings_ocr.go ("set:ocr"); what each person sets for
+// themselves in settings_me.go ("me:").
 
-// cmdSettings shows the settings menu as a new message.
+// commonZones are the time zones offered as buttons.
+var commonZones = []string{"Europe/Kyiv", "Europe/Warsaw", "Europe/Berlin", "Europe/London"}
+
+// commonHours are the reminder hours offered as buttons.
+var commonHours = []int{8, 9, 10, 12, 18, 20}
+
+// cmdSettings shows the settings of the caller as a new message.
 func (b *Bot) cmdSettings(ctx context.Context, c *call) {
-	text, kb := b.settingsMenu(ctx, c)
+	text, kb := b.settingsScreen(ctx, c)
 	b.reply(ctx, c, text, kb)
 }
 
-// settingsMenu renders the summary of the current settings and the menu.
+// settingsMenu renders the owner's settings: one button per thing, each
+// showing what it is set to.
 func (b *Bot) settingsMenu(ctx context.Context, c *call) (string, *models.InlineKeyboardMarkup) {
 	lang := c.lang
 	st, err := b.deps.Home.Settings(ctx, c.home.ID)
 	if err != nil {
 		b.log.Error("telegram: load settings", "user", c.home.ID, "err", err)
+		return b.t(lang, "core.error_generic"), nil
+	}
+	inverters := 0
+	if invs, err := b.deps.Inverters.List(ctx, c.home.ID); err == nil {
+		inverters = len(invs)
+	}
+	rent := b.t(lang, "bot.settings.btn_rent_none")
+	if st.RentEnabled {
+		rent = b.t(lang, "bot.settings.btn_rent", map[string]any{"Rent": st.Rent().Format(lang), "Day": st.RentDay})
+	}
+	meters := b.t(lang, "bot.settings.btn_meters_none")
+	if len(st.Meters) > 0 {
+		meters = b.t(lang, "bot.settings.btn_meters", map[string]any{"Day": st.MeterDay})
+	}
+	rows := [][]models.InlineKeyboardButton{
+		row(btn(rent, cbSet+"rent")),
+		row(btn(meters, cbSet+"meters")),
+		row(btn(b.t(lang, "bot.settings.btn_hour", map[string]any{"Hour": st.NotifyHour}), cbSet+"hour")),
+		row(btn(b.t(lang, "bot.settings.btn_inverters", map[string]any{"Count": inverters}), cbSet+"inv")),
+		row(btn(b.alertsButton(c), cbMe+"alerts")),
+		row(btn(b.t(lang, "bot.settings.btn_users"), cbUsers+"list")),
+		row(btn(languageName(lang), cbSet+"lang"), btn("🕒 "+c.home.Timezone, cbSet+"tz")),
+		row(btn(b.t(lang, "bot.settings.btn_more"), cbSet+"more")),
+		row(btn(b.t(lang, "bot.settings.btn_close"), cbSet+"close")),
+	}
+	return b.t(lang, "bot.settings.summary"), keyboard(rows...)
+}
+
+// moreMenu renders what is set once: the address, the utilities line of
+// the home status, photo recognition, the history kept, the build, the
+// settings of the bot itself and the reset.
+func (b *Bot) moreMenu(ctx context.Context, c *call) (string, *models.InlineKeyboardMarkup) {
+	lang := c.lang
+	st, err := b.deps.Home.Settings(ctx, c.home.ID)
+	if err != nil {
 		return b.t(lang, "core.error_generic"), nil
 	}
 	location := b.t(lang, "bot.settings.location_none")
@@ -40,48 +86,76 @@ func (b *Bot) settingsMenu(ctx context.Context, c *call) (string, *models.Inline
 	} else if !errors.Is(err, domain.ErrNotFound) {
 		b.log.Warn("telegram: load location", "user", c.home.ID, "err", err)
 	}
-	inverters := 0
-	if invs, err := b.deps.Inverters.List(ctx, c.home.ID); err == nil {
-		inverters = len(invs)
-	}
-	rentLine := b.t(lang, "bot.settings.rent_none", map[string]any{"Currency": string(st.RentCurrency)})
-	if st.RentEnabled {
-		rentLine = b.t(lang, "bot.settings.rent_line", map[string]any{
-			"Rent": st.Rent().Format(lang), "RentDay": st.RentDay, "RentRemind": st.RentRemindDays,
-		})
-	}
-	text := b.t(lang, "bot.settings.summary", map[string]any{
-		"Language":    languageName(lang),
-		"Timezone":    c.home.Timezone,
-		"Location":    location,
-		"RentLine":    rentLine,
-		"Utilities":   onOff(st.UtilitiesEnabled),
-		"MeterDay":    st.MeterDay,
-		"MeterRemind": st.MeterRemindDays,
-		"NotifyHour":  st.NotifyHour,
-		"Inverters":   inverters,
-		"History":     st.HistoryMonths,
-		"Meters":      b.meterList(lang, st.Meters),
-		"OCR":         b.ocrSummary(lang, st),
-	})
 	rows := [][]models.InlineKeyboardButton{
-		row(btn(b.t(lang, "bot.settings.btn_language"), cbSet+"lang"),
-			btn(b.t(lang, "bot.settings.btn_tz"), cbSet+"tz")),
-		row(btn(b.t(lang, "bot.settings.btn_location"), cbSet+"location"),
-			btn(b.t(lang, "bot.settings.btn_hour"), cbSet+"hour")),
-		row(btn(b.t(lang, "bot.settings.btn_rent"), cbSet+"rent"),
-			btn(b.t(lang, "bot.settings.btn_meters"), cbSet+"meters")),
-		row(btn(b.t(lang, "bot.settings.btn_inverters"), cbSet+"inv"),
-			btn(b.t(lang, "bot.settings.btn_history"), cbSet+"history")),
-		row(btn(b.t(lang, "bot.settings.btn_ocr"), cbSet+"ocr")),
+		row(btn(b.t(lang, "bot.settings.btn_location"), cbSet+"location")),
 		row(toggleButton(st.UtilitiesEnabled, b.t(lang, "bot.settings.btn_utilities"), cbSet+"utilities")),
+		row(btn(b.t(lang, "bot.settings.btn_ocr", map[string]any{"Readers": b.ocrSummary(lang, st)}), cbSet+"ocr")),
+		row(btn(b.t(lang, "bot.settings.btn_history", map[string]any{"Months": st.HistoryMonths}), cbSet+"history")),
+		row(btn(b.t(lang, "bot.help.btn_about"), cbHelp+"about")),
 	}
-	rows = append(rows, row(btn(b.t(lang, "bot.settings.btn_users"), cbUsers+"list")))
 	if b.deps.Settings != nil {
 		rows = append(rows, row(btn(b.t(lang, "bot.settings.btn_bot"), cbSet+"bot")))
 	}
-	rows = append(rows, row(btn(b.t(lang, "bot.settings.btn_close"), cbSet+"close")))
-	return text, keyboard(rows...)
+	rows = append(rows, row(btn(b.t(lang, "bot.settings.btn_reset"), cbSet+"reset")), b.backRow(lang, cbSet+"menu"))
+	return b.t(lang, "bot.settings.more_title", map[string]any{"Location": location}), keyboard(rows...)
+}
+
+// hourMenu offers the common reminder hours, the current one ticked, and a
+// typed one.
+func (b *Bot) hourMenu(ctx context.Context, c *call) (string, *models.InlineKeyboardMarkup) {
+	lang := c.lang
+	cur := -1
+	if st, err := b.deps.Home.Settings(ctx, c.home.ID); err == nil {
+		cur = st.NotifyHour
+	}
+	var hours []models.InlineKeyboardButton
+	for _, h := range commonHours {
+		label := strconv.Itoa(h) + ":00"
+		if h == cur {
+			label = markOn + " " + label
+		}
+		hours = append(hours, btn(label, cbSet+"hour:"+strconv.Itoa(h)))
+	}
+	return b.t(lang, "bot.settings.hour_title"), keyboard(hours[:3], hours[3:],
+		row(btn(b.t(lang, "bot.settings.btn_other_hour"), cbSet+"hour:other")),
+		b.backRow(lang, cbSet+"menu"))
+}
+
+// tzMenu offers the common time zones, the current one ticked, and a typed
+// one.
+func (b *Bot) tzMenu(c *call) (string, *models.InlineKeyboardMarkup) {
+	lang := c.lang
+	var rows [][]models.InlineKeyboardButton
+	for _, z := range commonZones {
+		label := z
+		if z == c.home.Timezone {
+			label = markOn + " " + z
+		}
+		rows = append(rows, row(btn(label, cbSet+"tz:"+z)))
+	}
+	rows = append(rows, row(btn(b.t(lang, "bot.settings.btn_other_tz"), cbSet+"tz:other")), b.backRow(lang, cbSet+"menu"))
+	return b.t(lang, "bot.settings.tz_title", map[string]any{"Zone": c.home.Timezone}), keyboard(rows...)
+}
+
+// setTimezone changes the time zone of the home and of its people, whose
+// reminders and quiet nights follow it.
+func (b *Bot) setTimezone(ctx context.Context, c *call, tz string) error {
+	if err := b.deps.Home.SetTimezone(ctx, c.home, tz); err != nil {
+		return err
+	}
+	people, err := b.deps.Home.Members(ctx, c.home.ID, false)
+	if err != nil {
+		b.log.Warn("telegram: load the people for the time zone", "home", c.home.ID, "err", err)
+		return nil
+	}
+	for _, m := range people {
+		if m.ID != c.home.ID && m.Timezone != c.home.Timezone {
+			if err := b.deps.Home.SetTimezone(ctx, m, c.home.Timezone); err != nil {
+				b.log.Warn("telegram: set the time zone of a member", "member", m.ID, "err", err)
+			}
+		}
+	}
+	return nil
 }
 
 // meterList names the meters of the home ("⚡ Electricity, 💧 Cold water"),
@@ -178,10 +252,46 @@ func (b *Bot) cbSettings(ctx context.Context, c *call, arg string) {
 		show(b.t(lang, "core.cancelled"), nil)
 	case "lang":
 		show(b.t(lang, "bot.lang.choose"), languageKeyboard(cbLang))
+	case "more":
+		show(b.moreMenu(ctx, c))
+	case "reset":
+		b.answer(ctx, c, "", false)
+		b.cmdReset(ctx, c)
 	case "tz":
-		b.startInput(ctx, c, stSettingsTimezone, nil)
+		switch z := strings.Join(parts[1:], ":"); z {
+		case "":
+			show(b.tzMenu(c))
+		case "other":
+			b.startInput(ctx, c, stSettingsTimezone, nil)
+		default:
+			if err := b.setTimezone(ctx, c, z); err != nil {
+				b.reportError(ctx, c, err)
+				return
+			}
+			b.answer(ctx, c, b.t(lang, "bot.settings.saved"), false)
+			text, kb := b.settingsMenu(ctx, c)
+			b.edit(ctx, c, text, kb)
+		}
 	case "hour":
-		b.startInput(ctx, c, stSettingsNotifyHour, nil)
+		switch arg := part(parts, 1); arg {
+		case "":
+			show(b.hourMenu(ctx, c))
+		case "other":
+			b.startInput(ctx, c, stSettingsNotifyHour, nil)
+		default:
+			h, err := strconv.Atoi(arg)
+			if err != nil || h < 0 || h > 23 {
+				b.answer(ctx, c, b.t(lang, "core.invalid_choice"), false)
+				return
+			}
+			if err := b.updateSettings(ctx, c, func(st *domain.HomeSettings) { st.NotifyHour = h }); err != nil {
+				b.reportError(ctx, c, err)
+				return
+			}
+			b.answer(ctx, c, b.t(lang, "bot.settings.saved"), false)
+			text, kb := b.settingsMenu(ctx, c)
+			b.edit(ctx, c, text, kb)
+		}
 	case "history":
 		b.startInput(ctx, c, stSettingsHistory, nil)
 	case "location":
@@ -270,7 +380,7 @@ func (b *Bot) cbSettings(ctx context.Context, c *call, arg string) {
 			return
 		}
 		b.answer(ctx, c, b.t(lang, "bot.settings.saved"), false)
-		show(b.settingsMenu(ctx, c))
+		show(b.moreMenu(ctx, c))
 	case "inv":
 		show(b.inverterList(ctx, c))
 	case "bot":
@@ -297,6 +407,19 @@ func (b *Bot) updateSettings(ctx context.Context, c *call, fn func(*domain.HomeS
 // settingsSaved confirms a change and shows the settings menu again.
 func (b *Bot) settingsSaved(ctx context.Context, c *call, _ *fsm.Session) {
 	text, kb := b.settingsMenu(ctx, c)
+	b.reply(ctx, c, b.t(c.lang, "bot.settings.saved")+"\n\n"+text, kb)
+}
+
+// metersSaved confirms a change of the meter readings and shows their menu
+// again.
+func (b *Bot) metersSaved(ctx context.Context, c *call, _ *fsm.Session) {
+	text, kb := b.metersMenu(ctx, c)
+	b.reply(ctx, c, b.t(c.lang, "bot.settings.saved")+"\n\n"+text, kb)
+}
+
+// moreSaved confirms a change of 🧰 More and shows it again.
+func (b *Bot) moreSaved(ctx context.Context, c *call, _ *fsm.Session) {
+	text, kb := b.moreMenu(ctx, c)
 	b.reply(ctx, c, b.t(c.lang, "bot.settings.saved")+"\n\n"+text, kb)
 }
 
@@ -355,7 +478,7 @@ func (b *Bot) registerSettingsStates() {
 				}
 			})
 		},
-		done: b.settingsSaved,
+		done: b.rentSaved,
 	})
 	// The rent switched on: its amount, due day and reminder, saved together
 	// at the end (the service notes since when the rent is followed).
@@ -406,22 +529,22 @@ func (b *Bot) registerSettingsStates() {
 	b.registerTextInput(stSettingsRentDay, textInput{
 		prompt: b.settingsPrompt("bot.settings.prompt.rent_day"),
 		apply:  b.intSetting(1, 31, service.ReasonRentDay, func(st *domain.HomeSettings, n int) { st.RentDay = n }),
-		done:   b.settingsSaved,
+		done:   b.rentSaved,
 	})
 	b.registerTextInput(stSettingsRentRemind, textInput{
 		prompt: b.settingsPrompt("bot.settings.prompt.rent_remind"),
 		apply:  b.intSetting(0, 28, service.ReasonRentRemindDays, func(st *domain.HomeSettings, n int) { st.RentRemindDays = n }),
-		done:   b.settingsSaved,
+		done:   b.rentSaved,
 	})
 	b.registerTextInput(stSettingsMeterDay, textInput{
 		prompt: b.settingsPrompt("bot.settings.prompt.meter_day"),
 		apply:  b.intSetting(1, 31, service.ReasonMeterDay, func(st *domain.HomeSettings, n int) { st.MeterDay = n }),
-		done:   b.settingsSaved,
+		done:   b.metersSaved,
 	})
 	b.registerTextInput(stSettingsMeterRemind, textInput{
 		prompt: b.settingsPrompt("bot.settings.prompt.meter_remind"),
 		apply:  b.intSetting(0, 28, service.ReasonMeterRemindDays, func(st *domain.HomeSettings, n int) { st.MeterRemindDays = n }),
-		done:   b.settingsSaved,
+		done:   b.metersSaved,
 	})
 	b.registerTextInput(stSettingsNotifyHour, textInput{
 		prompt: b.settingsPrompt("bot.settings.prompt.hour"),
@@ -432,12 +555,12 @@ func (b *Bot) registerSettingsStates() {
 		prompt: b.settingsPrompt("bot.settings.prompt.history"),
 		apply: b.intSetting(domain.MinHistoryMonths, domain.MaxHistoryMonths, service.ReasonHistoryMonths,
 			func(st *domain.HomeSettings, n int) { st.HistoryMonths = n }),
-		done: b.settingsSaved,
+		done: b.moreSaved,
 	})
 	b.registerTextInput(stSettingsTimezone, textInput{
 		prompt: b.settingsPrompt("bot.settings.prompt.tz"),
 		apply: func(ctx context.Context, c *call, _ *fsm.Session, text string) error {
-			return b.deps.Home.SetTimezone(ctx, c.home, text)
+			return b.setTimezone(ctx, c, text)
 		},
 		done: b.settingsSaved,
 	})
@@ -459,7 +582,7 @@ func (b *Bot) registerSettingsStates() {
 		apply: func(ctx context.Context, c *call, s *fsm.Session, text string) error {
 			return b.deps.Home.SaveLocation(ctx, c.home.ID, s.String(keyCity), text)
 		},
-		done: b.settingsSaved,
+		done: b.moreSaved,
 	})
 	b.registerOCRStates()
 	b.registerBotSettingsStates()

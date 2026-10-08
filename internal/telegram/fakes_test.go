@@ -218,6 +218,18 @@ func (r *memUsers) SetRole(_ context.Context, id int64, role domain.Role) error 
 	return r.member(id, func(u *domain.User) { u.Role = role })
 }
 
+func (r *memUsers) SetAlerts(_ context.Context, id int64, level domain.AlertLevel, quiet bool) error {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	for _, u := range r.db.users {
+		if u.ID == id {
+			u.Alerts, u.QuietNight = level, quiet
+			return nil
+		}
+	}
+	return domain.ErrNotFound
+}
+
 func (r *memUsers) SetBlocked(_ context.Context, id int64, blocked bool) error {
 	return r.member(id, func(u *domain.User) { u.Blocked = blocked })
 }

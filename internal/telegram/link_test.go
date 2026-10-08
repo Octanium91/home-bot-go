@@ -317,12 +317,12 @@ func TestLinkKeepsNotificationsUntilTelegramAnswers(t *testing.T) {
 	if lb.link.offline() || len(msgs) != 2 {
 		t.Fatalf("online again: offline=%v, %d messages, want the digest and the reminder", lb.link.offline(), len(msgs))
 	}
-	want := "🟢 Бот знову на зв'язку.\n" +
-		"📵 Не було зв'язку з Telegram: 14:00 – 15:30 (1 год 30 хв).\n\n" +
-		"Що відбувалося за цей час:\n" +
+	want := "🟢 Зв'язок відновлено.\n" +
+		"📵 У бота не було інтернету: 14:00 – 15:30 (1 год 30 хв).\n\n" +
+		"Що було за цей час:\n" +
 		"14:00 ⚡ Зникла мережа\n" +
 		"14:10 🔋 Працює від батареї"
-	if msgs[0].text != want || msgs[0].inlineData() != nil {
+	if msgs[0].text != want || !msgs[0].hasButton(cbHomePrefix+"new") {
 		t.Errorf("digest =\n%s\nbuttons %v\nwant\n%s", msgs[0].text, msgs[0].inlineData(), want)
 	}
 	if !strings.HasPrefix(msgs[1].text, "🕓 14:10, надіслано із запізненням:\n💰 Нагадування") || !msgs[1].hasButton(domain.CBRentPaid+"2026-03") {
@@ -363,12 +363,23 @@ func TestRecordStartupReportsDowntimeWithLastReadings(t *testing.T) {
 	if !lb.outages.heartbeat.Equal(lb.clock) {
 		t.Errorf("heartbeat = %v, want renewed at %v", lb.outages.heartbeat, lb.clock)
 	}
+	// What the home is like now follows, with the home status a tap away.
+	now := lb.clock
+	lb.mon.states[inv.ID] = &domain.InverterState{InverterID: inv.ID, Online: true, LastSeenAt: &now,
+		Last: &domain.Telemetry{TakenAt: now, GridPresent: true, BatterySOC: 60}}
 	lb.checkLink(ctx)
-	want := "🟢 Бот знову на зв'язку.\n" +
-		"🔌 Бот не працював: 11:00 – 14:00 (3 год).\n" +
-		"Останні дані від Garage перед цим (10:55): мережі немає, батарея 4%."
-	if got := lb.api.last().text; got != want {
-		t.Errorf("digest =\n%s\nwant\n%s", got, want)
+	want := "🟢 Зв'язок відновлено.\n" +
+		"🔌 Бот був вимкнений: 11:00 – 14:00 (3 год).\n" +
+		"Останнє перед цим (10:55, Garage): світла не було, батарея 4%.\n\n" +
+		"Зараз: 🟢 світло є, батарея 60%."
+	digest := lb.api.last()
+	if digest.text != want || !digest.hasButton(cbHomePrefix+"new") {
+		t.Errorf("digest =\n%s\n%v\nwant\n%s", digest.text, digest.inlineData(), want)
+	}
+	n := len(lb.api.all())
+	lb.press(t, digest.messageID, cbHomePrefix+"new")
+	if home := lb.api.last(); len(lb.api.all()) != n+1 || home.edit || !strings.HasPrefix(home.text, "🏠 Дім · ") {
+		t.Errorf("the home status from the digest = %+v", home)
 	}
 	entries := lb.journal.recorded()
 	if len(entries) != 1 || entries[0].Type != domain.EntryBotDown || entries[0].Details["minutes"] != 180 ||
@@ -403,9 +414,9 @@ func TestRecordStartupContinuesOfflineOutage(t *testing.T) {
 		t.Fatalf("before the first probe: %d attempts, %d kept; want 0 and 1", lb.api.attempts(), lb.outbox.len())
 	}
 	lb.checkLink(ctx)
-	want := "🟢 Бот знову на зв'язку.\n" +
-		"📵 Не було зв'язку з Telegram: 13:00 – 14:00 (1 год).\n\n" +
-		"Що відбувалося за цей час:\n" +
+	want := "🟢 Зв'язок відновлено.\n" +
+		"📵 У бота не було інтернету: 13:00 – 14:00 (1 год).\n\n" +
+		"Що було за цей час:\n" +
 		"14:00 ⚡ Зникла мережа"
 	if got := lb.api.last().text; got != want {
 		t.Errorf("digest =\n%s\nwant\n%s", got, want)
@@ -451,7 +462,7 @@ func TestFlushKeepsWhatCouldNotBeDelivered(t *testing.T) {
 	}
 	lb.api.fail(nil, nil)
 	lb.checkLink(ctx)
-	if got := lb.api.last().text; !strings.Contains(got, "Не було зв'язку з Telegram") || !strings.Contains(got, "⚡ Зникла мережа") || lb.outbox.len() != 0 {
+	if got := lb.api.last().text; !strings.Contains(got, "У бота не було інтернету") || !strings.Contains(got, "⚡ Зникла мережа") || lb.outbox.len() != 0 {
 		t.Errorf("digest after the retry = %q, kept=%d", got, lb.outbox.len())
 	}
 }
@@ -660,9 +671,9 @@ func TestRecordStartupEndsOfflineAtTheDowntime(t *testing.T) {
 		t.Error("the offline outage goes on after the downtime")
 	}
 	lb.checkLink(ctx)
-	want := "🟢 Бот знову на зв'язку.\n" +
-		"📵 Не було зв'язку з Telegram: 11:00 – 12:00 (1 год).\n" +
-		"🔌 Бот не працював: 12:00 – 14:00 (2 год)."
+	want := "🟢 Зв'язок відновлено.\n" +
+		"📵 У бота не було інтернету: 11:00 – 12:00 (1 год).\n" +
+		"🔌 Бот був вимкнений: 12:00 – 14:00 (2 год)."
 	if got := lb.api.last().text; got != want {
 		t.Errorf("digest =\n%s\nwant\n%s", got, want)
 	}

@@ -35,10 +35,10 @@ func TestMonitor_RunPollsPersistsAndNotifies(t *testing.T) {
 		t.Errorf("chat = %d, want 4242", msgs[0].chatID)
 	}
 	// Alerts carry only the trigger line; the status is behind the button.
-	if msgs[0].text != "⚡ Зникла мережа, Garage перейшов на батарею. Батарея 80%, навантаження 800 Вт." {
+	if msgs[0].text != "🔴 Зникло світло, дім працює від батареї: 80%, споживання 800 Вт · Garage" {
 		t.Errorf("alert = %q", msgs[0].text)
 	}
-	if b := msgs[0].buttons; len(b) != 1 || len(b[0]) != 1 || b[0][0].Data != "inv:status:1" || b[0][0].Text != "📊 Стан" {
+	if b := msgs[0].buttons; len(b) != 1 || len(b[0]) != 1 || b[0][0].Data != "inv:status:1" || b[0][0].Text != "📊 Що зараз" {
 		t.Errorf("buttons = %v", b)
 	}
 
@@ -129,7 +129,7 @@ func TestMonitor_AlertToggleOff(t *testing.T) {
 		}
 	}
 	msgs := h.notifier.messages()
-	if len(msgs) != 1 || !strings.HasPrefix(msgs[0].text, "🔋 Garage switched to battery power.") {
+	if len(msgs) != 1 || !strings.HasPrefix(msgs[0].text, "🔋 The house runs on the battery:") {
 		t.Errorf("messages = %+v", msgs)
 	}
 }
@@ -156,7 +156,7 @@ func TestMonitor_NotifierErrorDoesNotStopPoller(t *testing.T) {
 	drv.reset(readResult{t: sample(battery(300))})
 	waitFor(t, waitTimeout, "recovery events stored", func() bool { return len(h.events.list()) >= 4 })
 	// The charging that comes with the grid's return is journaled only.
-	if msgs := h.notifier.messages(); len(msgs) != 1 || !strings.HasPrefix(msgs[0].text, "✅ Grid restored at Garage after") {
+	if msgs := h.notifier.messages(); len(msgs) != 1 || !strings.HasPrefix(msgs[0].text, "🟢 Power is back") {
 		t.Errorf("recovery messages = %+v", msgs)
 	}
 	if ev := h.events.list()[3]; ev.Type != domain.EventChargingStarted || ev.Notified {
@@ -174,7 +174,7 @@ func TestMonitor_OfflineBackoffAndReconnect(t *testing.T) {
 
 	waitFor(t, waitTimeout, "offline event", func() bool { return countType(h.events.list(), domain.EventOffline) == 1 })
 	waitFor(t, waitTimeout, "offline alert", func() bool { return len(h.notifier.messages()) >= 1 })
-	if msg := h.notifier.messages()[0].text; !strings.HasPrefix(msg, "🔴 Garage is not responding: read telemetry: dial tcp: i/o timeout") {
+	if msg := h.notifier.messages()[0].text; !strings.HasPrefix(msg, "🟠 The inverter has not answered for") {
 		t.Errorf("offline alert = %q", msg)
 	}
 	st, _ := h.mon.State(1)
@@ -199,7 +199,7 @@ func TestMonitor_OfflineBackoffAndReconnect(t *testing.T) {
 	if got := countType(h.events.list(), domain.EventOffline); got != 1 {
 		t.Errorf("offline fired %d times, want exactly once", got)
 	}
-	if len(h.notifier.messages()) < 2 || !strings.HasPrefix(h.notifier.messages()[1].text, "🟢 Garage is online again.") {
+	if len(h.notifier.messages()) < 2 || !strings.HasPrefix(h.notifier.messages()[1].text, "🟢 The inverter answers again.") {
 		t.Errorf("online alert missing: %+v", h.notifier.messages())
 	}
 }
@@ -242,7 +242,7 @@ func TestPoller_NextDelayBackoff(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, domain.MonitorConfig{PollInterval: tc.poll, OfflineAfterErrors: 3})
+			h := newHarness(t, domain.MonitorConfig{PollInterval: tc.poll, OfflineAfterErrors: 3, OfflineAlertAfter: time.Millisecond})
 			p := newPoller(h.mon, testInverter())
 			p.state.ConsecutiveErrors = tc.errs
 			if got := p.nextDelay(); got != tc.want {
@@ -552,9 +552,9 @@ func TestMonitor_OutageMessages(t *testing.T) {
 		texts = append(texts, m.text)
 	}
 	wantTexts := []string{
-		"⚡ Grid lost, Garage switched to the battery. Battery 100%, load 805 W.",
-		"✅ Grid restored at Garage after less than a minute without power. Battery 98%.",
-		"✅ Battery fully charged at Garage (100%).",
+		"🔴 Power is out, the house runs on the battery: 100%, using 805 W · Garage",
+		"🟢 Power is back (out for less than a minute). Battery 98% · Garage",
+		"🔋 The battery is full · Garage",
 	}
 	if !reflect.DeepEqual(texts, wantTexts) {
 		t.Errorf("messages = %q, want %q", texts, wantTexts)
@@ -577,8 +577,8 @@ func TestMonitor_ChargingWithoutTheGridIsTold(t *testing.T) {
 
 	waitFor(t, waitTimeout, "events stored", func() bool { return len(h.events.list()) >= 4 })
 	msgs := h.notifier.messages()
-	if len(msgs) != 3 || !strings.HasPrefix(msgs[1].text, "🔌 Battery charging started at Garage: 80%, 1200 W (grid off") ||
-		!strings.HasPrefix(msgs[2].text, "⛽ Generator started at Garage") {
+	if len(msgs) != 3 || !strings.HasPrefix(msgs[1].text, "🔌 The battery is charging: 80%, +1200 W") ||
+		!strings.HasPrefix(msgs[2].text, "⛽ The generator started") {
 		t.Errorf("messages = %+v", msgs)
 	}
 }
@@ -615,9 +615,9 @@ func TestMonitor_SolarStationKeepsTheDayQuiet(t *testing.T) {
 
 	waitFor(t, waitTimeout, "events stored", func() bool { return len(h.events.list()) >= 9 })
 	want := []string{
-		"⚡ Grid lost, Garage switched to the battery. Battery 100%, load 800 W.",
-		"🪫 Battery low at Garage: 20% (threshold 30%).",
-		"✅ Grid restored at Garage after less than a minute without power. Battery 20%.",
+		"🔴 Power is out, the house runs on the battery: 100%, using 800 W · Garage",
+		"🪫 The battery is almost flat: 20% (limit 30%). If the power is out, switch off what you can · Garage",
+		"🟢 Power is back (out for less than a minute). Battery 20% · Garage",
 	}
 	if got := h.texts(); !reflect.DeepEqual(got, want) {
 		t.Errorf("messages = %q, want %q", got, want)
@@ -643,9 +643,9 @@ func TestMonitor_AutoModeTurnsSolar(t *testing.T) {
 
 	waitFor(t, waitTimeout, "events stored", func() bool { return len(h.events.list()) >= 4 })
 	got := h.texts()
-	if len(got) != 3 || !strings.HasPrefix(got[0], "🔌 Battery charging started at Garage") ||
-		got[1] != "☀️ Solar generation started at Garage: 1800 W." ||
-		!strings.HasPrefix(got[2], "☀️ Garage: solar generation appeared, 2500 W. Auto mode counts the inverter as a solar station now") {
+	if len(got) != 3 || !strings.HasPrefix(got[0], "🔌 The battery is charging") ||
+		got[1] != "☀️ The sun gives 1800 W · Garage" ||
+		!strings.HasPrefix(got[2], "☀️ The inverter has solar panels (2500 W)") {
 		t.Errorf("messages = %q", got)
 	}
 	if st, _ := h.mon.State(1); st == nil || !st.Solar {
@@ -671,8 +671,8 @@ func TestMonitor_BackupModeTellsTheSun(t *testing.T) {
 
 	waitFor(t, waitTimeout, "events stored", func() bool { return len(h.events.list()) >= 2 })
 	want := []string{
-		"🔌 Battery charging started at Garage: 55%, 1200 W (grid on, solar 1800 W).",
-		"☀️ Solar generation started at Garage: 1800 W.",
+		"🔌 The battery is charging: 55%, +1200 W · Garage",
+		"☀️ The sun gives 1800 W · Garage",
 	}
 	if got := h.texts(); !reflect.DeepEqual(got, want) {
 		t.Errorf("messages = %q, want %q", got, want)

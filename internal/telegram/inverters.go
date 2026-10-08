@@ -17,8 +17,13 @@ import (
 //
 //	inv:list                 list of inverters (+ rescan)
 //	inv:rescan               start the /rescan dialogue
-//	inv:menu:<id>            submenu of one inverter
-//	inv:alerts:<id>          alert toggles
+//	inv:menu:<id>            submenu of one inverter: what it is for, the
+//	                         battery threshold, the alerts, the name
+//	inv:tech:<id>            its technical data: the power, the overheat
+//	                         threshold, pausing and deleting it
+//	inv:alerts:<id>          the alerts in groups (alertGroups)
+//	inv:ag:<id>:<group>      switch a group on or off
+//	inv:alertsall:<id>       every alert toggle
 //	inv:alert:<id>:<event>   flip one toggle
 //	inv:mode:<id>            operating mode, inv:mode:<mode>:<id> sets it
 //	inv:edit:<field>:<id>    start a text input (name|power|threshold|overheat)
@@ -56,8 +61,62 @@ func (b *Bot) inverterList(ctx context.Context, c *call) (string, *models.Inline
 	return text, keyboard(rows...)
 }
 
-// inverterMenu renders the details and actions of one inverter.
-func (b *Bot) inverterMenu(c *call, inv *domain.Inverter) (string, *models.InlineKeyboardMarkup) {
+// alertGroups gather the alerts people think of as one thing, switched on
+// and off together on the alerts screen ("bot.invset.group.<key>").
+var alertGroups = []struct {
+	key    string
+	events []domain.EventType
+}{
+	{"power", []domain.EventType{domain.EventGridLost, domain.EventGridRestored, domain.EventOnBattery}},
+	{"battery", []domain.EventType{domain.EventBatteryLow, domain.EventBatteryDrain}},
+	{"charging", []domain.EventType{domain.EventChargingStarted, domain.EventBatteryFull}},
+	{"sun", []domain.EventType{domain.EventPVStarted, domain.EventPVStopped}},
+	{"overload", []domain.EventType{domain.EventOverheat, domain.EventFullLoad}},
+	{"link", []domain.EventType{domain.EventOffline, domain.EventOnline}},
+	{"generator", []domain.EventType{domain.EventGeneratorStarted}},
+}
+
+// inverterMenu renders what a household sets of one inverter: what it is
+// for, the battery threshold, the alerts and its name; the technical data
+// are a button away (inverterTech).
+func (b *Bot) inverterMenu(ctx context.Context, c *call, inv *domain.Inverter) (string, *models.InlineKeyboardMarkup) {
+	lang := c.lang
+	id := strconv.FormatInt(inv.ID, 10)
+	state := "bot.invset.state.paused"
+	if inv.Enabled {
+		state = "bot.invset.state.offline"
+		if st, ok := b.deps.Monitor.State(inv.ID); ok && st != nil && st.Online {
+			state = "bot.invset.state.online"
+		}
+	}
+	on, all := 0, len(domain.AllEvents)
+	if alerts, err := b.deps.Inverters.Alerts(ctx, c.home.ID, inv.ID); err == nil {
+		for _, e := range domain.AllEvents {
+			if v, ok := alerts[e]; !ok || v {
+				on++
+			}
+		}
+	}
+	mode := b.inverterModeLabel(lang, inv)
+	text := b.t(lang, "bot.invset.title", map[string]any{
+		"Name": inv.Name, "State": b.t(lang, state), "Mode": mode, "Threshold": inv.BatteryLowPct, "On": on, "All": all,
+	})
+	kb := keyboard(
+		row(btn(b.t(lang, "bot.invset.btn_status"), domain.CBInverterStatus+id),
+			btn(b.t(lang, "bot.invset.btn_alerts"), cbInv+"alerts:"+id)),
+		row(btn(b.t(lang, "bot.invset.btn_mode", map[string]any{"Mode": b.t(lang, "bot.invset.mode."+string(inv.ModeOrAuto()))}), cbInv+"mode:"+id)),
+		row(btn(b.t(lang, "bot.invset.btn_threshold", map[string]any{"Pct": inv.BatteryLowPct}), cbInv+"edit:threshold:"+id)),
+		row(btn(b.t(lang, "bot.invset.btn_rename"), cbInv+"edit:name:"+id)),
+		row(btn(b.t(lang, "bot.invset.btn_tech"), cbInv+"tech:"+id)),
+		row(btn(b.t(lang, "bot.invset.btn_list"), cbInv+"list")),
+	)
+	return text, kb
+}
+
+// inverterTech renders the technical data of an inverter and what changes
+// them: the rated power, the overheat threshold, pausing and deleting it
+// (each of those on a row of its own).
+func (b *Bot) inverterTech(c *call, inv *domain.Inverter) (string, *models.InlineKeyboardMarkup) {
 	lang := c.lang
 	id := strconv.FormatInt(inv.ID, 10)
 	rated := b.t(lang, "bot.invset.power_unknown")
@@ -71,10 +130,8 @@ func (b *Bot) inverterMenu(c *call, inv *domain.Inverter) (string, *models.Inlin
 		}
 		rated = b.t(lang, "bot.invset.rated_value", map[string]any{"Watts": inv.RatedPowerW, "Source": source})
 	}
-	enabled := b.t(lang, "core.on")
 	toggleLabel := b.t(lang, "bot.invset.btn_disable")
 	if !inv.Enabled {
-		enabled = b.t(lang, "core.off")
 		toggleLabel = b.t(lang, "bot.invset.btn_enable")
 	}
 	lastSeen := b.t(lang, "bot.invset.last_seen_never")
@@ -84,39 +141,24 @@ func (b *Bot) inverterMenu(c *call, inv *domain.Inverter) (string, *models.Inlin
 		t := inv.LastSeenAt.In(c.home.Location())
 		lastSeen = b.formatDate(lang, t) + " " + t.Format("15:04")
 	}
-	model := inv.Model
+	model, serial := inv.Model, inv.Serial
 	if model == "" {
 		model = "-"
 	}
-	serial := inv.Serial
 	if serial == "" {
 		serial = "-"
 	}
-	text := b.t(lang, "bot.invset.title", map[string]any{
-		"Name":      inv.Name,
-		"Model":     model,
-		"Serial":    serial,
-		"Address":   inv.Address(),
-		"Protocol":  b.protocolName(lang, inv.Protocol),
-		"Rated":     rated,
-		"Threshold": inv.BatteryLowPct,
-		"Overheat":  formatTemp(inv.OverheatTempC),
-		"Mode":      b.inverterModeLabel(lang, inv),
-		"Enabled":   enabled,
-		"LastSeen":  lastSeen,
+	text := b.t(lang, "bot.invset.tech_title", map[string]any{
+		"Name": inv.Name, "Model": model, "Serial": serial, "Address": inv.Address(), "Protocol": b.protocolName(lang, inv.Protocol),
+		"Rated": rated, "Overheat": formatTemp(inv.OverheatTempC), "LastSeen": lastSeen,
 	})
 	kb := keyboard(
-		row(btn(b.t(lang, "bot.invset.btn_alerts"), cbInv+"alerts:"+id),
-			btn(b.t(lang, "bot.invset.btn_status"), domain.CBInverterStatus+id)),
-		row(btn(b.t(lang, "bot.invset.btn_mode"), cbInv+"mode:"+id)),
-		row(btn(b.t(lang, "bot.invset.btn_rename"), cbInv+"edit:name:"+id),
-			btn(b.t(lang, "bot.invset.btn_power"), cbInv+"edit:power:"+id)),
-		row(btn(b.t(lang, "bot.invset.btn_threshold"), cbInv+"edit:threshold:"+id),
+		row(btn(b.t(lang, "bot.invset.btn_power"), cbInv+"edit:power:"+id),
 			btn(b.t(lang, "bot.invset.btn_overheat"), cbInv+"edit:overheat:"+id)),
 		row(btn(b.t(lang, "bot.invset.btn_refresh_power"), cbInv+"refresh:"+id)),
-		row(btn(toggleLabel, cbInv+"toggle:"+id),
-			btn(b.t(lang, "bot.invset.btn_delete"), cbInv+"del:"+id)),
-		row(btn(b.t(lang, "bot.invset.btn_list"), cbInv+"list")),
+		row(btn(toggleLabel, cbInv+"toggle:"+id)),
+		row(btn(b.t(lang, "bot.invset.btn_delete"), cbInv+"del:"+id)),
+		b.backRow(lang, cbInv+"menu:"+id),
 	)
 	return text, kb
 }
@@ -189,7 +231,7 @@ func (b *Bot) cbInverter(ctx context.Context, c *call, arg string) {
 		return
 	}
 	idPart := parts[len(parts)-1]
-	if parts[0] == "alert" && len(parts) == 3 {
+	if (parts[0] == "alert" || parts[0] == "ag") && len(parts) == 3 {
 		idPart = parts[1]
 	}
 	id, err := strconv.ParseInt(idPart, 10, 64)
@@ -206,9 +248,23 @@ func (b *Bot) cbInverter(ctx context.Context, c *call, arg string) {
 
 	switch parts[0] {
 	case "menu":
-		show(b.inverterMenu(c, inv))
+		show(b.inverterMenu(ctx, c, inv))
+	case "tech":
+		show(b.inverterTech(c, inv))
 	case "alerts":
+		b.showAlertGroups(ctx, c, inv)
+	case "alertsall":
 		b.showAlerts(ctx, c, inv)
+	case "ag":
+		if len(parts) != 3 {
+			invalid()
+			return
+		}
+		if err := b.toggleAlertGroup(ctx, c, inv, parts[2]); err != nil {
+			b.answer(ctx, c, b.errorMessage(lang, err), true)
+			return
+		}
+		b.showAlertGroups(ctx, c, inv)
 	case "mode":
 		if len(parts) == 2 {
 			show(b.modeMenu(lang, inv))
@@ -257,7 +313,7 @@ func (b *Bot) cbInverter(ctx context.Context, c *call, arg string) {
 		}
 		b.reloadMonitor(ctx, c)
 		b.answer(ctx, c, b.t(lang, "bot.invset.power_refreshed", map[string]any{"Watts": watts}), false)
-		b.showMenu(ctx, c, id)
+		b.showTech(ctx, c, id)
 	case "toggle":
 		if err := b.deps.Inverters.SetEnabled(ctx, c.home.ID, id, !inv.Enabled); err != nil {
 			b.answer(ctx, c, b.errorMessage(lang, err), true)
@@ -269,7 +325,7 @@ func (b *Bot) cbInverter(ctx context.Context, c *call, arg string) {
 			key = "bot.invset.disabled"
 		}
 		b.answer(ctx, c, b.t(lang, key), false)
-		b.showMenu(ctx, c, id)
+		b.showTech(ctx, c, id)
 	case "del":
 		if len(parts) == 3 && parts[1] == "yes" {
 			if err := b.deps.Inverters.Delete(ctx, c.home.ID, id); err != nil {
@@ -283,8 +339,11 @@ func (b *Bot) cbInverter(ctx context.Context, c *call, arg string) {
 			b.reply(ctx, c, text, kb)
 			return
 		}
-		show(b.t(lang, "bot.invset.delete_confirm", map[string]any{"Name": inv.Name}),
-			b.yesNoKeyboard(lang, cbInv+"del:yes:"+sid, cbInv+"menu:"+sid))
+		// The safe way back first, the gentler pause named in the text.
+		show(b.t(lang, "bot.invset.delete_confirm", map[string]any{"Name": inv.Name}), keyboard(
+			row(btn(b.t(lang, "bot.invset.btn_keep"), cbInv+"tech:"+sid)),
+			row(btn(b.t(lang, "bot.invset.btn_delete_yes"), cbInv+"del:yes:"+sid)),
+		))
 	default:
 		invalid()
 	}
@@ -297,8 +356,77 @@ func (b *Bot) showMenu(ctx context.Context, c *call, id int64) {
 		b.reportError(ctx, c, err)
 		return
 	}
-	text, kb := b.inverterMenu(c, inv)
+	text, kb := b.inverterMenu(ctx, c, inv)
 	b.edit(ctx, c, text, kb)
+}
+
+// showTech re-renders the technical data after a change.
+func (b *Bot) showTech(ctx context.Context, c *call, id int64) {
+	inv, err := b.deps.Inverters.Get(ctx, c.home.ID, id)
+	if err != nil {
+		b.reportError(ctx, c, err)
+		return
+	}
+	text, kb := b.inverterTech(c, inv)
+	b.edit(ctx, c, text, kb)
+}
+
+// showAlertGroups renders the alerts of an inverter in groups: ✅ all of a
+// group on, ⬜ all off, 🔸 some; every toggle a button away.
+func (b *Bot) showAlertGroups(ctx context.Context, c *call, inv *domain.Inverter) {
+	lang := c.lang
+	alerts, err := b.deps.Inverters.Alerts(ctx, c.home.ID, inv.ID)
+	if err != nil {
+		b.answer(ctx, c, b.errorMessage(lang, err), true)
+		return
+	}
+	sid := strconv.FormatInt(inv.ID, 10)
+	var rows [][]models.InlineKeyboardButton
+	for _, g := range alertGroups {
+		on := 0
+		for _, e := range g.events {
+			if v, ok := alerts[e]; !ok || v {
+				on++
+			}
+		}
+		mark := markPart
+		switch on {
+		case len(g.events):
+			mark = markOn
+		case 0:
+			mark = markOff
+		}
+		rows = append(rows, row(btn(mark+" "+b.t(lang, "bot.invset.group."+g.key), cbInv+"ag:"+sid+":"+g.key)))
+	}
+	rows = append(rows, row(btn(b.t(lang, "bot.invset.btn_alerts_all"), cbInv+"alertsall:"+sid)), b.backRow(lang, cbInv+"menu:"+sid))
+	b.answer(ctx, c, "", false)
+	b.edit(ctx, c, b.t(lang, "bot.invset.alerts_title", map[string]any{"Name": inv.Name}), keyboard(rows...))
+}
+
+// toggleAlertGroup switches the alerts of group key off when all of them are
+// on, on otherwise.
+func (b *Bot) toggleAlertGroup(ctx context.Context, c *call, inv *domain.Inverter, key string) error {
+	for _, g := range alertGroups {
+		if g.key != key {
+			continue
+		}
+		alerts, err := b.deps.Inverters.Alerts(ctx, c.home.ID, inv.ID)
+		if err != nil {
+			return err
+		}
+		all := true
+		for _, e := range g.events {
+			if v, ok := alerts[e]; ok && !v {
+				all = false
+			}
+		}
+		set := make(map[domain.EventType]bool, len(g.events))
+		for _, e := range g.events {
+			set[e] = !all
+		}
+		return b.deps.Inverters.SetAlerts(ctx, c.home.ID, inv.ID, set)
+	}
+	return &service.ValidationError{Reason: service.ReasonEvent}
 }
 
 // showAlerts renders the alert toggles of an inverter.
@@ -316,7 +444,7 @@ func (b *Bot) showAlerts(ctx context.Context, c *call, inv *domain.Inverter) {
 		title += "\n\n" + b.t(c.lang, "bot.invset.alerts_solar", map[string]any{"Mark": journalMark})
 	}
 	b.answer(ctx, c, "", false)
-	b.edit(ctx, c, title, b.alertsKeyboard(c.lang, alerts, solar, cbInv+"alert:"+sid+":", b.t(c.lang, "core.back"), cbInv+"menu:"+sid))
+	b.edit(ctx, c, title, b.alertsKeyboard(c.lang, alerts, solar, cbInv+"alert:"+sid+":", b.t(c.lang, "core.back"), cbInv+"alerts:"+sid))
 }
 
 // reloadMonitor asks the monitor to pick up changed inverter rows.
@@ -334,7 +462,9 @@ var inverterEditStates = map[string]fsm.State{
 	"overheat":  stSettingsInvOverheat,
 }
 
-// inverterSaved reloads the monitor and shows the inverter submenu again.
+// inverterSaved reloads the monitor and shows where the change came from
+// again: the technical data for the power and the overheat threshold, the
+// inverter submenu otherwise.
 func (b *Bot) inverterSaved(ctx context.Context, c *call, s *fsm.Session) {
 	b.reloadMonitor(ctx, c)
 	inv, err := b.deps.Inverters.Get(ctx, c.home.ID, s.Int64(keyInvID))
@@ -342,7 +472,10 @@ func (b *Bot) inverterSaved(ctx context.Context, c *call, s *fsm.Session) {
 		b.reportError(ctx, c, err)
 		return
 	}
-	text, kb := b.inverterMenu(c, inv)
+	text, kb := b.inverterMenu(ctx, c, inv)
+	if s.State == stSettingsInvPower || s.State == stSettingsInvOverheat {
+		text, kb = b.inverterTech(c, inv)
+	}
 	b.reply(ctx, c, b.t(c.lang, "bot.settings.saved")+"\n\n"+text, kb)
 }
 

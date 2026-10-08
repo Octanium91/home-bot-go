@@ -131,7 +131,7 @@ func TestOnboardingOwnedHome(t *testing.T) {
 	}
 	tb.text(t, "/status")
 	status := tb.api.last().text
-	if strings.Contains(status, "Rent") || strings.Contains(status, "Meter readings") || !strings.Contains(status, "🧾 Utilities for February 2026") {
+	if strings.Contains(status, "Rent") || strings.Contains(status, "Meter readings") || !strings.Contains(status, "🧾 Utilities for February") {
 		t.Errorf("home status of an owned home without meters:\n%s", status)
 	}
 }
@@ -188,7 +188,7 @@ func TestPayUtilitiesTotal(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
 	tb.text(t, "/status")
-	if !strings.Contains(tb.api.last().text, "🧾 Utilities for February 2026: ⏳ nothing recorded yet") {
+	if !strings.Contains(tb.api.last().text, "🧾 Utilities for February: ⏳ nothing recorded yet") {
 		t.Fatalf("status before = %q", tb.api.last().text)
 	}
 
@@ -230,7 +230,7 @@ func TestPayUtilitiesTotal(t *testing.T) {
 	addBill("electricity", "100", cbPay+"per:2026-03")
 	tb.expectLast(t, "The bill for March")
 	tb.text(t, "/status")
-	if got := tb.api.last().text; !strings.Contains(got, "🧾 Utilities for February 2026: ✅ paid ₴2,150 + $20") {
+	if got := tb.api.last().text; !strings.Contains(got, "🧾 Utilities for February: ✅ paid ₴2,150 + $20") {
 		t.Errorf("status after the bills:\n%s", got)
 	}
 }
@@ -240,7 +240,10 @@ func TestRentSwitch(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
 	tb.text(t, "/settings")
-	menu := tb.expectLast(t, "💰 Rent: ₴12,000.50, due on day 5")
+	menu := tb.api.last()
+	if got := tb.buttonText(t, menu, cbSet+"rent"); got != "💰 Rent: ₴12,000.50, day 5" {
+		t.Errorf("rent button = %q", got)
+	}
 	tb.press(t, menu.messageID, cbSet+"rent")
 	rent := tb.expectLast(t, "💰 Rent: ₴12,000.50")
 	if got := tb.buttonText(t, rent, cbSet+"rent:toggle"); got != "✅ The home is rented" {
@@ -260,7 +263,9 @@ func TestRentSwitch(t *testing.T) {
 		t.Errorf("status without rent:\n%s", got)
 	}
 	tb.text(t, "/settings")
-	tb.expectLast(t, "💰 Rent: none (own home), payments in UAH")
+	if got := tb.buttonText(t, tb.api.last(), cbSet+"rent"); got != "💰 Rent: none" {
+		t.Errorf("rent button of an owned home = %q", got)
+	}
 
 	// Back on: the amount is known.
 	tb.press(t, off.messageID, cbSet+"rent:toggle")
@@ -332,9 +337,15 @@ func TestUtilitiesSwitch(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
 	tb.text(t, "/settings")
-	menu := tb.expectLast(t, "🧾 Utilities in the home status: ✅")
-	tb.press(t, menu.messageID, cbSet+"utilities")
-	tb.expectLast(t, "🧾 Utilities in the home status: ⬜")
+	tb.press(t, tb.api.last().messageID, cbSet+"more")
+	more := tb.api.last()
+	if got := tb.buttonText(t, more, cbSet+"utilities"); got != "✅ Utilities on «Home»" {
+		t.Errorf("utilities toggle = %q", got)
+	}
+	tb.press(t, more.messageID, cbSet+"utilities")
+	if got := tb.buttonText(t, tb.api.last(), cbSet+"utilities"); got != "⬜ Utilities on «Home»" {
+		t.Errorf("utilities toggle after = %q", got)
+	}
 	tb.text(t, "/status")
 	if got := tb.api.last().text; strings.Contains(got, "Utilities") {
 		t.Errorf("status without the utilities:\n%s", got)

@@ -13,9 +13,10 @@ func TestSettingsHistoryMonths(t *testing.T) {
 	onboardWithoutInverter(t, tb)
 
 	tb.text(t, "/settings")
-	menu := tb.expectLast(t, "Event history kept: 3 month(s)")
-	if !menu.hasButton(cbSet + "history") {
-		t.Fatalf("settings menu lacks the history button: %v", menu.inlineData())
+	tb.press(t, tb.api.last().messageID, cbSet+"more")
+	menu := tb.api.last()
+	if got := tb.buttonText(t, menu, cbSet+"history"); got != "🗂 Event history: 3 months" {
+		t.Fatalf("history button = %q (%v)", got, menu.inlineData())
 	}
 	tb.press(t, menu.messageID, cbSet+"history")
 	tb.expectLast(t, "How many months should the event history")
@@ -31,7 +32,10 @@ func TestSettingsHistoryMonths(t *testing.T) {
 	}
 
 	tb.text(t, "12")
-	saved := tb.expectLast(t, "Event history kept: 12 month(s)")
+	saved := tb.expectLast(t, "Saved")
+	if got := tb.buttonText(t, saved, cbSet+"history"); got != "🗂 Event history: 12 months" {
+		t.Errorf("history button after = %q", got)
+	}
 	if !strings.Contains(saved.text, "Saved") && !strings.Contains(saved.text, "saved") {
 		t.Errorf("no confirmation in %q", saved.text)
 	}

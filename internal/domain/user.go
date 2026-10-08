@@ -38,8 +38,12 @@ type User struct {
 	RemovedAt time.Time
 	// InvitedBy is the user whose invitation the member came with.
 	InvitedBy int64
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	// Alerts is which inverter alerts reach the user (AlertsAll when
+	// unset); QuietNight makes them soundless at night (Night).
+	Alerts     AlertLevel
+	QuietNight bool
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }
 
 // Home is the id of the home the user belongs to: the superuser's own id.

@@ -252,6 +252,18 @@ func TestUsers(t *testing.T) {
 	}
 	mustErrIs(t, "set invalid language", pgUsers.SetLanguage(ctx, u.ID, domain.Language("xx")), domain.ErrValidation)
 
+	// The alerts a person wants start at all, loud at night.
+	if got.Alerts != domain.AlertsAll || got.QuietNight {
+		t.Errorf("default alerts = %q quiet %v", got.Alerts, got.QuietNight)
+	}
+	mustNoErr(t, "set alerts", pgUsers.SetAlerts(ctx, u.ID, domain.AlertsImportant, true))
+	got, err = users.GetByID(ctx, u.ID)
+	mustNoErr(t, "get after alerts", err)
+	if got.Alerts != domain.AlertsImportant || !got.QuietNight || got.Language != domain.LangEN {
+		t.Errorf("alerts = %q quiet %v (%+v)", got.Alerts, got.QuietNight, got)
+	}
+	mustErrIs(t, "alerts of nobody", pgUsers.SetAlerts(ctx, 999999, domain.AlertsAll, false), domain.ErrNotFound)
+
 	// A superuser's role and block are not the member methods' business.
 	mustErrIs(t, "role of a superuser", users.SetRole(ctx, u.ID, domain.RoleAdmin), domain.ErrNotFound)
 	mustErrIs(t, "block a superuser", users.SetBlocked(ctx, u.ID, true), domain.ErrNotFound)

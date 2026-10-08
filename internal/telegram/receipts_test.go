@@ -262,7 +262,7 @@ func TestPhotoReceiptEditWaitsForDialogue(t *testing.T) {
 
 	tb.text(t, "/settings")
 	menu := tb.expectLast(t, "Settings")
-	tb.press(t, menu.messageID, cbSet+"hour")
+	tb.press(t, menu.messageID, cbSet+"hour:other")
 	tb.press(t, card.messageID, photoData("re", p.ID))
 	if got := tb.lastAnswer(); !strings.Contains(got, "finish the current step") || tb.state(t) != string(stSettingsNotifyHour) {
 		t.Fatalf("Edit during another dialogue: %q, state %q", got, tb.state(t))
@@ -320,7 +320,7 @@ func TestPhotoUtilityBillItems(t *testing.T) {
 		}
 	}
 	tb.text(t, "/status")
-	if got := tb.api.last().text; !strings.Contains(got, "🧾 Utilities for February 2026: ✅ paid ₴1,042.50") {
+	if got := tb.api.last().text; !strings.Contains(got, "🧾 Utilities for February: ✅ paid ₴1,042.50") {
 		t.Errorf("status:\n%s", got)
 	}
 

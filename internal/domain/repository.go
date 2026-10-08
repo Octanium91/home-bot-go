@@ -34,6 +34,9 @@ type UserRepository interface {
 	SetRole(ctx context.Context, id int64, role Role) error
 	SetBlocked(ctx context.Context, id int64, blocked bool) error
 	Remove(ctx context.Context, id int64, at time.Time) error
+	// SetAlerts stores which inverter alerts reach the user and whether
+	// they are soundless at night (ErrNotFound for an unknown id).
+	SetAlerts(ctx context.Context, id int64, level AlertLevel, quietNight bool) error
 	// Rejoin makes a removed user a member again with u's role, home,
 	// inviter, names, chat and language (not blocked, onboarded).
 	Rejoin(ctx context.Context, u *User) error

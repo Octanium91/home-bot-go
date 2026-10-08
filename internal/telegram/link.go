@@ -513,7 +513,17 @@ func (b *Bot) flushChat(ctx context.Context, r recipient, outages []*domain.Outa
 	}
 	fresh := b.untold(r.chatID, outages)
 	if len(fresh) > 0 || len(info) > 0 {
-		if !send(b.digestText(lang, loc, userID, fresh, info), nil, info) {
+		text := b.digestText(lang, loc, userID, fresh, info)
+		var buttons [][]domain.InlineButton
+		if len(fresh) > 0 {
+			// What the home is like now, and the home status a tap away (a
+			// new message: a refresh would overwrite the digest).
+			if now := b.nowLines(ctx, lang, userID); now != "" {
+				text += "\n\n" + now
+			}
+			buttons = [][]domain.InlineButton{{{Text: b.t(lang, "bot.menu.status"), Data: cbHomePrefix + "new"}}}
+		}
+		if !send(text, buttons, info) {
 			return false
 		}
 		b.markTold(r.chatID, fresh)
@@ -673,6 +683,34 @@ func (b *Bot) digestText(lang domain.Language, loc *time.Location, userID int64,
 		}
 	}
 	return sb.String()
+}
+
+// nowLines say what the inverters of the home show now ("" without a
+// reading): the power and the battery, each by its name in a home with
+// several.
+func (b *Bot) nowLines(ctx context.Context, lang domain.Language, homeID int64) string {
+	invs, err := b.deps.Inverters.List(ctx, homeID)
+	if err != nil {
+		b.log.Warn("telegram: list the inverters for the digest", "home", homeID, "err", err)
+		return ""
+	}
+	var lines []string
+	for _, inv := range invs {
+		st, ok := b.deps.Monitor.State(inv.ID)
+		if !ok || st == nil || st.Last == nil || !st.Online {
+			continue
+		}
+		grid := b.t(lang, "bot.link.now_off")
+		if st.Last.GridPresent {
+			grid = b.t(lang, "bot.link.now_on")
+		}
+		line := b.t(lang, "bot.link.now", map[string]any{"Grid": grid, "SOC": st.Last.BatterySOC})
+		if len(invs) > 1 {
+			line += " · " + inv.Name
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // clock renders t for the digest: the time of day, with the date in front

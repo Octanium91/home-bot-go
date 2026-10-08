@@ -36,7 +36,6 @@ var commandPerms = map[string]permission{
 	cmdMeters:       permRecord,
 	cmdCurrentMonth: permRecord,
 	cmdReport:       permRecord,
-	cmdSettings:     permConfigure,
 	cmdUsers:        permConfigure,
 	cmdRescan:       permConfigure,
 	cmdReset:        permConfigure,

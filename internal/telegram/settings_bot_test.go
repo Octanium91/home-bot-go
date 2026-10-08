@@ -56,17 +56,18 @@ func TestBotSettings(t *testing.T) {
 	store, _ := withBotSettings(t, tb)
 
 	tb.text(t, "/settings")
+	tb.press(t, tb.api.last().messageID, cbSet+"more")
 	menu := tb.api.last()
 	if !menu.hasButton(cbSet + "bot") {
-		t.Fatalf("settings buttons = %v", menu.inlineData())
+		t.Fatalf("More buttons = %v", menu.inlineData())
 	}
 	if s := store.Get(); s.OwnerTelegramID != tgUser || s.OwnerLanguage != "en" {
 		t.Errorf("owner noted = %d %q", s.OwnerTelegramID, s.OwnerLanguage)
 	}
 	tb.press(t, menu.messageID, cbSet+"bot")
 	summary := tb.expectLast(t, "🗄 Database: homebot@db:5432/homebot")
-	for _, want := range []string{"🌐 Networks to scan: auto", "🔌 Ports to probe: 502, 8899", "🔁 Inverters read every 10s",
-		"🌡 Overheat / full load told after 2m", "📝 Log level: info"} {
+	for _, want := range []string{"⚠️ Needed at installation only.", "🔍 Networks searched for inverters: auto", "🔌 Ports: 502, 8899",
+		"🔁 The inverters are read every 10s", "🌡 Overheating and overload told after 2m", "📝 Log level: info"} {
 		if !strings.Contains(summary.text, want) {
 			t.Errorf("summary lacks %q:\n%s", want, summary.text)
 		}

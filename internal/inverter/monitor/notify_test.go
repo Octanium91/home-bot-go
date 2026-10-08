@@ -23,7 +23,7 @@ func TestAlertText_OnBattery(t *testing.T) {
 	}}
 	got := alertText(tr, domain.LangEN, testInverter(), st, ev)
 	// Only the trigger line: the status is behind the Status button.
-	if want := "🔋 Garage switched to battery power. Battery 55%, discharging 800 W."; got != want {
+	if want := "🔋 The house runs on the battery: 55%, using 800 W · Garage"; got != want {
 		t.Errorf("alert = %q, want %q", got, want)
 	}
 }
@@ -31,9 +31,11 @@ func TestAlertText_OnBattery(t *testing.T) {
 func TestAlertText_StaysOneLine(t *testing.T) {
 	tr := newTestTranslator(t)
 	st := &domain.InverterState{Initialized: true, LastError: "read failed"}
-	ev := &domain.InverterEvent{Type: domain.EventOffline, Details: map[string]any{detailError: "first line\nsecond line"}}
-	got := alertText(tr, domain.LangEN, testInverter(), st, ev)
-	if want := "🔴 Garage is not responding: first line second line"; got != want {
+	inv := testInverter()
+	inv.Name = "Gar\nage"
+	ev := &domain.InverterEvent{Type: domain.EventOffline, Details: map[string]any{detailMinutes: 7}}
+	got := alertText(tr, domain.LangEN, inv, st, ev)
+	if want := "🟠 The inverter has not answered for 7 min: the power and the battery are unknown for now · Gar age"; got != want {
 		t.Errorf("alert = %q, want %q", got, want)
 	}
 }
@@ -46,12 +48,12 @@ func TestAlertText_BatteryDrain(t *testing.T) {
 	ev := &domain.InverterEvent{Type: domain.EventBatteryDrain, Details: map[string]any{
 		detailPowerW: 2500.0, detailSOC: 60.0, detailMinutes: 30.0, detailThreshold: 1000.0, detailLeft: 250.0,
 	}}
-	want := "⏳ Garage: від батареї в середньому 2500 Вт протягом 30 хв (понад 1000 Вт). Залишилось 60%. З таким споживанням батарея розрядиться приблизно за 4 год 10 хв."
+	want := "⏳ Батарея сідає швидко: 2500 Вт у середньому за 30 хв, залишилось 60%, вистачить приблизно на 4 год 10 хв. Вимкніть потужні прилади, щоб подовжити · Garage"
 	if got := alertText(tr, domain.LangUK, testInverter(), st, ev); got != want {
 		t.Errorf("alert = %q, want %q", got, want)
 	}
 	delete(ev.Details, detailLeft)
-	want = "⏳ Garage: от батареи в среднем 2500 Вт на протяжении 30 мин (больше 1000 Вт). Осталось 60%."
+	want = "⏳ Батарея садится быстро: 2500 Вт в среднем за 30 мин, осталось 60%. Выключите мощные приборы, чтобы продлить · Garage"
 	if got := alertText(tr, domain.LangRU, testInverter(), st, ev); got != want {
 		t.Errorf("alert without a forecast = %q, want %q", got, want)
 	}
@@ -60,7 +62,7 @@ func TestAlertText_BatteryDrain(t *testing.T) {
 	low := &domain.InverterEvent{Type: domain.EventBatteryDrain, Details: map[string]any{
 		detailPowerW: 1800, detailSOC: 49, detailMinutes: 30, detailBelow: 50, detailLeft: 100,
 	}}
-	want = "⏳ Garage: the battery is below 50%, 49% left. It gave 1800 W on average over the last 30 min. At this rate it will be empty in about 1 h 40 min."
+	want = "⏳ The battery is below 50%: 49% left, enough for about 1 h 40 min. The house takes 1800 W on average · Garage"
 	if got := alertText(tr, domain.LangEN, testInverter(), st, low); got != want {
 		t.Errorf("repeat = %q, want %q", got, want)
 	}
@@ -82,27 +84,27 @@ func TestAlertText_DetailsOverrideTelemetry(t *testing.T) {
 		{
 			ev:   domain.InverterEvent{Type: domain.EventGeneratorStarted, Details: map[string]any{detailPowerW: 2500, detailSOC: 80}},
 			lang: domain.LangEN,
-			want: "⛽ Generator started at Garage: 2500 W. Battery 80%.",
+			want: "⛽ The generator started: 2500 W, battery 80% · Garage",
 		},
 		{
 			ev:   domain.InverterEvent{Type: domain.EventFullLoad, Details: map[string]any{detailPowerW: 6100, detailRatedW: 6000, detailMinutes: 31}},
 			lang: domain.LangUK,
-			want: "📈 Garage працює на 101% потужності вже 31 хв: 6100 Вт із номінальних 6000 Вт.",
+			want: "📈 Інвертор на межі: 6100 з 6000 Вт уже 31 хв. Вимкніть бойлер, чайник чи духовку, щоб він не вимкнувся · Garage",
 		},
 		{
 			ev:   domain.InverterEvent{Type: domain.EventOverheat, Details: map[string]any{detailTempC: 70.0, detailThreshold: 65.0, detailMinutes: 31}},
 			lang: domain.LangRU,
-			want: "🔥 Garage перегревается: 70 °C уже 31 мин (предел 65 °C).",
+			want: "🔥 Инвертор перегрелся: 70 °C уже 31 мин (норма до 65 °C). Уменьшите нагрузку и проверьте вентиляцию · Garage",
 		},
 		{
-			ev:   domain.InverterEvent{Type: domain.EventOffline, Details: map[string]any{detailError: "dial tcp: timeout"}},
+			ev:   domain.InverterEvent{Type: domain.EventOffline, Details: map[string]any{detailError: "dial tcp: timeout", detailMinutes: 6}},
 			lang: domain.LangEN,
-			want: "🔴 Garage is not responding: dial tcp: timeout",
+			want: "🟠 The inverter has not answered for 6 min: the power and the battery are unknown for now · Garage",
 		},
 		{
 			ev:   domain.InverterEvent{Type: domain.EventChargingStarted, Details: map[string]any{detailSOC: 80, detailPowerW: 900, detailPVW: 1200, detailGrid: false}},
 			lang: domain.LangEN,
-			want: "🔌 Battery charging started at Garage: 80%, 900 W (grid off, solar 1200 W).",
+			want: "🔌 The battery is charging: 80%, +900 W · Garage",
 		},
 	}
 	for _, tc := range cases {
@@ -232,13 +234,13 @@ func TestTell_Outcomes(t *testing.T) {
 			if m.chatID != 4242 {
 				t.Errorf("chat = %d, want 4242", m.chatID)
 			}
-			if !strings.HasPrefix(m.text, "⚡ Зникла мережа на Garage. Батарея 80%, навантаження 800 Вт.") {
+			if !strings.HasPrefix(m.text, "🔴 Зникло світло. Батарея 80%, дім споживає 800 Вт · Garage") {
 				t.Errorf("text = %q", m.text)
 			}
 			if len(m.buttons) != 1 || len(m.buttons[0]) != 1 {
 				t.Fatalf("buttons = %v", m.buttons)
 			}
-			if b := m.buttons[0][0]; b.Data != domain.CBInverterStatus+"1" || b.Text != "📊 Стан" {
+			if b := m.buttons[0][0]; b.Data != domain.CBInverterStatus+"1" || b.Text != "📊 Що зараз" {
 				t.Errorf("button = %+v", b)
 			}
 		})
@@ -270,8 +272,61 @@ func TestNotifyEvent_EveryoneOfTheHome(t *testing.T) {
 	if len(msgs) != 2 || msgs[0].chatID != 4242 || msgs[1].chatID != 800 {
 		t.Fatalf("sent = %+v", msgs)
 	}
-	if !strings.HasPrefix(msgs[0].text, "⚡ Зникла мережа") || !strings.HasPrefix(msgs[1].text, "⚡ Grid lost") {
+	if !strings.HasPrefix(msgs[0].text, "🔴 Зникло світло") || !strings.HasPrefix(msgs[1].text, "🔴 Power is out") {
 		t.Errorf("texts = %q / %q", msgs[0].text, msgs[1].text)
+	}
+}
+
+// TestTell_PersonalLevels: each person gets the alerts of their level
+// (all, the important ones, none); routine news makes no sound, nor does
+// anything in the quiet night of whoever asked for it; the panels found are
+// the owner's news only.
+func TestTell_PersonalLevels(t *testing.T) {
+	inv := testInverter()
+	st := &domain.InverterState{Initialized: true, Online: true, Last: sample(gridOff)}
+	h := newHarness(t, fastConfig())
+	h.addInverter(inv, &fakeDriver{})
+	h.addUser(7, 4242, domain.LangEN)
+	h.users.mu.Lock()
+	h.users.byID[8] = &domain.User{ID: 8, ChatID: 800, Language: domain.LangEN, Onboarded: true, Role: domain.RoleObserver, HomeID: 7, Alerts: domain.AlertsImportant}
+	h.users.byID[9] = &domain.User{ID: 9, ChatID: 900, Language: domain.LangEN, Onboarded: true, Role: domain.RoleAdmin, HomeID: 7, Alerts: domain.AlertsNone}
+	// Quiet at night: the test runs at any hour, so what it expects
+	// depends on it (the zone is UTC).
+	h.users.byID[10] = &domain.User{ID: 10, ChatID: 1000, Language: domain.LangEN, Onboarded: true, Role: domain.RoleAdmin, HomeID: 7, QuietNight: true}
+	h.users.mu.Unlock()
+	night := domain.Night(time.Now().In(time.UTC))
+
+	sent := func(ev *domain.InverterEvent) map[int64]bool {
+		t.Helper()
+		before := len(h.notifier.messages())
+		h.mon.tell(context.Background(), inv, st, ev)
+		out := map[int64]bool{}
+		for _, m := range h.notifier.messages()[before:] {
+			out[m.chatID] = m.quiet
+		}
+		return out
+	}
+	lost := sent(&domain.InverterEvent{InverterID: inv.ID, Type: domain.EventGridLost, Details: map[string]any{detailSOC: 80}})
+	if len(lost) != 3 || lost[4242] || lost[800] || lost[1000] != night {
+		t.Errorf("the power lost reached %v (quiet), want the owner, the important and the night with a sound", lost)
+	}
+	full := sent(&domain.InverterEvent{InverterID: inv.ID, Type: domain.EventBatteryFull, Details: map[string]any{detailSOC: 100}})
+	if _, ok := full[800]; ok || len(full) != 2 || !full[4242] || !full[1000] {
+		t.Errorf("the battery full reached %v, want the owner and the night person, quietly", full)
+	}
+	solar := sent(&domain.InverterEvent{InverterID: inv.ID, Type: domain.EventSolarFound, Details: map[string]any{detailPVW: 900}})
+	if len(solar) != 1 || !solar[4242] {
+		t.Errorf("the panels found reached %v, want the owner only, quietly", solar)
+	}
+	// Nobody wanting it: not notified.
+	h.users.mu.Lock()
+	for _, u := range h.users.byID {
+		u.Alerts = domain.AlertsNone
+	}
+	h.users.mu.Unlock()
+	ev := &domain.InverterEvent{InverterID: inv.ID, Type: domain.EventGridLost}
+	if got := sent(ev); len(got) != 0 || ev.Notified {
+		t.Errorf("nobody wants it: sent %v, notified %v", got, ev.Notified)
 	}
 }
 
@@ -284,16 +339,16 @@ func TestMessageText_GridLostOnBattery(t *testing.T) {
 	lost := &domain.InverterEvent{Type: domain.EventGridLost, Details: map[string]any{detailSOC: 100, detailLoadW: 805, detailPowerW: -846}}
 	onBattery := &domain.InverterEvent{Type: domain.EventOnBattery, Details: map[string]any{detailSOC: 100, detailPowerW: 846, detailLoadW: 805}}
 	want := map[domain.Language]string{
-		domain.LangEN: "⚡ Grid lost, Garage switched to the battery. Battery 100%, load 805 W.",
-		domain.LangUK: "⚡ Зникла мережа, Garage перейшов на батарею. Батарея 100%, навантаження 805 Вт.",
-		domain.LangRU: "⚡ Пропала сеть, Garage перешёл на батарею. Батарея 100%, нагрузка 805 Вт.",
+		domain.LangEN: "🔴 Power is out, the house runs on the battery: 100%, using 805 W · Garage",
+		domain.LangUK: "🔴 Зникло світло, дім працює від батареї: 100%, споживання 805 Вт · Garage",
+		domain.LangRU: "🔴 Пропал свет, дом работает от батареи: 100%, потребление 805 Вт · Garage",
 	}
 	for _, lang := range domain.Languages {
 		if got := messageText(tr, lang, testInverter(), st, []*domain.InverterEvent{lost, onBattery}); got != want[lang] {
 			t.Errorf("%s: %q, want %q", lang, got, want[lang])
 		}
 	}
-	if got := messageText(tr, domain.LangEN, testInverter(), st, []*domain.InverterEvent{lost}); got != "⚡ Grid lost at Garage. Battery 100%, load 805 W." {
+	if got := messageText(tr, domain.LangEN, testInverter(), st, []*domain.InverterEvent{lost}); got != "🔴 Power is out. Battery 100%, the house uses 805 W · Garage" {
 		t.Errorf("alone = %q", got)
 	}
 }
@@ -313,7 +368,7 @@ func TestTell_TogetherWithAToggleOff(t *testing.T) {
 	if !lost.Notified || onBattery.Notified {
 		t.Errorf("notified = %v / %v, want true / false", lost.Notified, onBattery.Notified)
 	}
-	if msgs := h.notifier.messages(); len(msgs) != 1 || msgs[0].text != "⚡ Grid lost at Garage. Battery 80%, load 800 W." {
+	if msgs := h.notifier.messages(); len(msgs) != 1 || msgs[0].text != "🔴 Power is out. Battery 80%, the house uses 800 W · Garage" {
 		t.Errorf("messages = %+v", msgs)
 	}
 }
@@ -328,11 +383,11 @@ func TestAlertText_GridRestoredTellsTheOutage(t *testing.T) {
 		details map[string]any
 		want    string
 	}{
-		{domain.LangUK, map[string]any{detailSOC: 98, detailOffMinutes: 27}, "✅ Мережу відновлено на Garage — світла не було 27 хв. Батарея 98%."},
+		{domain.LangUK, map[string]any{detailSOC: 98, detailOffMinutes: 27}, "🟢 Світло повернулося (не було 27 хв). Батарея 98% · Garage"},
 		// From the journal: numbers come back as float64.
-		{domain.LangRU, map[string]any{detailSOC: 98.0, detailOffMinutes: 65.0}, "✅ Сеть восстановлена на Garage — света не было 1 ч 5 мин. Батарея 98%."},
-		{domain.LangEN, map[string]any{detailSOC: 98, detailOffMinutes: 0}, "✅ Grid restored at Garage after less than a minute without power. Battery 98%."},
-		{domain.LangEN, map[string]any{detailSOC: 98}, "✅ Grid restored at Garage. Battery 98%."},
+		{domain.LangRU, map[string]any{detailSOC: 98.0, detailOffMinutes: 65.0}, "🟢 Свет вернулся (не было 1 ч 5 мин). Батарея 98% · Garage"},
+		{domain.LangEN, map[string]any{detailSOC: 98, detailOffMinutes: 0}, "🟢 Power is back (out for less than a minute). Battery 98% · Garage"},
+		{domain.LangEN, map[string]any{detailSOC: 98}, "🟢 Power is back. Battery 98% · Garage"},
 	}
 	for _, tc := range cases {
 		ev := &domain.InverterEvent{Type: domain.EventGridRestored, Details: tc.details}
@@ -348,7 +403,7 @@ func TestAlertText_SolarFound(t *testing.T) {
 	tr := newTestTranslator(t)
 	st := &domain.InverterState{Initialized: true, Online: true, Solar: true, Last: sample(pv(950))}
 	ev := &domain.InverterEvent{Type: domain.EventSolarFound, Details: map[string]any{detailPVW: 950, detailMinutes: 10}}
-	if got := alertText(tr, domain.LangUK, testInverter(), st, ev); !strings.HasPrefix(got, "☀️ Garage: з'явилась сонячна генерація, 950 Вт. Режим «Авто»") {
+	if got := alertText(tr, domain.LangUK, testInverter(), st, ev); !strings.HasPrefix(got, "☀️ В інвертора є сонячні панелі (950 Вт)") {
 		t.Errorf("alert = %q", got)
 	}
 }

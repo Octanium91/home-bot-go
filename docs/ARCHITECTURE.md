@@ -58,7 +58,7 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 
 | Table | Purpose |
 |-------|---------|
-| `users` | Telegram user, chat id, language, time zone, `onboarded` flag; the people of the home (§13): `role` (`superuser`, `admin`, `observer`), `home_id` (the superuser whose home a member belongs to, NULL for the superuser), Telegram `name` / `username`, `blocked`, `removed_at` (the row of a removed member stays), `invited_by` |
+| `users` | Telegram user, chat id, language, time zone, `onboarded` flag; the people of the home (§13): `role` (`superuser`, `admin`, `observer`), `home_id` (the superuser whose home a member belongs to, NULL for the superuser), Telegram `name` / `username`, `blocked`, `removed_at` (the row of a removed member stays), `invited_by`; the inverter alerts the person wants (`alerts`: `all`, `important`, `none`) and `quiet_night` (migration 00011) |
 | `invites` | invitations to a home: the SHA-256 of a one-time token, the role, `expires_at`, `used_at` / `used_by`, `revoked_at` |
 | `locations` | city + address (1:1 with user) |
 | `home_settings` | whether the home is rented (`rent_enabled`; an own home has no rent, `rent_currency` stays the household currency) and since when (`rent_since`: months due before are never overdue), rent amount (minor units) / currency / due day / remind-days, `utilities_enabled` (the utilities line of the home status), meter day / remind-days, the meters of the home (`meters`, all five by default; empty: no readings; `meters_since`: when a home without meters got some), notify hour, history retention (`history_months`, 1..24, default 3), the photo readers (`ocr_ollama_*`, `ocr_gemini_*`: switches, address, models, the Gemini key) |
@@ -228,7 +228,7 @@ One poller goroutine per enabled inverter. Each sample goes through a pure
 | `pv_stopped` | PV ≤ `PVStartWatts` continuously for `PVStopDebounce` after producing |
 | `overheat` | temp > `OverheatTempC` continuously ≥ `ProlongedDuration` (2 min); fires once until temp < threshold − hysteresis |
 | `full_load` | inverter output ≥ `FullLoadRatio` (90%) × `RatedPowerW` continuously ≥ `ProlongedDuration`; fires once until output < ratio − `FullLoadHysteresisRatio` (80%). Output is the inverter's own conversion power (Deye reg 175), so load the grid passes through in bypass never counts; nominal power from registers or user, never hard-coded |
-| `offline` / `online` | `OfflineAfterErrors` consecutive read failures / first success after offline |
+| `offline` / `online` | the inverter marked offline after `OfflineAfterErrors` consecutive read failures (for the status) and not answering for `OfflineAlertAfter` (5 min, since it was last seen: `FailingSince`, `OfflineAlerted`) / the first success after that alert; a shorter drop-out of a logger on a flaky Wi-Fi is not told |
 
 Edge events are suppressed on the first sample after start (`Initialized`).
 State (including the `*Since` timers) is persisted after every sample so a
@@ -280,6 +280,18 @@ is back is journaled only (`notified` false): the inverter takes the grid a
 minute or so after it returns, and charging the battery that carried the
 house is what follows. An outage thus makes three messages: the grid lost,
 the grid back (with how long it was gone, `off_minutes`), the battery full.
+An alert is one line: what happened, the number that matters, what to do,
+"· <name>".
+
+**Who hears what.** Every person of the home chooses their alerts
+(`/settings` → 🔔, `me:` callbacks, `users.alerts`): all, the important ones
+(`EventType.Important`: the power, the battery running out, overheating,
+overload, the inverter not answering) or none, and whether they are
+soundless at night (`quiet_night`, 22–8 in the home's zone). Routine news
+(charging, a full battery, the sun, the generator, an inverter back) comes
+without a sound (`domain.WithQuiet` on the context: `disable_notification`).
+The panels found (`solar_found`) are news for the owner only, whose settings
+they change. Nobody wanting an alert leaves it not notified.
 
 **Operating mode** (`inverters.mode`, `/settings` → inverter → 🔀): what
 the inverter is for. A **backup supply** (`backup`) tells everything above.
@@ -638,12 +650,19 @@ entries.
 
 ## 12. Home status (`/status`, `internal/telegram/status.go`)
 
-One message with the state of the home, refreshed in place by its button
-(`home:refresh`, which first reads every enabled inverter through
-`Monitor.Refresh`):
+One message with the state of the home for a phone, the time in its title,
+refreshed in place by its button (`home:refresh`, which first reads every
+enabled inverter through `Monitor.Refresh`; `home:new` sends it as a new
+message, from the outage digest):
 
-* **Internet**: always "online" (the answer would not arrive otherwise),
-  with the last Telegram outage of the past 30 days from the journal.
+* **Inverters** first: one `monitor.FormatBrief` block each, its name only in
+  a home with several: the power (how long it has been out:
+  `OffGridSince`), the battery (how long it lasts at the pace its charge
+  fell: `BatteryLeft`, the drain window), the house load, the sun and the
+  generator only when they give power, an overheating, a fault; "not
+  answering, last seen" instead of stale values; "not followed" for a
+  paused one, a note when the refresh read failed. A home with one inverter
+  has its details a button away (`inv:status:<id>`).
 * **Rent** (a rented home only, `TracksRent`): the previous month while it is
   overdue, otherwise the current month whether paid or not (unlike
   `Rent.Upcoming`, which moves on to the next unpaid month for `/pay`), the
@@ -652,6 +671,17 @@ One message with the state of the home, refreshed in place by its button
 * **Utilities** (unless switched off in `/settings`): what the utility
   payments for the previous month add up to (utilities are paid for the
   month behind; per currency), or "nothing recorded yet".
+* **Meter readings** (for whoever records; skipped for a home without
+  meters): the period of `Meters.Upcoming` (the previous month while
+  overdue, otherwise the current one; a month whose day lies before the user
+  registered is not tracked): submitted / due / overdue.
+* **Internet**: the last Telegram outage of the past 30 days from the
+  journal, when there was one.
+
+Rent and money are for those who see the money (`permRecord`).
+
+The detailed card of one inverter (`monitor.FormatStatus`) stays behind the
+Status button of the alerts (`inv:status:<id>`) and in the inverter menu.
 
 **Recording a payment.** `/pay` is one screen: the rent of the upcoming
 month (a rented home), all the utilities as one sum (category `utilities`)
@@ -670,16 +700,6 @@ whether the bill is for it (`pay:mon:<id>:<YYYY-MM>`). `Bills.Change`
 stores a correction (`Payments.Update`: period, date and note) and
 journals it. A rent recorded tells the others who record. The receipts keep
 their step-by-step dialogue (`bill_date`, `bill_period`, `bill_note`).
-* **Meter readings** (skipped for a home without meters): the period of
-  `Meters.Upcoming` (the previous month while overdue, otherwise the current
-  one; a month whose day lies before the user registered is not tracked):
-  submitted / due / overdue.
-* **Inverters**: one `monitor.FormatBrief` block each (name, grid, sun,
-  battery, load, temperature; "offline, last seen" instead of stale values),
-  "paused" for disabled ones, a note when the refresh read failed.
-
-The detailed card of one inverter (`monitor.FormatStatus`) stays behind the
-Status button of the alerts (`inv:status:<id>`) and in the inverter menu.
 
 **Reports.** The menu names the current and the previous month
 (`report:m:<YYYY-MM>`) and offers 3, 6 and 12 months (`report:3|6|12`). A
@@ -779,7 +799,24 @@ puts the actor in the request context; the services stamp `created_by`
 language. The scheduler sends a home's reminders to the superuser and the
 active administrators (each in their language, with a reminder ledger of
 their own); the monitor sends the inverter alerts to everybody active of the
-home.
+home who wants them (§4.4, "Who hears what").
+
+**Settings.** `/settings` is the owner's tree, each button showing what it
+is set to: the rent, the meters, the hour of the reminders and the time
+zone (buttons, or typed), the inverters, the person's own alerts, the
+people, the language, and 🧰 More (the address, the utilities line, photo
+recognition, the history, About, 🛠 For technicians, the reset). A change
+typed comes back to the screen it was opened from; the time zone of the home
+is the people's too. A member's `/settings` is their own: their alerts and
+the language (`me:`).
+
+**The inverter menu.** What it is for, the battery threshold, the alerts and
+the name; its technical data (the model, the address, the rated power, the
+overheat threshold, pausing, deleting: asked with the pause offered
+instead) a button away (`inv:tech:<id>`). The alerts come in groups that
+switch together (`inv:ag:<id>:<group>`: the power, the battery, charging,
+the sun, overheating and overload, the inverter answering, the generator),
+each toggle one screen further (`inv:alertsall:<id>`).
 
 ## 14. Builds and releases (`internal/buildinfo`, `.github/workflows/ci.yml`)
 

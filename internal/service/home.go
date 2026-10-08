@@ -79,6 +79,19 @@ func (h *Home) SetLanguage(ctx context.Context, user *domain.User, lang domain.L
 	return nil
 }
 
+// SetAlerts stores which inverter alerts reach user and whether they come
+// without a sound at night: each person of the home chooses their own.
+func (h *Home) SetAlerts(ctx context.Context, user *domain.User, level domain.AlertLevel, quietNight bool) error {
+	if !level.Valid() {
+		return invalid(ReasonAlerts)
+	}
+	if err := h.repos.Users.SetAlerts(ctx, user.ID, level, quietNight); err != nil {
+		return fmt.Errorf("set the alerts of user %d: %w", user.ID, err)
+	}
+	user.Alerts, user.QuietNight = level, quietNight
+	return nil
+}
+
 // SetTimezone changes the user's IANA time zone ("Europe/Kyiv") after
 // checking that it can be loaded from the zone database; the pseudo-zone
 // "Local" is rejected like any unknown name.

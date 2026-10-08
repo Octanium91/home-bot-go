@@ -120,6 +120,11 @@ type InverterState struct {
 	LastSeenAt        *time.Time `json:"last_seen_at,omitempty"`
 	LastError         string     `json:"last_error,omitempty"`
 	ConsecutiveErrors int        `json:"consecutive_errors"`
+	// FailingSince is when the failed reads began (nil while it answers);
+	// OfflineAlerted is set once the "offline" alert went out for them, so
+	// that "online" follows only a told outage.
+	FailingSince   *time.Time `json:"failing_since,omitempty"`
+	OfflineAlerted bool       `json:"offline_alerted,omitempty"`
 
 	// Last is the most recent telemetry sample.
 	Last *Telemetry `json:"last,omitempty"`
@@ -249,6 +254,10 @@ type MonitorConfig struct {
 	DrainLowSOC int
 	// OfflineAfterErrors is how many consecutive read failures mark offline.
 	OfflineAfterErrors int
+	// OfflineAlertAfter is how long an inverter must not answer before the
+	// "offline" alert goes out (it is marked offline earlier, for the
+	// status): a logger on a flaky Wi-Fi drops out for seconds.
+	OfflineAlertAfter time.Duration
 	// HistoryInterval is the down-sampling interval for inverter_telemetry rows.
 	HistoryInterval time.Duration
 }
@@ -270,6 +279,7 @@ func DefaultMonitorConfig() MonitorConfig {
 		DrainRearmSOC:           90,
 		DrainLowSOC:             50,
 		OfflineAfterErrors:      3,
+		OfflineAlertAfter:       5 * time.Minute,
 		HistoryInterval:         time.Minute,
 	}
 }
@@ -318,6 +328,9 @@ func (c MonitorConfig) WithDefaults() MonitorConfig {
 	}
 	if c.OfflineAfterErrors <= 0 {
 		c.OfflineAfterErrors = d.OfflineAfterErrors
+	}
+	if c.OfflineAlertAfter <= 0 {
+		c.OfflineAlertAfter = d.OfflineAlertAfter
 	}
 	if c.HistoryInterval <= 0 {
 		c.HistoryInterval = d.HistoryInterval
