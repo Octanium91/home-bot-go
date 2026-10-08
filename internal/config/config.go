@@ -105,6 +105,23 @@ func Defaults() Config {
 	}
 }
 
+// ParseWebAddr reads where the web panel listens: "host:port", ":port" or a
+// bare port ("9090" is ":9090").
+func ParseWebAddr(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if _, err := strconv.Atoi(s); err == nil {
+		s = ":" + s
+	}
+	_, port, err := net.SplitHostPort(s)
+	if err != nil {
+		return "", fmt.Errorf("%q is not host:port", s)
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return "", fmt.Errorf("bad port %q", port)
+	}
+	return s, nil
+}
+
 // EnvToken is the Telegram bot token of the environment ("" without one):
 // an earlier version read it from there, the bot takes it over into the
 // database once.

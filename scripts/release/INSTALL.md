@@ -7,7 +7,8 @@ linux/amd64 (x64) and linux/arm64: Docker pulls the one of the machine it
 runs on, so the same file works on all of them.
 
 1. `cp .env.example .env` (the `POSTGRES_*` there create the database
-   container; `HOMEBOT_WEB_PORT` is the port of the web panel).
+   container; `HOMEBOT_WEB_PORT` is the port of the web panel, 8080 by
+   default).
 2. `docker compose up -d`
 3. Open `http://<this machine>:8080` from the home network (the panel
    answers private addresses only) and paste the token of your bot from

@@ -562,7 +562,8 @@ id referenced from Go exists and renders without `<no value>`.
 
 The environment holds nothing the bot needs (see
 [`.env.example`](../.env.example): the `POSTGRES_*` there are for the
-database container, `HOMEBOT_WEB_PORT` the published port of the panel;
+database container, `HOMEBOT_WEB_PORT` the port of the panel, given to the
+bot as `-web-addr` and published by docker compose;
 `TELEGRAM_BOT_TOKEN` of an earlier version is taken over into the
 database). Everything else is the bot's own settings file (`config.Store`,
 JSON, mode 0600: it holds the database password, written through a
@@ -580,7 +581,7 @@ Gemini keys an earlier version kept as they were are sealed at start-up
 | Setting | Default | Set in |
 |---------|---------|--------|
 | `database_url` | none: the one of docker compose when it answers, else the panel asks (§3) | step 0 (§3); `/settings` → 🛠 Bot → 🗄 |
-| `web_disabled`, `web_addr` | on, `:8080` | the box of the token step; 🛠 Bot → 🖥 (§15) |
+| `web_disabled`, `web_addr` | on, `:8080` | the box of the token step; 🛠 Bot → 🖥 (§15); the address by hand, or the `-web-addr` flag over it (`host:port`, `:port` or a port) |
 | `owner_telegram_id`, `owner_language` | noted by the bot | — (the set-up while the database is down) |
 | `ollama_timeout` | `2m` | 🛠 Bot → 📷 |
 | `scan_subnets` | empty: the container's own networks | 🛠 Bot → 🌐 |
@@ -899,8 +900,10 @@ a small packages quota.
 
 ## 15. Web panel (`internal/web`)
 
-A small web server of the bot (`web_addr`, `:8080`; published as
-`HOMEBOT_WEB_PORT`) for the home network only: a request from an address
+A small web server of the bot (`-web-addr`, else `web_addr`, `:8080`;
+docker compose passes `HOMEBOT_WEB_PORT` as the flag and publishes that
+port, so one variable holds with `network_mode: host` too) for the home
+network only: a request from an address
 that is not loopback, private (RFC 1918, `fc00::/7`) or link-local gets
 403, a form sent from another site as well (`Origin`). It lives across
 the runs of the bot (`app.runner`): the listener comes and goes with

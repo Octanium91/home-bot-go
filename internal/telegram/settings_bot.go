@@ -49,7 +49,12 @@ func (b *Bot) botSettingsMenu(c *call) (string, *models.InlineKeyboardMarkup) {
 	web := b.t(lang, "bot.botset.web_off")
 	webBtn := "bot.botset.btn_web_off"
 	if !s.WebDisabled {
-		_, port, _ := net.SplitHostPort(s.WebAddr)
+		// The address the panel listens on (the flag over the file).
+		addr := s.WebAddr
+		if b.cfg.WebAddr != "" {
+			addr = b.cfg.WebAddr
+		}
+		_, port, _ := net.SplitHostPort(addr)
 		web = b.t(lang, "bot.botset.web_on", map[string]any{"Port": port})
 		webBtn = "bot.botset.btn_web_on"
 	}

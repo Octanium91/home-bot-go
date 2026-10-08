@@ -53,8 +53,10 @@ var errRestart = errors.New("app: restart with the changed settings")
 // change of its settings in /settings starts it again with them. The
 // Telegram updates handled go from one to the next, so none is handled
 // twice. Telegram's time (domain.ServerTime) stays known across. envToken
-// is TELEGRAM_BOT_TOKEN of an earlier version, taken over into the database.
-func Run(ctx context.Context, store *config.Store, envToken string) error {
+// is TELEGRAM_BOT_TOKEN of an earlier version, taken over into the database;
+// webAddr (the -web-addr flag), when not empty, is where the panel listens,
+// over web_addr of the settings.
+func Run(ctx context.Context, store *config.Store, envToken, webAddr string) error {
 	tr, err := i18n.New()
 	if err != nil {
 		return fmt.Errorf("load translations: %w", err)
@@ -82,6 +84,9 @@ func Run(ctx context.Context, store *config.Store, envToken string) error {
 	)
 	for {
 		cfg := store.Get()
+		if webAddr != "" {
+			cfg.WebAddr = webAddr
+		}
 		logger := newLogger(cfg.LogLevel)
 		slog.SetDefault(logger)
 		if zone, err := time.LoadLocation(cfg.DefaultTimezone); err == nil {

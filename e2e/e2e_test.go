@@ -98,7 +98,7 @@ func up(t *testing.T) *stack {
 	s := &stack{t: t, root: root, control: "http://127.0.0.1:" + port, web: "http://127.0.0.1:" + webPort, env: append(os.Environ(),
 		// No token in the environment: the web panel takes it.
 		"TELEGRAM_BOT_TOKEN=",
-		"HOMEBOT_WEB_PORT=127.0.0.1:"+webPort,
+		"HOMEBOT_WEB_PORT="+webPort,
 		"E2E_CONTROL_PORT="+port,
 		"POSTGRES_HOST_PORT="+getenv("E2E_DB_PORT", "55433"),
 		"POSTGRES_USER=homebot", "POSTGRES_PASSWORD=homebot", "POSTGRES_DB=homebot",

@@ -20,6 +20,19 @@ func TestEnvToken(t *testing.T) {
 	}
 }
 
+func TestParseWebAddr(t *testing.T) {
+	for in, want := range map[string]string{"9090": ":9090", " :8080 ": ":8080", "127.0.0.1:9000": "127.0.0.1:9000", "[::1]:80": "[::1]:80"} {
+		if got, err := ParseWebAddr(in); err != nil || got != want {
+			t.Errorf("ParseWebAddr(%q) = %q, %v", in, got, err)
+		}
+	}
+	for _, bad := range []string{"", "web", ":0", ":70000", "host:port", "1.2.3.4"} {
+		if got, err := ParseWebAddr(bad); err == nil {
+			t.Errorf("ParseWebAddr(%q) = %q, want an error", bad, got)
+		}
+	}
+}
+
 // TestStoreWeb: the web panel is on by default, on port 8080; switched off
 // and moved it stays so.
 func TestStoreWeb(t *testing.T) {

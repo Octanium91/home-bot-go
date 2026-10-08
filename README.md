@@ -28,7 +28,8 @@ docker compose logs -f bot
 ```
 
 Then open the web panel, `http://<this machine>:8080`, from the home network
-(it answers private addresses only) and paste the token of your bot from
+(it answers private addresses only; another port: `HOMEBOT_WEB_PORT` in
+`.env`, which compose gives the bot as `-web-addr` and publishes) and paste the token of your bot from
 @BotFather. The bot keeps it in the database, encrypted with its own key
 (`/data/secret.key`, the volume of the bot, never the database; the Gemini
 key of the photo reader is kept the same way), and a copy of it in the

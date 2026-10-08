@@ -257,4 +257,9 @@ func TestBotSettingsWebAndToken(t *testing.T) {
 			t.Errorf("the message %d with a token is kept: deleted %v", id, tb.api.deleted)
 		}
 	}
+
+	// The port the panel listens on: the -web-addr flag over the file.
+	tb.Bot.cfg.WebAddr = ":9090"
+	tb.press(t, menu.messageID, cbSet+"bot")
+	tb.expectLast(t, "🖥 Web panel: on, port 9090")
 }
