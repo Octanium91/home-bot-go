@@ -98,6 +98,47 @@ func (b *Bills) Delete(ctx context.Context, userID, paymentID int64) error {
 	return b.remove(ctx, userID, paymentID, map[string]any{"payment_id": paymentID})
 }
 
+// Get returns one payment of the user (domain.ErrNotFound otherwise).
+func (b *Bills) Get(ctx context.Context, userID, paymentID int64) (*domain.Payment, error) {
+	return b.repos.Payments.Get(ctx, userID, paymentID)
+}
+
+// Change corrects what a person may correct of a recorded payment: the
+// month it is for, the date it was paid and the note (fn sets them on a
+// copy); the change goes to the journal with what it was before.
+func (b *Bills) Change(ctx context.Context, userID, paymentID int64, fn func(p *domain.Payment)) (*domain.Payment, error) {
+	p, err := b.repos.Payments.Get(ctx, userID, paymentID)
+	if err != nil {
+		return nil, fmt.Errorf("get payment %d of user %d: %w", paymentID, userID, err)
+	}
+	before := *p
+	fn(p)
+	if utf8.RuneCountInString(p.Note) > MaxTextLen {
+		return nil, invalid(ReasonNote)
+	}
+	if p.Period.IsZero() || p.PaidAt.IsZero() {
+		return nil, invalid(ReasonPeriod)
+	}
+	if err := b.repos.Payments.Update(ctx, p); err != nil {
+		return nil, fmt.Errorf("update payment %d of user %d: %w", paymentID, userID, err)
+	}
+	details := map[string]any{"payment_id": p.ID}
+	if p.Period != before.Period {
+		details["period"] = map[string]any{"from": before.Period.String(), "to": p.Period.String()}
+	}
+	if !p.PaidAt.Equal(before.PaidAt) {
+		details["paid_at"] = map[string]any{"from": before.PaidAt.Format(time.DateOnly), "to": p.PaidAt.Format(time.DateOnly)}
+	}
+	if p.Note != before.Note {
+		details["note"] = map[string]any{"from": before.Note, "to": p.Note}
+	}
+	journal.Record(ctx, b.repos.Journal, domain.JournalEntry{
+		UserID: userID, Category: domain.JournalFinance, Type: domain.EntryPaymentChanged, OccurredAt: b.now(),
+		Details: details,
+	})
+	return p, nil
+}
+
 // Remove deletes payment p of the user, a bill or a rent payment (a rent
 // month is then due again), and journals what it was.
 func (b *Bills) Remove(ctx context.Context, userID int64, p *domain.Payment) error {

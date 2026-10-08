@@ -378,7 +378,7 @@
   "bot.validation.currency": "Unknown currency. Please pick one of the offered ones.",
   "bot.validation.category": "Unknown category. Please pick one of the offered ones.",
   "bot.validation.period": "Please enter the month as YYYY-MM, e.g. 2026-03.",
-  "bot.validation.date": "Please enter a valid date.",
+  "bot.validation.date": "Please enter a date no later than today, e.g. 5.10 (day.month) or 05.10.2026.",
   "bot.validation.note": "The note is too long (500 characters max).",
   "bot.validation.source": "Unknown payment source.",
   "bot.validation.already_paid": "The rent for this month is already recorded.",

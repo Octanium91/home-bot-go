@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/fsm"
@@ -83,9 +85,9 @@ const (
 	// keyBillPhoto is the photo whose receipt the dialogue edits: the bill is
 	// recorded through it (ocr.go).
 	keyBillPhoto = "bill_photo"
-	// keyPaidAmount carries the recorded rent amount from the apply step of
+	// keyPaidRent carries the rent payment recorded by the apply step of
 	// bill_rent_amount to its confirmation.
-	keyPaidAmount = "paid_amount"
+	keyPaidRent = "paid_rent"
 
 	keyMeter = "meter" // domain.MeterType being entered
 	// keyAutoSubmit makes the Finish step confirm the submission right away
@@ -199,6 +201,29 @@ func (b *Bot) periodName(lang domain.Language, p domain.Period) string {
 	return b.t(lang, "notify.month_"+strconv.Itoa(int(p.Month))) + " " + strconv.Itoa(p.Year)
 }
 
+// upperFirst capitalises the first letter ("сентябрь 2026" → "Сентябрь
+// 2026") for a month that starts a line.
+func upperFirst(s string) string {
+	r, n := utf8.DecodeRuneInString(s)
+	if r == utf8.RuneError {
+		return s
+	}
+	return string(unicode.ToUpper(r)) + s[n:]
+}
+
+// shortDate renders a date in a line of a list: "5 окт" / "Oct 5", with the
+// year when it is not this one (notify.mon_<n>, notify.short_date and
+// notify.short_date_year).
+func (b *Bot) shortDate(lang domain.Language, t time.Time) string {
+	id := "notify.short_date"
+	if t.Year() != b.now().Year() {
+		id = "notify.short_date_year"
+	}
+	return b.t(lang, id, map[string]any{
+		"Day": t.Day(), "Month": b.t(lang, "notify.mon_"+strconv.Itoa(int(t.Month()))), "Year": t.Year(),
+	})
+}
+
 // isoDate is the layout of dates stored in session data.
 const isoDate = "2006-01-02"
 
@@ -264,8 +289,8 @@ func parseISODate(s string, loc *time.Location) (time.Time, bool) {
 // --- formatting helpers ------------------------------------------------------
 
 // money renders minor units with the currency code ("1234.50 UAH").
-func money(minor int64, cur domain.Currency) string {
-	return domain.Money{Amount: minor, Currency: cur}.String()
+func money(lang domain.Language, minor int64, cur domain.Currency) string {
+	return domain.Money{Amount: minor, Currency: cur}.Format(lang)
 }
 
 // amountSpaces strips the characters humans use to group thousands.

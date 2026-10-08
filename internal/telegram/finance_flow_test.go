@@ -106,15 +106,17 @@ func TestRentReminderButtons(t *testing.T) {
 	// A reminder as the scheduler sends it (through the Notifier).
 	if err := tb.Send(context.Background(), tgChat, "Rent reminder for March", [][]domain.InlineButton{
 		{{Text: "Paid", Data: domain.CBRentPaid + "2026-03"}},
+		{{Text: "Another amount", Data: domain.CBRentAmount + "2026-03"}},
 		{{Text: "Later", Data: domain.CBRentLater + "2026-03"}},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	reminder := tb.api.last()
 
-	// "Later" only answers and removes the keyboard.
+	// "Later" only answers when the next reminder comes and removes the
+	// keyboard: the March rent was due on the 5th, so tomorrow.
 	tb.pressOn(t, reminder, domain.CBRentLater+"2026-03")
-	if got := tb.lastAnswer(); !strings.Contains(got, "remind you again") {
+	if got := tb.lastAnswer(); got != "👌 OK, I will remind you tomorrow." {
 		t.Errorf("later answer = %q", got)
 	}
 	if len(tb.api.markups) != 1 || tb.api.markups[0].messageID != reminder.messageID {
@@ -123,9 +125,15 @@ func TestRentReminderButtons(t *testing.T) {
 	if len(tb.payments(t)) != 0 {
 		t.Fatal("later must not record a payment")
 	}
+	// Before the due day the next reminder comes on it.
+	tb.pressOn(t, reminder, domain.CBRentLater+"2026-04")
+	if got := tb.lastAnswer(); got != "👌 OK, I will remind you on Apr 5, the due day." {
+		t.Errorf("later before the due day = %q", got)
+	}
 
 	// "Paid" records the configured rent with the reminder source and
-	// finishes the message (text kept, paid line appended, no keyboard).
+	// finishes the message: text kept, the record appended, only an undo
+	// left.
 	tb.pressOn(t, reminder, domain.CBRentPaid+"2026-03")
 	pays := tb.payments(t)
 	if len(pays) != 1 || pays[0].Kind != domain.PaymentRent || pays[0].Amount != 1200050 ||
@@ -133,10 +141,11 @@ func TestRentReminderButtons(t *testing.T) {
 		t.Fatalf("payments = %+v", pays)
 	}
 	done := tb.api.last()
-	if !done.edit || done.messageID != reminder.messageID || done.markup != nil {
-		t.Errorf("paid should edit the reminder without keyboard: %+v", done)
+	undo := cbPay + "undo:" + strconv.FormatInt(pays[0].ID, 10)
+	if !done.edit || done.messageID != reminder.messageID || len(done.inlineData()) != 1 || !done.hasButton(undo) {
+		t.Errorf("paid should edit the reminder with an undo only: %+v", done)
 	}
-	if !strings.HasPrefix(done.text, "Rent reminder for March") || !strings.Contains(done.text, "✅ Paid: rent for March 2026, 12000.50 UAH.") {
+	if done.text != "Rent reminder for March\n\n✅ Rent for March 2026 recorded: ₴12,000.50." {
 		t.Errorf("paid text = %q", done.text)
 	}
 	if got := tb.lastAnswer(); !strings.Contains(got, "Recorded") {
@@ -153,10 +162,38 @@ func TestRentReminderButtons(t *testing.T) {
 	}
 	tb.expectLast(t, "already recorded")
 
+	// The undo takes the payment back: the month is due again.
+	tb.press(t, reminder.messageID, undo)
+	if got := tb.lastAnswer(); got != "↩️ Undone" {
+		t.Errorf("undo answer = %q", got)
+	}
+	// The rent service keeps its own (real) clock: the date comes from the
+	// payment.
+	gone := tb.expectLast(t, "↩️ Removed: "+tb.shortDate(domain.LangEN, pays[0].PaidAt.In(tb.user(t).Location()))+" · Rent · ₴12,000.50")
+	if gone.markup != nil || len(tb.payments(t)) != 0 {
+		t.Errorf("after the undo: %+v, payments %d", gone, len(tb.payments(t)))
+	}
+	tb.press(t, reminder.messageID, undo)
+	if got := tb.lastAnswer(); got != "That payment is gone already." {
+		t.Errorf("undo again = %q", got)
+	}
+
 	// Malformed payloads are refused politely.
 	tb.press(t, reminder.messageID, domain.CBRentPaid+"garbage")
 	if got := tb.lastAnswer(); !strings.Contains(got, "pick one") {
 		t.Errorf("garbage answer = %q", got)
+	}
+
+	// "Another amount" asks for it.
+	tb.press(t, reminder.messageID, domain.CBRentAmount+"2026-03")
+	if tb.state(t) != string(stBillRentAmount) {
+		t.Fatalf("state = %q, want bill_rent_amount", tb.state(t))
+	}
+	tb.expectLast(t, "How much did you pay for the rent for March 2026? Usually ₴12,000.50.")
+	tb.text(t, "11 000")
+	rec := tb.expectLast(t, "✅ Rent for March 2026 recorded: ₴11,000.")
+	if pays := tb.payments(t); len(pays) != 1 || pays[0].Amount != 1100000 || !rec.hasButton(cbPay+"undo:"+strconv.FormatInt(pays[0].ID, 10)) {
+		t.Errorf("another amount: payments %+v, buttons %v", pays, rec.inlineData())
 	}
 }
 
@@ -228,21 +265,20 @@ func TestPayRentFlow(t *testing.T) {
 	onboardWithoutInverter(t, tb)
 
 	tb.text(t, "/pay")
-	menu := tb.expectLast(t, "What would you like to record")
-	if !menu.hasButton(cbPay+"rent") || !menu.hasButton(cbPay+"utility") {
-		t.Fatalf("pay menu buttons = %v", menu.inlineData())
-	}
-
+	menu := tb.expectLast(t, "💸 What did you pay?\n📷 Or just send a photo of the bill.")
 	// Nothing paid yet: the previous month is the upcoming (overdue) one.
-	tb.press(t, menu.messageID, cbPay+"rent")
-	st := tb.expectLast(t, "Rent for February 2026: 12000.50 UAH")
-	if !strings.Contains(st.text, "Due date: Feb 5, 2026") || !strings.Contains(st.text, "33 days overdue") {
-		t.Errorf("status text = %q", st.text)
+	if got := tb.buttonText(t, menu, cbPay+"rent"); got != "🏠 Rent for February" {
+		t.Errorf("rent button = %q", got)
 	}
+	tb.press(t, menu.messageID, cbPay+"rent")
+	st := tb.expectLast(t, "🏠 Rent for February 2026: ₴12,000.50\n❗ Was due Feb 5: 33 days overdue.")
 	// The Paid button is the bot's own payload (source "manual"), not the
 	// reminder's domain.CBRentPaid.
 	if !st.hasButton(cbPay+"rent:paid:2026-02") || !st.hasButton(cbPay+"rent:amount:2026-02") || !st.hasButton(cbPay+"menu") {
 		t.Fatalf("status buttons = %v", st.inlineData())
+	}
+	if got := tb.buttonText(t, st, cbPay+"rent:paid:2026-02"); got != "✅ Paid ₴12,000.50" {
+		t.Errorf("paid button = %q", got)
 	}
 
 	// Different amount: validation, then the payment with the typed amount.
@@ -250,7 +286,7 @@ func TestPayRentFlow(t *testing.T) {
 	if tb.state(t) != string(stBillRentAmount) {
 		t.Fatalf("state = %q, want bill_rent_amount", tb.state(t))
 	}
-	prompt := tb.expectLast(t, "amount you paid for February 2026 (configured rent: 12000.50 UAH)")
+	prompt := tb.expectLast(t, "How much did you pay for the rent for February 2026? Usually ₴12,000.50.")
 	if !prompt.hasButton(cbPay + "cancel") {
 		t.Errorf("prompt buttons = %v", prompt.inlineData())
 	}
@@ -262,7 +298,7 @@ func TestPayRentFlow(t *testing.T) {
 		t.Fatalf("validation must keep the state, got %q", tb.state(t))
 	}
 	tb.text(t, "11 500")
-	tb.expectLast(t, "Rent for February 2026 recorded: 11500.00 UAH")
+	tb.expectLast(t, "✅ Rent for February 2026 recorded: ₴11,500.")
 	if tb.state(t) != "" {
 		t.Errorf("state after recording = %q", tb.state(t))
 	}
@@ -281,7 +317,7 @@ func TestPayRentFlow(t *testing.T) {
 		t.Errorf("march status = %q", st.text)
 	}
 	tb.pressOn(t, st, cbPay+"rent:paid:2026-03")
-	tb.expectLast(t, "✅ Paid: rent for March 2026, 12000.50 UAH.")
+	tb.expectLast(t, "✅ Rent for March 2026 recorded: ₴12,000.50.")
 	pays = tb.payments(t)
 	if len(pays) != 2 || pays[1].Amount != 1200050 || pays[1].Source != domain.SourceManual || pays[1].Period != period(time.March) {
 		t.Fatalf("payments = %+v", pays)
@@ -297,15 +333,15 @@ func TestPayRentFlow(t *testing.T) {
 	menu = tb.api.last()
 	tb.press(t, menu.messageID, cbPay+"rent")
 	st = tb.expectLast(t, "Rent for April 2026")
-	if !strings.Contains(st.text, "Due in 26 days") {
+	if !strings.Contains(st.text, "⏳ Due Apr 5, in 26 days.") {
 		t.Errorf("april status = %q", st.text)
 	}
 	tb.press(t, st.messageID, cbPay+"menu")
-	tb.expectLast(t, "What would you like to record")
+	tb.expectLast(t, "What did you pay?")
 
 	// Cancel button of the amount prompt.
 	tb.press(t, st.messageID, cbPay+"rent:amount:2026-04")
-	tb.expectLast(t, "amount you paid for April 2026")
+	tb.expectLast(t, "rent for April 2026")
 	tb.press(t, tb.api.last().messageID, cbPay+"cancel")
 	tb.expectLast(t, "Cancelled")
 	if tb.state(t) != "" {
@@ -317,36 +353,33 @@ func TestUtilityBillFlow(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
 
-	// The reply-keyboard label works like /pay.
-	tb.text(t, "💸 Pay")
-	menu := tb.expectLast(t, "What would you like to record")
-	tb.press(t, menu.messageID, cbPay+"utility")
-	if tb.state(t) != string(stBillCategory) {
-		t.Fatalf("state = %q, want bill_category", tb.state(t))
+	// The reply-keyboard label works like /pay; the utilities are on the
+	// first screen.
+	tb.text(t, "💸 Record payment")
+	menu := tb.expectLast(t, "What did you pay?")
+	for _, cat := range payCategories {
+		if !menu.hasButton(cbPay + "bill:" + string(cat)) {
+			t.Errorf("pay screen lacks %s: %v", cat, menu.inlineData())
+		}
 	}
-	cat := tb.expectLast(t, "Which utility is the bill for")
-	if !cat.hasButton(cbPay+"cat:electricity") || !cat.hasButton(cbPay+"cat:other") || !cat.hasButton(cbPay+"cancel") || cat.hasButton(cbPay+"keep") {
-		t.Fatalf("category buttons = %v", cat.inlineData())
+	if !menu.hasButton(cbPay+"total") || menu.hasButton(cbPay+"utility") {
+		t.Errorf("pay screen = %v", menu.inlineData())
 	}
-	// Text instead of a button repeats the question.
-	tb.text(t, "gas")
-	tb.expectLast(t, "Which utility is the bill for")
-	if got := tb.state(t); got != string(stBillCategory) {
-		t.Fatalf("state = %q", got)
+	if got := tb.buttonText(t, menu, cbPay+"bill:electricity"); got != "⚡ Electricity" {
+		t.Errorf("electricity button = %q", got)
 	}
-	// Unknown category is refused.
-	tb.press(t, cat.messageID, cbPay+"cat:bogus")
+	tb.press(t, menu.messageID, cbPay+"bill:bogus")
 	if got := tb.lastAnswer(); !strings.Contains(got, "pick one") {
 		t.Errorf("bogus category answer = %q", got)
 	}
 
-	tb.press(t, cat.messageID, cbPay+"cat:gas")
-	if _, ok := tb.api.find("Category: Gas"); !ok {
-		t.Error("category acknowledgement missing")
-	}
 	// Utilities are paid for the month behind: February by default, March
 	// a button away; the currency is the household one unless switched.
-	amount := tb.expectLast(t, "Gas for February 2026: enter the amount in UAH")
+	tb.press(t, menu.messageID, cbPay+"bill:gas")
+	amount := tb.expectLast(t, "🔥 Gas: the bill for February\n💰 How much did you pay, ₴? E.g. 850 or 850.50.")
+	if !amount.edit || amount.messageID != menu.messageID {
+		t.Errorf("the pay screen turns into the prompt: %+v", amount)
+	}
 	for _, d := range []string{cbPay + "cancel", cbPay + "per:2026-03", cbPay + "cur:USD", cbPay + "cur:EUR"} {
 		if !amount.hasButton(d) {
 			t.Errorf("amount buttons = %v, missing %s", amount.inlineData(), d)
@@ -355,11 +388,14 @@ func TestUtilityBillFlow(t *testing.T) {
 	if amount.hasButton(cbPay+"per:2026-02") || amount.hasButton(cbPay+"cur:UAH") {
 		t.Errorf("the current month and currency are not offered again: %v", amount.inlineData())
 	}
+	if got := tb.buttonText(t, amount, cbPay+"per:2026-03"); got != "📅 No, it is for March" {
+		t.Errorf("month button = %q", got)
+	}
 	if tb.state(t) != string(stBillAmount) {
 		t.Fatalf("state = %q, want bill_amount", tb.state(t))
 	}
 	tb.press(t, amount.messageID, cbPay+"per:2026-03")
-	amount = tb.expectLast(t, "Gas for March 2026: enter the amount in UAH")
+	amount = tb.expectLast(t, "🔥 Gas: the bill for March")
 	if got := tb.lastAnswer(); got != "March 2026" {
 		t.Errorf("month toast = %q", got)
 	}
@@ -378,37 +414,16 @@ func TestUtilityBillFlow(t *testing.T) {
 	if tb.state(t) != string(stBillAmount) {
 		t.Fatalf("ambiguous amount must keep the state, got %q", tb.state(t))
 	}
+
+	// The amount is all it takes: recorded paid today, the prompt loses its
+	// buttons and the card corrects the rest.
+	before := len(tb.api.markups)
 	tb.text(t, "850,50")
-	if _, ok := tb.api.find("Amount: 850.50 UAH"); !ok {
-		t.Error("amount acknowledgement missing")
-	}
-	date := tb.expectLast(t, "When was 850.50 UAH paid")
-	if !date.hasButton(cbPay+"date:today") || date.hasButton(cbPay+"keep") {
-		t.Fatalf("date buttons = %v", date.inlineData())
-	}
-	if tb.state(t) != string(stBillDate) {
-		t.Fatalf("state = %q, want bill_date", tb.state(t))
-	}
-	tb.text(t, "31.02.2026")
-	tb.expectLast(t, "valid date")
-	tb.text(t, "05.03.2026")
-	if _, ok := tb.api.find("Date: Mar 5, 2026"); !ok {
-		t.Error("date acknowledgement missing")
-	}
-	note := tb.expectLast(t, "Add a note")
-	if !note.hasButton(cbPay + "note:skip") {
-		t.Fatalf("note buttons = %v", note.inlineData())
-	}
-	if tb.state(t) != string(stBillNote) {
-		t.Fatalf("state = %q, want bill_note", tb.state(t))
-	}
-	tb.text(t, "Invoice 42")
-	saved := tb.expectLast(t, "Bill saved: Gas, 850.50 UAH, paid on Mar 5, 2026 (period: March 2026)")
-	if !strings.Contains(saved.text, "Note: Invoice 42") {
-		t.Errorf("saved text = %q", saved.text)
-	}
 	if tb.state(t) != "" {
-		t.Errorf("state after save = %q", tb.state(t))
+		t.Errorf("state after the amount = %q", tb.state(t))
+	}
+	if len(tb.api.markups) != before+1 || tb.api.markups[before].messageID != menu.messageID || len(tb.api.markups[before].inlineData()) != 0 {
+		t.Errorf("the answered prompt keeps its buttons: %+v", tb.api.markups[before:])
 	}
 	pays := tb.payments(t)
 	if len(pays) != 1 {
@@ -416,42 +431,166 @@ func TestUtilityBillFlow(t *testing.T) {
 	}
 	p := pays[0]
 	if p.Kind != domain.PaymentUtility || p.Category != "gas" || p.Amount != 85050 || p.Currency != domain.CurrencyUAH ||
-		p.Period != period(time.March) || p.Note != "Invoice 42" || p.Source != domain.SourceManual || p.PaidAt.Day() != 5 {
+		p.Period != period(time.March) || p.Note != "" || p.Source != domain.SourceManual || p.PaidAt.Day() != 10 {
 		t.Errorf("payment = %+v", p)
 	}
-
-	// Today button and Skip; then a cancel in the middle.
-	tb.text(t, "/pay")
-	tb.press(t, tb.api.last().messageID, cbPay+"utility")
-	tb.press(t, tb.api.last().messageID, cbPay+"cat:electricity")
-	tb.text(t, "120")
-	date = tb.expectLast(t, "When was 120.00 UAH paid")
-	tb.press(t, date.messageID, cbPay+"date:today")
-	if _, ok := tb.api.find("Date: Mar 10, 2026"); !ok {
-		t.Error("today acknowledgement missing")
-	}
-	tb.press(t, tb.api.last().messageID, cbPay+"note:skip")
-	saved = tb.expectLast(t, "Bill saved: Electricity, 120.00 UAH, paid on Mar 10, 2026")
-	if strings.Contains(saved.text, "Note:") {
-		t.Errorf("skipped note must not be shown: %q", saved.text)
-	}
-	if len(tb.payments(t)) != 2 {
-		t.Fatalf("payments = %+v", tb.payments(t))
+	id := strconv.FormatInt(p.ID, 10)
+	card := tb.expectLast(t, "✅ Recorded: 🔥 Gas, ₴850.50\nThe bill for March · paid Mar 10")
+	if got := strings.Join(card.inlineData(), " "); got != "pay:fix:month:"+id+" pay:fix:date:"+id+" pay:fix:note:"+id+" pay:undo:"+id+" pay:new" {
+		t.Errorf("card buttons = %s", got)
 	}
 
+	// A note, typed.
+	tb.press(t, card.messageID, cbPay+"fix:note:"+id)
+	tb.expectLast(t, "📝 Type a note")
+	if tb.state(t) != string(stBillFixNote) {
+		t.Fatalf("state = %q, want bill_fix_note", tb.state(t))
+	}
+	tb.text(t, "Invoice 42")
+	card = tb.expectLast(t, "📝 Note: Invoice 42")
+	if tb.state(t) != "" || tb.payments(t)[0].Note != "Invoice 42" {
+		t.Errorf("note: state %q, payment %+v", tb.state(t), tb.payments(t)[0])
+	}
+
+	// Another date: a future one is refused; one in February points at the
+	// January bill, a button away.
+	tb.press(t, card.messageID, cbPay+"fix:date:"+id)
+	dates := tb.expectLast(t, "When did you pay?")
+	for _, d := range []string{"day:" + id + ":0", "day:" + id + ":1", "day:" + id + ":2", "card:" + id} {
+		if !dates.hasButton(cbPay + d) {
+			t.Errorf("date buttons = %v, missing %s", dates.inlineData(), d)
+		}
+	}
+	tb.text(t, "11.03.2026")
+	tb.expectLast(t, "no later than today")
+	tb.text(t, "28.2")
+	card = tb.expectLast(t, "❓ Paid on Feb 28: is it the bill for January, maybe?")
+	if !card.hasButton(cbPay + "mon:" + id + ":2026-01") {
+		t.Errorf("hint buttons = %v", card.inlineData())
+	}
+	if got := tb.payments(t)[0].PaidAt; got.Month() != time.February || got.Day() != 28 {
+		t.Errorf("paid at = %v", got)
+	}
+	tb.press(t, card.messageID, cbPay+"mon:"+id+":2026-01")
+	if got := tb.lastAnswer(); got != "📅 Now for January" {
+		t.Errorf("month toast = %q", got)
+	}
+	card = tb.expectLast(t, "The bill for January")
+	if strings.Contains(card.text, "❓") || tb.payments(t)[0].Period != period(time.January) {
+		t.Errorf("after the month: %q", card.text)
+	}
+	// "Yesterday" on the date buttons.
+	tb.press(t, card.messageID, cbPay+"fix:date:"+id)
+	tb.press(t, card.messageID, cbPay+"day:"+id+":1")
+	if got := tb.payments(t)[0].PaidAt; got.Day() != 9 || tb.state(t) != "" {
+		t.Errorf("yesterday: paid at %v, state %q", got, tb.state(t))
+	}
+
+	// Another month from the picker: the bill's month ticked, earlier ones
+	// a button away.
+	tb.press(t, card.messageID, cbPay+"fix:month:"+id)
+	months := tb.expectLast(t, "📅 Which month is this bill for?")
+	if got := tb.buttonText(t, months, cbPay+"mon:"+id+":2026-01"); got != "✅ January" {
+		t.Errorf("ticked month = %q", got)
+	}
+	tb.press(t, card.messageID, cbPay+"fix:month:"+id+":3")
+	months = tb.expectLast(t, "📅 Which month is this bill for?")
+	if !months.hasButton(cbPay+"mon:"+id+":2025-10") || !months.hasButton(cbPay+"fix:month:"+id+":6") {
+		t.Errorf("earlier months = %v", months.inlineData())
+	}
+	if got := tb.buttonText(t, months, cbPay+"mon:"+id+":2025-12"); got != "December 2025" {
+		t.Errorf("a month of another year = %q", got)
+	}
+	tb.press(t, card.messageID, cbPay+"card:"+id)
+	tb.expectLast(t, "✅ Recorded: 🔥 Gas, ₴850.50")
+
+	// The note goes with a button.
+	tb.press(t, card.messageID, cbPay+"fix:note:"+id)
+	tb.press(t, card.messageID, cbPay+"nonote:"+id)
+	if tb.payments(t)[0].Note != "" || tb.state(t) != "" {
+		t.Errorf("no note: %+v, state %q", tb.payments(t)[0], tb.state(t))
+	}
+
+	// Undo.
+	tb.press(t, card.messageID, cbPay+"undo:"+id)
+	if got := tb.lastAnswer(); got != "↩️ Undone" {
+		t.Errorf("undo toast = %q", got)
+	}
+	gone := tb.expectLast(t, "↩️ Removed: Mar 9 · 🔥 Gas · ₴850.50")
+	if gone.markup != nil || len(tb.payments(t)) != 0 {
+		t.Errorf("after the undo: %+v, payments %d", gone, len(tb.payments(t)))
+	}
+	tb.press(t, card.messageID, cbPay+"fix:month:"+id)
+	if got := tb.lastAnswer(); got != "That payment is gone already." {
+		t.Errorf("a button of an undone card = %q", got)
+	}
+
+	// Another payment opens the pay screen as a new message.
+	n := len(tb.api.all())
+	tb.press(t, card.messageID, cbPay+"new")
+	if m := tb.api.last(); len(tb.api.all()) != n+1 || m.edit || !strings.Contains(m.text, "What did you pay?") {
+		t.Errorf("another payment = %+v", m)
+	}
+
+	// A currency typed with the amount; a cancel in the middle.
+	tb.press(t, tb.api.last().messageID, cbPay+"bill:internet")
+	tb.text(t, "20$")
+	tb.expectLast(t, "✅ Recorded: 🌐 Internet, $20")
+	if pays := tb.payments(t); len(pays) != 1 || pays[0].Currency != domain.CurrencyUSD || pays[0].Amount != 2000 {
+		t.Errorf("typed currency: %+v", pays)
+	}
 	tb.text(t, "/pay")
-	tb.press(t, tb.api.last().messageID, cbPay+"utility")
+	tb.press(t, tb.api.last().messageID, cbPay+"bill:electricity")
 	tb.press(t, tb.api.last().messageID, cbPay+"cancel")
 	tb.expectLast(t, "Cancelled")
-	if tb.state(t) != "" || len(tb.payments(t)) != 2 {
+	if tb.state(t) != "" || len(tb.payments(t)) != 1 {
 		t.Errorf("cancel: state %q payments %d", tb.state(t), len(tb.payments(t)))
 	}
 
 	// Stale dialogue buttons after the dialogue ended are reported as expired.
-	tb.press(t, cat.messageID, cbPay+"cat:gas")
+	tb.press(t, amount.messageID, cbPay+"per:2026-03")
 	if got := tb.lastAnswer(); !strings.Contains(got, "no longer active") {
 		t.Errorf("stale button answer = %q", got)
 	}
+}
+
+// TestBillDuplicate: a bill like one already recorded (same utility, month
+// and amount) is asked about before it is recorded again.
+func TestBillDuplicate(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	add := func() {
+		t.Helper()
+		tb.text(t, "/pay")
+		tb.press(t, tb.api.last().messageID, cbPay+"bill:water")
+		tb.text(t, "120")
+	}
+	add()
+	tb.expectLast(t, "✅ Recorded: 💧 Water, ₴120")
+
+	add()
+	ask := tb.expectLast(t, "🤔 Already recorded for February: Mar 10 · 💧 Water · ₴120.\nIs this another payment?")
+	if tb.state(t) != string(stBillDuplicate) || !ask.hasButton(cbPay+"dup:yes") || !ask.hasButton(cbPay+"dup:no") {
+		t.Fatalf("state %q, buttons %v", tb.state(t), ask.inlineData())
+	}
+	tb.press(t, ask.messageID, cbPay+"dup:no")
+	tb.expectLast(t, "👍 OK, not recorded.")
+	if len(tb.payments(t)) != 1 || tb.state(t) != "" {
+		t.Errorf("not recorded: payments %d, state %q", len(tb.payments(t)), tb.state(t))
+	}
+
+	add()
+	ask = tb.expectLast(t, "Is this another payment?")
+	tb.press(t, ask.messageID, cbPay+"dup:yes")
+	tb.expectLast(t, "✅ Recorded: 💧 Water, ₴120")
+	if len(tb.payments(t)) != 2 || tb.state(t) != "" {
+		t.Errorf("recorded again: payments %d, state %q", len(tb.payments(t)), tb.state(t))
+	}
+	// Another amount is no duplicate.
+	tb.text(t, "/pay")
+	tb.press(t, tb.api.last().messageID, cbPay+"bill:water")
+	tb.text(t, "121")
+	tb.expectLast(t, "✅ Recorded: 💧 Water, ₴121")
 }
 
 // --- /meters -------------------------------------------------------------------
@@ -593,10 +732,6 @@ func TestReports(t *testing.T) {
 	onboardWithoutInverter(t, tb)
 	ctx := context.Background()
 	user := tb.user(t)
-	settings, _ := tb.deps.Home.Settings(ctx, user.ID)
-	if _, err := tb.deps.Rent.MarkPaid(ctx, user, settings, period(time.March), 0, ""); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := tb.deps.Bills.Add(ctx, user.ID, domain.CategoryElectricity, 50000, domain.CurrencyUAH, period(time.March),
 		time.Date(2026, 3, 7, 10, 0, 0, 0, time.UTC), "invoice 42", ""); err != nil {
 		t.Fatal(err)
@@ -606,59 +741,87 @@ func TestReports(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The running month says what is due while the rent is not paid.
 	tb.text(t, "/current_month")
-	cur := tb.api.last()
-	for _, want := range []string{
-		"📊 Expenses for March 2026", "🏠 Rent: 12000.50 UAH", "• Electricity: 500.00 UAH",
-		"💰 Total: 12500.50 UAH", "🧾 Payments:", "Mar 7, 2026 · Electricity · 500.00 UAH — invoice 42", "· Rent · 12000.50 UAH",
-	} {
-		if !strings.Contains(cur.text, want) {
-			t.Errorf("current month missing %q:\n%s", want, cur.text)
+	if got := tb.api.last().text; !strings.Contains(got, "🏠 Rent: not paid yet, ₴12,000.50 due Mar 5\n") {
+		t.Errorf("current month before the rent:\n%s", got)
+	}
+	settings, _ := tb.deps.Home.Settings(ctx, user.ID)
+	if _, err := tb.deps.Rent.MarkPaid(ctx, user, settings, period(time.March), 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	// The rent service keeps its own (real) clock: the date comes from the
+	// payment.
+	var paid string
+	for _, p := range tb.payments(t) {
+		if p.Kind == domain.PaymentRent {
+			paid = tb.shortDate(domain.LangEN, p.PaidAt.In(user.Location()))
 		}
 	}
-	if strings.Contains(cur.text, "Gas") {
-		t.Errorf("February bill leaked into the current month:\n%s", cur.text)
+	tb.text(t, "/current_month")
+	cur := tb.api.last()
+	want := "📊 March 2026 (in progress)\n🏠 Rent: ₴12,000.50 · " + paid + "\n🧾 Utilities: ₴500\n   ⚡ Electricity: ₴500 · Mar 7 — invoice 42\n💰 Total: ₴12,500.50"
+	if cur.text != want {
+		t.Errorf("current month:\n%s\nwant:\n%s", cur.text, want)
+	}
+	// The month before, the record to fix and the ranges; nothing after the
+	// current month.
+	if got := strings.Join(cur.inlineData(), " "); got != "report:m:2026-02 report:del:2026-03 report:3 report:6 report:12" {
+		t.Errorf("month buttons = %s", got)
+	}
+	if got := tb.buttonText(t, cur, cbReport+"m:2026-02"); got != "◀️ February" {
+		t.Errorf("previous month button = %q", got)
 	}
 
 	tb.text(t, "/report")
+	menu := tb.expectLast(t, "📊 Which month to show?")
+	if got := strings.Join(menu.inlineData(), " "); got != "report:m:2026-03 report:m:2026-02 report:3 report:6 report:12" {
+		t.Errorf("reports menu = %s", got)
+	}
+	if got := strings.Join(menu.inlineButtons(), " | "); got != "📅 March | 📅 February | 📈 3 months | 📈 6 months | 📈 Year" {
+		t.Errorf("reports menu labels = %s", got)
+	}
+	tb.text(t, "/report 3")
 	rep := tb.api.last()
-	for _, want := range []string{
-		"Report for the last 3 months (January 2026 – March 2026)",
-		"January 2026: 0.00 UAH", "February 2026: 300.00 UAH", "March 2026: 12500.50 UAH",
-		"💰 Total: 12800.50 UAH", "📈 Monthly average: 4266.83 UAH",
-		"By category:", "🏠 Rent: 12000.50 UAH", "• Electricity: 500.00 UAH", "• Gas: 300.00 UAH",
-	} {
-		if !strings.Contains(rep.text, want) {
-			t.Errorf("report missing %q:\n%s", want, rep.text)
-		}
+	want = "📊 The last 3 months\n\nJanuary: ₴0\nFebruary: ₴300\nMarch (in progress): ₴12,500.50\n\n" +
+		"💰 Total: ₴12,800.50\n📈 On average: ₴150 a month (the current one aside)\n\n" +
+		"Of which:\n🏠 Rent: ₴12,000.50\n⚡ Electricity: ₴500\n🔥 Gas: ₴300"
+	if rep.text != want {
+		t.Errorf("range report:\n%s\nwant:\n%s", rep.text, want)
 	}
 	tb.text(t, "/report 12")
-	tb.expectLast(t, "Report for the last 12 months (April 2025 – March 2026)")
+	year := tb.expectLast(t, "📊 The last 12 months")
+	if got := tb.buttonText(t, year, cbReport+"m:2025-04"); got != "April 2025" {
+		t.Errorf("a month of the year = %q", got)
+	}
 	tb.text(t, "/report 5")
 	tb.expectLast(t, "must be 3, 6 or 12")
 	tb.text(t, "/report x")
 	tb.expectLast(t, "must be 3, 6 or 12")
 
-	// The menu button opens the inline menu; the buttons edit it in place.
+	// The menu button opens the menu; the buttons edit it in place.
 	tb.text(t, "📊 Reports")
-	menu := tb.expectLast(t, "Which report")
-	for _, d := range []string{cbReport + "month", cbReport + "prev", cbReport + "3", cbReport + "6", cbReport + "12"} {
-		if !menu.hasButton(d) {
-			t.Errorf("reports menu missing %q: %v", d, menu.inlineData())
-		}
+	menu = tb.expectLast(t, "Which month to show?")
+	tb.press(t, menu.messageID, cbReport+"m:2026-02")
+	prev := tb.api.last()
+	if want := "📊 February 2026\n🏠 Rent: not recorded\n🧾 Utilities: ₴300\n   🔥 Gas: ₴300 · Feb 20\n💰 Total: ₴300"; prev.text != want {
+		t.Errorf("previous month:\n%s\nwant:\n%s", prev.text, want)
 	}
-	tb.press(t, menu.messageID, cbReport+"prev")
-	prev := tb.expectLast(t, "Expenses for February 2026")
-	if !strings.Contains(prev.text, "• Gas: 300.00 UAH") || strings.Contains(prev.text, "Electricity") {
-		t.Errorf("previous month:\n%s", prev.text)
+	if !prev.hasButton(cbReport+"m:2026-01") || !prev.hasButton(cbReport+"m:2026-03") {
+		t.Errorf("previous month buttons = %v", prev.inlineData())
 	}
 	tb.press(t, menu.messageID, cbReport+"6")
-	six := tb.expectLast(t, "Report for the last 6 months (October 2025 – March 2026)")
-	if !six.edit || six.messageID != menu.messageID || !six.hasButton(cbReport+"month") {
+	six := tb.expectLast(t, "📊 The last 6 months")
+	if !six.edit || six.messageID != menu.messageID || !six.hasButton(cbReport+"m:2025-10") {
 		t.Errorf("report edit = %+v", six)
 	}
+	// The buttons of older messages.
 	tb.press(t, menu.messageID, cbReport+"month")
-	tb.expectLast(t, "Expenses for March 2026")
+	tb.expectLast(t, "📊 March 2026 (in progress)")
+	tb.press(t, menu.messageID, cbReport+"prev")
+	tb.expectLast(t, "📊 February 2026")
+	tb.press(t, menu.messageID, cbReport+"menu")
+	tb.expectLast(t, "Which month to show?")
 	tb.press(t, menu.messageID, cbReport+"7")
 	if got := tb.lastAnswer(); !strings.Contains(got, "3, 6 or 12") {
 		t.Errorf("bad months answer = %q", got)
@@ -670,17 +833,22 @@ func TestReports(t *testing.T) {
 
 	// An owned home has no rent line, unless a rent was paid in the period.
 	tb.setSettings(t, func(s *domain.HomeSettings) { s.RentEnabled = false })
-	tb.press(t, menu.messageID, cbReport+"prev")
+	tb.press(t, menu.messageID, cbReport+"m:2026-02")
 	if got := tb.api.last().text; strings.Contains(got, "Rent") {
 		t.Errorf("owned home, month without rent:\n%s", got)
 	}
-	tb.press(t, menu.messageID, cbReport+"month")
-	if got := tb.api.last().text; !strings.Contains(got, "🏠 Rent: 12000.50 UAH") {
+	tb.press(t, menu.messageID, cbReport+"m:2026-03")
+	if got := tb.api.last().text; !strings.Contains(got, "🏠 Rent: ₴12,000.50 · "+paid) {
 		t.Errorf("a rent paid stays in the report:\n%s", got)
 	}
 	tb.press(t, menu.messageID, cbReport+"3")
-	if got := tb.api.last().text; !strings.Contains(got, "🏠 Rent: 12000.50 UAH") {
+	if got := tb.api.last().text; !strings.Contains(got, "🏠 Rent: ₴12,000.50") {
 		t.Errorf("a rent paid stays in the range:\n%s", got)
+	}
+	// A month ahead has nothing yet.
+	tb.press(t, menu.messageID, cbReport+"m:2026-04")
+	if got := tb.api.last().text; got != "📊 April 2026\nNothing recorded for this month." {
+		t.Errorf("a month ahead:\n%s", got)
 	}
 }
 
@@ -848,30 +1016,34 @@ func TestDeletePayment(t *testing.T) {
 	}
 
 	tb.text(t, "/current_month")
-	month := tb.expectLast(t, "Expenses for March 2026")
-	if !month.hasButton(cbReport + "del:2026-03") {
-		t.Fatalf("month buttons = %v", month.inlineData())
+	month := tb.expectLast(t, "📊 March 2026")
+	if got := tb.buttonText(t, month, cbReport+"del:2026-03"); got != "✏️ Fix a record" {
+		t.Fatalf("fix button = %q (%v)", got, month.inlineData())
 	}
 	tb.press(t, month.messageID, cbReport+"del:2026-03")
-	pick := tb.expectLast(t, "Which payment of March 2026")
+	pick := tb.expectLast(t, "✏️ Which record for March to fix?")
 	id := strconv.FormatInt(bill.ID, 10)
 	if !pick.hasButton(cbReport+"delp:"+id+":2026-03") || !pick.hasButton(cbReport+"m:2026-03") {
 		t.Fatalf("pick buttons = %v", pick.inlineData())
 	}
+	if got := tb.buttonText(t, pick, cbReport+"delp:"+id+":2026-03"); got != "Mar 7 · ⚡ Electricity · ₴500 — invoice 42" {
+		t.Errorf("record button = %q", got)
+	}
 	tb.press(t, month.messageID, cbReport+"delp:"+id+":2026-03")
-	ask := tb.expectLast(t, "Delete the payment «Mar 7, 2026 · Electricity · 500.00 UAH — invoice 42»")
-	if !ask.hasButton(cbReport + "delok:" + id + ":2026-03") {
-		t.Fatalf("confirm buttons = %v", ask.inlineData())
+	ask := tb.expectLast(t, "🗑 Delete «Mar 7 · ⚡ Electricity · ₴500 — invoice 42»?\nIf the amount or the month is wrong, delete it and record it again.")
+	// The safe way back first, then the deletion.
+	if got := strings.Join(ask.inlineData(), " "); got != "report:del:2026-03 report:delok:"+id+":2026-03" {
+		t.Fatalf("confirm buttons = %s", got)
 	}
 	if len(tb.payments(t)) != 2 {
 		t.Fatal("asking deleted already")
 	}
 	tb.press(t, month.messageID, cbReport+"delok:"+id+":2026-03")
-	if got := tb.lastAnswer(); got != "Payment deleted." {
+	if got := tb.lastAnswer(); got != "🗑 Deleted" {
 		t.Errorf("toast = %q", got)
 	}
-	after := tb.expectLast(t, "Expenses for March 2026")
-	if strings.Contains(after.text, "Electricity") || !strings.Contains(after.text, "• Gas: 300.00 UAH") {
+	after := tb.expectLast(t, "📊 March 2026")
+	if strings.Contains(after.text, "Electricity") || !strings.Contains(after.text, "   🔥 Gas: ₴300 · Mar 8") {
 		t.Errorf("month after the deletion:\n%s", after.text)
 	}
 	if pays := tb.payments(t); len(pays) != 1 || pays[0].Category != "gas" {
@@ -885,34 +1057,5 @@ func TestDeletePayment(t *testing.T) {
 	tb.press(t, month.messageID, cbReport+"del:bogus")
 	if got := tb.lastAnswer(); !strings.Contains(got, "pick one") {
 		t.Errorf("bad month = %q", got)
-	}
-}
-
-// TestBillPeriodAskedAfterTheDate: a payment date that moves the bill to
-// another month than the amount step showed asks which month it is for.
-func TestBillPeriodAskedAfterTheDate(t *testing.T) {
-	tb := newTestBot(t)
-	onboardWithoutInverter(t, tb)
-	tb.text(t, "/pay")
-	tb.press(t, tb.api.last().messageID, cbPay+"utility")
-	tb.press(t, tb.api.last().messageID, cbPay+"cat:water")
-	tb.expectLast(t, "Water for February 2026")
-	tb.text(t, "120")
-	tb.expectLast(t, "When was 120.00 UAH paid")
-	tb.text(t, "28.02.2026")
-	ask := tb.expectLast(t, "Paid on Feb 28, 2026: that makes it the bill for January 2026")
-	if tb.state(t) != string(stBillPeriod) || !ask.hasButton(cbPay+"per:2026-01") || !ask.hasButton(cbPay+"per:2026-02") {
-		t.Fatalf("state %q, buttons %v", tb.state(t), ask.inlineData())
-	}
-	tb.press(t, ask.messageID, cbPay+"per:2025-11")
-	if got := tb.lastAnswer(); !strings.Contains(got, "pick one") {
-		t.Errorf("another month = %q", got)
-	}
-	tb.press(t, ask.messageID, cbPay+"per:2026-02")
-	tb.expectLast(t, "Add a note")
-	tb.press(t, tb.api.last().messageID, cbPay+"note:skip")
-	tb.expectLast(t, "(period: February 2026)")
-	if pays := tb.payments(t); len(pays) != 1 || pays[0].Period != period(time.February) {
-		t.Errorf("payments = %+v", pays)
 	}
 }

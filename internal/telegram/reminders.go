@@ -84,20 +84,27 @@ func (b *Bot) recordRentPaid(ctx context.Context, c *call, p domain.Period, sour
 	}
 	b.log.Info("telegram: rent marked paid", "user", c.home.ID, "period", p.String(), "amount", pay.Amount, "source", pay.Source)
 	b.answer(ctx, c, b.t(c.lang, "finance.rent_paid_toast"), false)
-	b.edit(ctx, c, appendLine(c.in.cbText, b.t(c.lang, "finance.rent_paid_done", map[string]any{
-		"Period": b.periodName(c.lang, p),
-		"Amount": pay.Money().String(),
-	})), nil)
+	text, kb := b.rentRecorded(ctx, c, pay)
+	b.edit(ctx, c, appendLine(c.in.cbText, text), kb)
 }
 
 // cbRentLater handles domain.CBRentLater + "YYYY-MM": the reminder is
 // dismissed with a toast and loses its buttons. The scheduler sends the
 // next reminder on its own schedule (daily while overdue).
 func (b *Bot) cbRentLater(ctx context.Context, c *call, arg string) {
-	if _, ok := b.parsePeriodArg(ctx, c, arg); !ok {
+	p, ok := b.parsePeriodArg(ctx, c, arg)
+	if !ok {
 		return
 	}
-	b.answer(ctx, c, b.t(c.lang, "finance.rent_later"), false)
+	// Say when the next reminder comes: on the due day before it, tomorrow
+	// from then on (the scheduler's stages).
+	toast := b.t(c.lang, "finance.rent_later_tomorrow")
+	if settings, err := b.deps.Home.Settings(ctx, c.home.ID); err == nil {
+		if due := b.deps.Rent.DueDate(settings, p, c.home.Location()); b.today(c).Before(due) {
+			toast = b.t(c.lang, "finance.rent_later_until", map[string]any{"Date": b.shortDate(c.lang, due)})
+		}
+	}
+	b.answer(ctx, c, toast, false)
 	b.dropKeyboard(ctx, c)
 }
 

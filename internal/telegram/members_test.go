@@ -226,9 +226,7 @@ func TestAdministratorRecords(t *testing.T) {
 	menu := tb.lastTo(t, olga.id)
 	tb.tap(t, olga, menu.messageID, cbPay+"total")
 	tb.send(t, olga, "320")
-	tb.tap(t, olga, tb.lastTo(t, olga.id).messageID, cbPay+"date:today")
-	tb.tap(t, olga, tb.lastTo(t, olga.id).messageID, cbPay+"note:skip")
-	if m := tb.lastTo(t, olga.id); !strings.Contains(m.text, "Bill saved: Utilities (total), 320.00 UAH") {
+	if m := tb.lastTo(t, olga.id); !strings.Contains(m.text, "✅ Recorded: 🧾 Utilities (one sum), ₴320") {
 		t.Fatalf("bill of an administrator = %q", m.text)
 	}
 	pays := tb.payments(t)
@@ -239,10 +237,29 @@ func TestAdministratorRecords(t *testing.T) {
 	// The utilities are for the month before: the superuser's report of it
 	// names who recorded them.
 	tb.text(t, "📊 Reports")
-	reports := tb.expectLast(t, "Which report")
-	tb.press(t, reports.messageID, cbReport+"prev")
-	if got := tb.api.last().text; !strings.Contains(got, "320.00 UAH · 👤 Olga") {
+	reports := tb.expectLast(t, "Which month to show?")
+	tb.press(t, reports.messageID, cbReport+"m:2026-02")
+	if got := tb.api.last().text; !strings.Contains(got, "   🧾 Utilities (one sum): ₴320 · Mar 10 · 👤 Olga") {
 		t.Errorf("report of the superuser:\n%s", got)
+	}
+
+	// The rent recorded by one tells the others who record (their
+	// reminders stop); the one who recorded it is not told.
+	before := len(tb.api.all())
+	tb.send(t, olga, "/pay")
+	tb.tap(t, olga, tb.lastTo(t, olga.id).messageID, cbPay+"rent")
+	tb.tap(t, olga, tb.lastTo(t, olga.id).messageID, cbPay+"rent:paid:2026-02")
+	if m := tb.lastTo(t, tgChat); m.text != "🏠 The rent for February 2026 is paid: ₴12,000.50 · 👤 Olga" {
+		t.Errorf("the superuser told = %q", m.text)
+	}
+	var told int
+	for _, m := range tb.api.all()[before:] {
+		if strings.HasPrefix(m.text, "🏠 The rent for February 2026 is paid") {
+			told++
+		}
+	}
+	if told != 1 {
+		t.Errorf("told %d times, want once", told)
 	}
 	tb.send(t, olga, "/status")
 	if m := tb.lastTo(t, olga.id); !strings.Contains(m.text, "Rent") {

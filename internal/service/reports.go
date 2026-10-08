@@ -72,7 +72,9 @@ type RangeReport struct {
 	// Total, Rent and Utilities are sums over the range in minor units of
 	// Currency.
 	Total, Rent, Utilities int64
-	// Average is Total divided by the number of months (integer division).
+	// Average is the monthly average of the complete months: the total of
+	// the months before the current one divided by their number (integer
+	// division); the running month is not over and would pull it down.
 	Average int64
 	// ByCategory sums utility payments per category over the range, in
 	// Currency.
@@ -182,7 +184,7 @@ func (r *Reports) Range(ctx context.Context, userID int64, months int, now time.
 			rep.ByCategory[cat] += v
 		}
 	}
-	rep.Average = rep.Total / int64(months)
+	rep.Average = (rep.Total - rep.Months[len(rep.Months)-1].Total) / int64(months-1)
 	return rep, nil
 }
 

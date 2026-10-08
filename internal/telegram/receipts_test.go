@@ -19,7 +19,7 @@ import (
 // several receipts at once, the currency notes and the albums of
 // screenshots read as one receipt.
 
-// receiptExt is an electricity receipt for 850.50 UAH paid on Mar 5.
+// receiptExt is an electricity receipt for ₴850.50 paid on Mar 5.
 func receiptExt() *ocr.Extraction {
 	return &ocr.Extraction{Kind: ocr.KindReceipt, Amount: f64(850.5), Currency: "UAH", Date: "2026-03-05", Category: "electricity", Confidence: 0.9}
 }
@@ -35,8 +35,8 @@ func TestPhotoReceiptSave(t *testing.T) {
 	card := sendPhotoAndWait(t, tb, "file-42", "March bill", "Receipt recognised")
 	p := tb.lastPhoto(t)
 	want := "🧾 Receipt recognised:\n" +
-		"Amount: 850.50 UAH\n" +
-		"Category: Electricity\n" +
+		"Amount: ₴850.50\n" +
+		"Category: ⚡ Electricity\n" +
 		"Period: February 2026\n" +
 		"Date: Mar 5, 2026\n" +
 		"🤖 Ollama (vision-test)\n" +
@@ -65,7 +65,7 @@ func TestPhotoReceiptSave(t *testing.T) {
 
 	tb.press(t, card.messageID, photoData("rs", p.ID))
 	saved := tb.cardOf(t, card)
-	if !strings.HasPrefix(saved.text, "✅ Bill saved: Electricity, 850.50 UAH, paid on Mar 5, 2026 (period: February 2026).") ||
+	if !strings.HasPrefix(saved.text, "✅ Bill saved: ⚡ Electricity, ₴850.50, paid on Mar 5, 2026 (period: February 2026).") ||
 		!strings.Contains(saved.text, "Note: March bill") || saved.markup != nil {
 		t.Errorf("saved card = %q %v", saved.text, saved.inlineData())
 	}
@@ -89,14 +89,14 @@ func TestPhotoReceiptsAtOnce(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
 	readers := setupOCR(t, tb, &ocr.Extraction{Kind: ocr.KindReceipt, Amount: f64(10), Currency: "UAH", Category: "gas", Date: "2026-03-05"}, nil)
-	first := sendPhotoAndWait(t, tb, "file-a", "", "Amount: 10.00 UAH")
+	first := sendPhotoAndWait(t, tb, "file-a", "", "Amount: ₴10")
 	firstID := tb.lastPhoto(t).ID
 	readers.ollama.set(&ocr.Extraction{Kind: ocr.KindReceipt, Amount: f64(20), Currency: "UAH", Category: "electricity", Date: "2026-03-06"}, nil)
-	second := sendPhotoAndWait(t, tb, "file-b", "", "Amount: 20.00 UAH")
+	second := sendPhotoAndWait(t, tb, "file-b", "", "Amount: ₴20")
 	secondID := tb.lastPhoto(t).ID
 
 	tb.press(t, second.messageID, photoData("rs", secondID))
-	if c := tb.cardOf(t, second); !strings.HasPrefix(c.text, "✅ Bill saved: Electricity, 20.00 UAH, paid on Mar 6, 2026") {
+	if c := tb.cardOf(t, second); !strings.HasPrefix(c.text, "✅ Bill saved: ⚡ Electricity, ₴20, paid on Mar 6, 2026") {
 		t.Fatalf("second card = %q", c.text)
 	}
 	var wg sync.WaitGroup
@@ -140,7 +140,7 @@ func TestPhotoReceiptForeignCurrency(t *testing.T) {
 
 	card := sendPhotoAndWait(t, tb, "file-usd", "", "Receipt recognised")
 	p := tb.lastPhoto(t)
-	for _, want := range []string{"Amount: 850.50 UAH", "Period: January 2026", "household currency is USD", "saved in UAH"} {
+	for _, want := range []string{"Amount: ₴850.50", "Period: January 2026", "household currency is USD", "saved in UAH"} {
 		if !strings.Contains(card.text, want) {
 			t.Errorf("card lacks %q: %q", want, card.text)
 		}
@@ -155,18 +155,18 @@ func TestPhotoReceiptForeignCurrency(t *testing.T) {
 		t.Error("the card keeps its buttons while the receipt is edited")
 	}
 	tb.press(t, cat.messageID, cbPay+"keep")
-	amount := tb.expectLast(t, "Electricity for January 2026: enter the amount in UAH")
+	amount := tb.expectLast(t, "⚡ Electricity: the bill for January\n💰 How much did you pay, ₴?")
 	if !amount.hasButton(cbPay+"keep") || !amount.hasButton(cbPay+"cur:USD") || amount.hasButton(cbPay+"cur:UAH") {
 		t.Fatalf("amount buttons = %v", amount.inlineData())
 	}
 	tb.press(t, amount.messageID, cbPay+"cur:USD")
-	tb.expectLast(t, "Electricity for January 2026: enter the amount in USD")
+	tb.expectLast(t, "⚡ Electricity: the bill for January\n💰 How much did you pay, $?")
 	tb.text(t, "22.5")
-	date := tb.expectLast(t, "When was 22.50 USD paid")
+	date := tb.expectLast(t, "When was $22.50 paid")
 	tb.press(t, date.messageID, cbPay+"keep")
 	tb.press(t, tb.api.last().messageID, cbPay+"note:skip")
-	tb.expectLast(t, "Bill saved: Electricity, 22.50 USD, paid on Mar 5, 2026 (period: January 2026)")
-	if c := tb.cardOf(t, card); !strings.HasPrefix(c.text, "✅ Bill saved: Electricity, 22.50 USD") || c.markup != nil {
+	tb.expectLast(t, "Bill saved: ⚡ Electricity, $22.50, paid on Mar 5, 2026 (period: January 2026)")
+	if c := tb.cardOf(t, card); !strings.HasPrefix(c.text, "✅ Bill saved: ⚡ Electricity, $22.50") || c.markup != nil {
 		t.Errorf("card after the dialogue = %q %v", c.text, c.inlineData())
 	}
 	tb.press(t, card.messageID, photoData("rs", p.ID))
@@ -176,7 +176,7 @@ func TestPhotoReceiptForeignCurrency(t *testing.T) {
 
 	card = sendPhotoAndWait(t, tb, "file-uah", "", "Receipt recognised")
 	tb.press(t, card.messageID, photoData("rs", tb.lastPhoto(t).ID))
-	if c := tb.cardOf(t, card); !strings.HasPrefix(c.text, "✅ Bill saved: Electricity, 850.50 UAH, paid on Mar 5, 2026 (period: January 2026)") {
+	if c := tb.cardOf(t, card); !strings.HasPrefix(c.text, "✅ Bill saved: ⚡ Electricity, ₴850.50, paid on Mar 5, 2026 (period: January 2026)") {
 		t.Errorf("saved card = %q", c.text)
 	}
 	pays := tb.payments(t)
@@ -197,7 +197,7 @@ func TestPhotoReceiptEdit(t *testing.T) {
 	}, nil)
 
 	card := sendPhotoAndWait(t, tb, "file-7", "", "Receipt recognised")
-	for _, want := range []string{"Amount: 99.00 UAH", "Category: Other", "not sure", "The receipt is in PLN", "taken as UAH"} {
+	for _, want := range []string{"Amount: ₴99", "Category: 📦 Other", "not sure", "The receipt is in PLN", "taken as UAH"} {
 		if !strings.Contains(card.text, want) {
 			t.Errorf("card lacks %q: %q", want, card.text)
 		}
@@ -209,23 +209,23 @@ func TestPhotoReceiptEdit(t *testing.T) {
 		t.Fatalf("category prompt should offer Keep: %v", cat.inlineData())
 	}
 	tb.press(t, cat.messageID, cbPay+"keep")
-	amount := tb.expectLast(t, "Other for February 2026: enter the amount in UAH")
+	amount := tb.expectLast(t, "📦 Other: the bill for February\n💰 How much did you pay, ₴?")
 	keep := false
 	for _, r := range amount.markup.(*models.InlineKeyboardMarkup).InlineKeyboard {
 		for _, b := range r {
-			if b.CallbackData == cbPay+"keep" && strings.Contains(b.Text, "99.00 UAH") {
+			if b.CallbackData == cbPay+"keep" && strings.Contains(b.Text, "₴99") {
 				keep = true
 			}
 		}
 	}
 	if !keep {
-		t.Fatalf("amount prompt should offer Keep 99.00 UAH: %v", amount.inlineData())
+		t.Fatalf("amount prompt should offer Keep ₴99: %v", amount.inlineData())
 	}
 	tb.text(t, "120")
-	date := tb.expectLast(t, "When was 120.00 UAH paid")
+	date := tb.expectLast(t, "When was ₴120 paid")
 	tb.press(t, date.messageID, cbPay+"keep")
 	tb.press(t, tb.api.last().messageID, cbPay+"note:skip")
-	tb.expectLast(t, "Bill saved: Other, 120.00 UAH, paid on Mar 5, 2026")
+	tb.expectLast(t, "Bill saved: 📦 Other, ₴120, paid on Mar 5, 2026")
 	pays := tb.payments(t)
 	if len(pays) != 1 || pays[0].Source != domain.SourceOCR || pays[0].Amount != 12000 || pays[0].Category != "other" || pays[0].PaidAt.Day() != 5 {
 		t.Fatalf("payments = %+v", pays)
@@ -267,11 +267,11 @@ func TestPhotoUtilityBillItems(t *testing.T) {
 
 	card := sendPhotoAndWait(t, tb, "file-bill", "", "Bill recognised")
 	want := "🧾 Bill recognised:\n" +
-		"• Electricity (Електроенергія): 512.40 UAH\n" +
-		"• Water (Водопостачання): 230.10 UAH\n" +
-		"• Gas (Газ): 180.00 UAH\n" +
-		"• Other (Вивіз сміття): 120.00 UAH\n" +
-		"Total: 1042.50 UAH\n" +
+		"• ⚡ Electricity (Електроенергія): ₴512.40\n" +
+		"• 💧 Water (Водопостачання): ₴230.10\n" +
+		"• 🔥 Gas (Газ): ₴180\n" +
+		"• 📦 Other (Вивіз сміття): ₴120\n" +
+		"Total: ₴1,042.50\n" +
 		"Period: February 2026\n" +
 		"Date: Mar 10, 2026\n" +
 		"🤖 Ollama (vision-test)\n" +
@@ -288,8 +288,8 @@ func TestPhotoUtilityBillItems(t *testing.T) {
 	}
 	tb.press(t, card.messageID, photoData("ri", p.ID))
 	done := tb.cardOf(t, card)
-	if !strings.HasPrefix(done.text, "✅ Saved per service for February 2026 (paid on Mar 10, 2026), 1042.50 UAH in all:") ||
-		!strings.Contains(done.text, "• Other (Вивіз сміття): 120.00 UAH") {
+	if !strings.HasPrefix(done.text, "✅ Saved per service for February 2026 (paid on Mar 10, 2026), ₴1,042.50 in all:") ||
+		!strings.Contains(done.text, "• 📦 Other (Вивіз сміття): ₴120") {
 		t.Errorf("confirmation = %q", done.text)
 	}
 	pays := tb.payments(t)
@@ -307,7 +307,7 @@ func TestPhotoUtilityBillItems(t *testing.T) {
 		}
 	}
 	tb.text(t, "/status")
-	if got := tb.api.last().text; !strings.Contains(got, "🧾 Utilities for February 2026: ✅ paid 1042.50 UAH") {
+	if got := tb.api.last().text; !strings.Contains(got, "🧾 Utilities for February 2026: ✅ paid ₴1,042.50") {
 		t.Errorf("status:\n%s", got)
 	}
 
@@ -315,11 +315,11 @@ func TestPhotoUtilityBillItems(t *testing.T) {
 	// is pointed out.
 	readers.ollama.set(utilityBill(1100), nil)
 	card = sendPhotoAndWait(t, tb, "file-bill2", "", "Bill recognised")
-	if !strings.Contains(card.text, "The services add up to 1042.50 UAH, not 1100.00 UAH") {
+	if !strings.Contains(card.text, "The services add up to ₴1,042.50, not ₴1,100") {
 		t.Errorf("mismatch not shown: %q", card.text)
 	}
 	tb.press(t, card.messageID, photoData("rs", tb.lastPhoto(t).ID))
-	if c := tb.cardOf(t, card); !strings.HasPrefix(c.text, "✅ Bill saved: Utilities (total), 1100.00 UAH") {
+	if c := tb.cardOf(t, card); !strings.HasPrefix(c.text, "✅ Bill saved: 🧾 Utilities (one sum), ₴1,100") {
 		t.Errorf("saved card = %q", c.text)
 	}
 	if pays := tb.payments(t); len(pays) != 5 || pays[4].Category != string(domain.CategoryUtilities) || pays[4].Amount != 110000 {
@@ -330,7 +330,7 @@ func TestPhotoUtilityBillItems(t *testing.T) {
 	readers.ollama.set(&ocr.Extraction{Kind: ocr.KindReceipt, Currency: "UAH", Category: "utilities", Items: []ocr.Item{
 		{Name: "Газопостачання", Category: "gas", Amount: 300}, {Name: "Розподіл газу", Category: "gas", Amount: 95.5},
 	}}, nil)
-	card = sendPhotoAndWait(t, tb, "file-gas", "", "Total: 395.50 UAH")
+	card = sendPhotoAndWait(t, tb, "file-gas", "", "Total: ₴395.50")
 	tb.press(t, card.messageID, photoData("rs", tb.lastPhoto(t).ID))
 	if pays := tb.payments(t); len(pays) != 6 || pays[5].Category != "gas" || pays[5].Amount != 39550 {
 		t.Fatalf("payments = %+v", pays)
@@ -619,11 +619,11 @@ func TestPhotoReceiptEditWhileReadingAgain(t *testing.T) {
 	readers.gemini.set(receiptExt(), nil)
 	tb.readPhotos()
 	tb.press(t, note.messageID, cbPay+"note:skip")
-	tb.expectLast(t, "Bill saved: Electricity, 900.00 UAH")
+	tb.expectLast(t, "Bill saved: ⚡ Electricity, ₴900")
 	if pays := tb.payments(t); len(pays) != 1 || pays[0].Amount != 90000 || tb.state(t) != "" {
 		t.Fatalf("payments = %+v, state %q", pays, tb.state(t))
 	}
-	if c := tb.cardOf(t, card); !strings.HasPrefix(c.text, "✅ Bill saved: Electricity, 900.00 UAH") {
+	if c := tb.cardOf(t, card); !strings.HasPrefix(c.text, "✅ Bill saved: ⚡ Electricity, ₴900") {
 		t.Errorf("card = %q", c.text)
 	}
 }

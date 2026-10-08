@@ -85,10 +85,10 @@ in their Telegram language. The descriptions below are the English ones.
 |---------|-------------|
 | `/start` | the main menu (start or resume the setup wizard before that) |
 | `/status` | home status: internet, rent, the utilities of the previous month, meter readings and every inverter (grid, sun, battery, load, temperature), with a Refresh button |
-| `/pay` | record the rent (a rented home only), the utilities as one total, or a separate utility bill; a bill is for the month before its payment and in the household currency unless switched at the amount |
+| `/pay` | record the rent (a rented home only), the utilities as one sum, or a utility bill: the amount is all it takes ("850", "20$"), the card that follows changes the month, the date or the note, or undoes it; a bill is for the month before its payment and in the household currency unless switched at the amount |
 | `/meters` | enter meter readings for the current month (or, one button away, the previous one); photos work here too |
-| `/current_month` | expenses for the current month; a payment entered by mistake can be deleted there |
-| `/report [3\|6\|12]` | aggregated report for the last N months (default 3) |
+| `/current_month` | the current month: the rent, the bills with their dates, the total; ◀️ / ▶️ walk the months, and a payment entered by mistake can be deleted there |
+| `/report [3\|6\|12]` | the reports menu (the current and the previous month, 3, 6 or 12 months); with a number, the last N months: per month, the total, the monthly average of the complete months and what it went on |
 | `/settings` | change language, time zone, location, rent (or none: an own home), the utilities line of the home status, the meters of the home and their day, photo recognition (Ollama / Gemini), notify hour, inverters (operating mode: backup supply, solar station or auto), alerts, event history retention |
 | `/users` | the people of the home: invite somebody with a one-time link (administrator or observer, valid 1 hour, 1 day or 7 days), change a member's role, block or remove them, withdraw an unused link; also the 👥 button of the main menu (the owner's) and of `/settings` |
 | `/rescan` | rescan the network for inverters |

@@ -258,6 +258,15 @@ func (p period) key() string  { return p.Format("2006-01") }
 func (p period) name() string { return p.Format("January 2006") }
 func (p period) prev() period { return period{p.AddDate(0, -1, 0)} }
 
+// month is the month as the bot names it in a line: the year only when it
+// is not the one of now.
+func (p period) month(now time.Time) string {
+	if p.Year() == now.Year() {
+		return p.Format("January")
+	}
+	return p.name()
+}
+
 // TestFromScratch runs the bot as it is deployed, from an empty database
 // and settings volume to a home in use, and through the failures it must
 // survive.
@@ -312,8 +321,9 @@ func TestFromScratch(t *testing.T) {
 		t.Errorf("about = %q", about.Text)
 	}
 
-	// A bill paid in the month the amount step showed belongs to the month
-	// before by its date: the bot asks, the bill stays where it was shown.
+	// A bill: the amount is all it takes, the card corrects the rest. A
+	// date in the month the bill was shown for points at the month before;
+	// the card asks and the bill stays where it was shown.
 	loc, err := time.LoadLocation(homeZone)
 	if err != nil {
 		t.Fatal(err)
@@ -322,34 +332,33 @@ func TestFromScratch(t *testing.T) {
 	shown := period{time.Date(now.Year(), now.Month(), 1, 12, 0, 0, 0, loc)}.prev()
 	paid := time.Date(shown.Year(), shown.Month(), 15, 12, 0, 0, 0, loc)
 	me.send("/pay")
-	pay := s.expect("What would you like to record", wait)
-	me.press(pay.MessageID, "pay:utility")
-	cats := s.expect("Which utility is the bill for", wait)
-	me.press(cats.MessageID, "pay:cat:water")
-	s.expect("Water for "+shown.name(), wait)
+	pay := s.expect("What did you pay?", wait)
+	me.press(pay.MessageID, "pay:bill:water")
+	s.expect("💧 Water: the bill for "+shown.month(now), wait)
 	me.send("350")
-	s.expect("When was 350.00 UAH paid", wait)
+	card := s.expect("✅ Recorded: 💧 Water, ₴350", wait)
+	if !strings.Contains(card.Text, "The bill for "+shown.month(now)) {
+		t.Errorf("card = %q", card.Text)
+	}
+	me.press(card.MessageID, card.button(t, "pay:fix:date:"))
+	s.expect("When did you pay?", wait)
 	me.send(paid.Format("02.01.2006"))
-	ask := s.expect("that makes it the bill for "+shown.prev().name(), wait)
-	me.press(ask.MessageID, "pay:per:"+shown.key())
-	note := s.expect("Add a note", wait)
-	me.press(note.MessageID, "pay:note:skip")
-	if saved := s.expect("Bill saved: Water, 350.00 UAH", wait); !strings.Contains(saved.Text, "(period: "+shown.name()+")") {
-		t.Errorf("saved = %q", saved.Text)
+	if hint := s.expect("is it the bill for "+shown.prev().month(now)+", maybe?", wait); !strings.Contains(hint.Text, "The bill for "+shown.month(now)) {
+		t.Errorf("hint = %q", hint.Text)
 	}
 
 	// The bill is deleted from the report of its month.
 	me.send("📊 Reports")
-	reports := s.expect("Which report do you want", wait)
-	me.press(reports.MessageID, "report:prev")
-	month := s.expect("Expenses for "+shown.name(), wait)
+	reports := s.expect("Which month to show?", wait)
+	me.press(reports.MessageID, "report:m:"+shown.key())
+	month := s.expect("📊 "+shown.name(), wait)
 	me.press(reports.MessageID, month.button(t, "report:del:"+shown.key()))
-	pick := s.expect("Which payment of "+shown.name(), wait)
+	pick := s.expect("to fix?", wait)
 	me.press(reports.MessageID, pick.button(t, "report:delp:"))
-	confirm := s.expect("Delete the payment", wait)
+	confirm := s.expect("🗑 Delete «", wait)
 	me.press(reports.MessageID, confirm.button(t, "report:delok:"))
-	s.expect("Payment deleted.", wait)
-	s.expect("No payments recorded this month yet", wait)
+	s.expect("🗑 Deleted", wait)
+	s.expect("Nothing recorded for this month.", wait)
 
 	// The settings of the bot: a change is stored and restarts the bot in
 	// place; the update that made it is not handled again.

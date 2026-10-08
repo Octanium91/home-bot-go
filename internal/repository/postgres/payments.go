@@ -50,6 +50,10 @@ SELECT period, kind, category, currency, SUM(amount)::bigint
  ORDER BY period, currency, kind, category`
 
 	sqlPaymentDelete = `DELETE FROM payments WHERE user_id = $1 AND id = $2`
+
+	sqlPaymentGet = `SELECT ` + paymentColumns + ` FROM payments WHERE user_id = $1 AND id = $2`
+
+	sqlPaymentUpdate = `UPDATE payments SET period = $3, paid_at = $4, note = $5 WHERE user_id = $1 AND id = $2`
 )
 
 // scanPayment reads one payments row in paymentColumns order.
@@ -166,4 +170,18 @@ func (r *Payments) Totals(ctx context.Context, userID int64, from, to domain.Per
 // predicate, so deleting somebody else's payment reports domain.ErrNotFound.
 func (r *Payments) Delete(ctx context.Context, userID, paymentID int64) error {
 	return execAffecting(ctx, r.pool, "delete payment", sqlPaymentDelete, userID, paymentID)
+}
+
+// Get implements domain.PaymentRepository.
+func (r *Payments) Get(ctx context.Context, userID, paymentID int64) (*domain.Payment, error) {
+	p, err := scanPayment(r.pool.QueryRow(ctx, sqlPaymentGet, userID, paymentID))
+	if err != nil {
+		return nil, wrapErr("get payment", err)
+	}
+	return p, nil
+}
+
+// Update implements domain.PaymentRepository.
+func (r *Payments) Update(ctx context.Context, p *domain.Payment) error {
+	return execAffecting(ctx, r.pool, "update payment", sqlPaymentUpdate, p.UserID, p.ID, p.Period.Date(), p.PaidAt, p.Note)
 }

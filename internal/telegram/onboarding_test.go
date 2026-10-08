@@ -636,7 +636,7 @@ func TestSettingsMenus(t *testing.T) {
 
 	// Rent submenu -> amount input -> saved.
 	tb.press(t, menu.messageID, cbSet+"rent")
-	rent := tb.expectLast(t, "12000.50 UAH")
+	rent := tb.expectLast(t, "₴12,000.50")
 	tb.press(t, rent.messageID, cbSet+"rent:amount")
 	tb.expectLast(t, "new monthly rent")
 	if tb.state(t) != string(stSettingsRentAmount) {
@@ -646,7 +646,7 @@ func TestSettingsMenus(t *testing.T) {
 	tb.expectLast(t, "valid amount")
 	tb.text(t, "9000")
 	saved := tb.expectLast(t, "Saved")
-	if !strings.Contains(saved.text, "9000.00 UAH") {
+	if !strings.Contains(saved.text, "₴9,000") {
 		t.Errorf("summary after save = %q", saved.text)
 	}
 	if tb.state(t) != "" {
@@ -657,7 +657,7 @@ func TestSettingsMenus(t *testing.T) {
 	tb.press(t, menu.messageID, cbSet+"rent:currency")
 	pick := tb.expectLast(t, "currency of your payments")
 	tb.press(t, pick.messageID, cbSet+"cur:EUR")
-	tb.expectLast(t, "9000.00 EUR")
+	tb.expectLast(t, "€9,000")
 
 	// Notify hour with validation, then cancel button on a prompt.
 	tb.press(t, menu.messageID, cbSet+"hour")

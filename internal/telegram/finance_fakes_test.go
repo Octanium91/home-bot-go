@@ -114,6 +114,29 @@ func (r *memPayments) Totals(_ context.Context, userID int64, from, to domain.Pe
 	return out, nil
 }
 
+func (r *memPayments) Get(_ context.Context, userID, paymentID int64) (*domain.Payment, error) {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	for _, p := range r.db.payments {
+		if p.ID == paymentID && p.UserID == userID {
+			return copyPayment(p), nil
+		}
+	}
+	return nil, domain.ErrNotFound
+}
+
+func (r *memPayments) Update(_ context.Context, p *domain.Payment) error {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	for _, q := range r.db.payments {
+		if q.ID == p.ID && q.UserID == p.UserID {
+			q.Period, q.PaidAt, q.Note = p.Period, p.PaidAt, p.Note
+			return nil
+		}
+	}
+	return domain.ErrNotFound
+}
+
 func (r *memPayments) Delete(_ context.Context, userID, paymentID int64) error {
 	r.db.mu.Lock()
 	defer r.db.mu.Unlock()

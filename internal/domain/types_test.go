@@ -140,3 +140,27 @@ func TestInverterMode(t *testing.T) {
 		}
 	}
 }
+
+func TestMoneyFormat(t *testing.T) {
+	for _, c := range []struct {
+		m    Money
+		lang Language
+		want string
+	}{
+		{Money{1200000, CurrencyUAH}, LangRU, "12 000 ₴"},
+		{Money{85050, CurrencyUAH}, LangUK, "850,50 ₴"},
+		{Money{10000, CurrencyUSD}, LangRU, "100 $"},
+		{Money{1200000, CurrencyUAH}, LangEN, "₴12,000"},
+		{Money{85050, CurrencyUAH}, LangEN, "₴850.50"},
+		{Money{123456789, CurrencyEUR}, LangEN, "€1,234,567.89"},
+		{Money{-5000, CurrencyUSD}, LangEN, "-$50"},
+		{Money{-5000, CurrencyUAH}, LangRU, "-50 ₴"},
+		{Money{0, CurrencyUAH}, LangRU, "0 ₴"},
+		{Money{99, CurrencyUAH}, LangRU, "0,99 ₴"},
+		{Money{1500, "PLN"}, LangEN, "15 PLN"},
+	} {
+		if got := c.m.Format(c.lang); got != c.want {
+			t.Errorf("%v in %s = %q, want %q", c.m, c.lang, got, c.want)
+		}
+	}
+}

@@ -102,7 +102,7 @@ func TestDialogSwitch(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
 	tb.text(t, "/pay")
-	tb.press(t, tb.api.last().messageID, cbPay+"utility")
+	tb.press(t, tb.api.last().messageID, cbPay+"bill:gas")
 	if tb.state(t) == "" {
 		t.Fatal("no dialogue")
 	}
@@ -115,7 +115,7 @@ func TestDialogSwitch(t *testing.T) {
 		t.Errorf("button = %v", busy.inlineButtons())
 	}
 	tb.press(t, busy.messageID, cbDialog+"go:"+cmdReport)
-	tb.expectLast(t, "Which report do you want")
+	tb.expectLast(t, "Which month to show?")
 	if tb.state(t) != "" {
 		t.Errorf("state after the switch = %q", tb.state(t))
 	}

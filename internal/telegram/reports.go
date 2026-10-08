@@ -14,36 +14,48 @@ import (
 
 // reports.go implements the reports of spec 1.7:
 //
-//   - /current_month: totals of the current month (the rent when the home
-//     is rented or one was paid, every utility category, total) followed by
-//     the list of payments; the menu shows the previous month the same way;
-//   - /report [3|6|12]: per-month totals of the last N months (3 by
-//     default), the total, the monthly average and the breakdown by
-//     category;
-//   - the "Reports" main-menu button: an inline menu with the five choices
-//     ("report:month", "report:prev", "report:3", "report:6", "report:12");
-//     pressing a button edits the menu message into the report and keeps
-//     the buttons so the user can switch between the views;
-//   - a month with payments offers to delete one recorded by mistake
-//     ("report:del:<YYYY-MM>" lists them, "report:delp:<id>:<YYYY-MM>" asks,
-//     "report:delok:<id>:<YYYY-MM>" deletes; "report:m:<YYYY-MM>" shows the
-//     month again).
+//   - the "Reports" main-menu button and /report: a menu of the current and
+//     the previous month by name ("report:m:<YYYY-MM>") and the 3, 6 and
+//     12 month ranges ("report:3", "report:6", "report:12");
+//   - a month (and /current_month): the rent and the bills, each payment on
+//     its own line under the sum it belongs to, the total and what was paid
+//     in other currencies; ◀️ and ▶️ walk to the neighbouring months, and
+//     "✏️ Fix a record" deletes one recorded by mistake ("report:del:<YYYY-MM>"
+//     lists them, "report:delp:<id>:<YYYY-MM>" asks, "report:delok:<id>:<YYYY-MM>"
+//     deletes);
+//   - a range (and /report 3|6|12): one line per month, the total, the
+//     monthly average of the complete months and what the money went on,
+//     with a button per month.
 //
-// The rendering functions are pure (they take the service reports as
+// "report:month" and "report:prev", the buttons of older messages, still
+// work. The rendering functions are pure (they take the service reports as
 // input) so that the tests can check the layout against fixtures.
 
-// reportsKeyboard offers the current and the previous month and the three
-// range lengths.
-func (b *Bot) reportsKeyboard(lang domain.Language) *models.InlineKeyboardMarkup {
-	rows := [][]models.InlineKeyboardButton{
-		row(btn(b.t(lang, "finance.btn_report_month"), cbReport+"month"),
-			btn(b.t(lang, "finance.btn_report_prev"), cbReport+"prev")),
-	}
+// reportsKeyboard offers the current and the previous month and the ranges.
+func (b *Bot) reportsKeyboard(c *call) *models.InlineKeyboardMarkup {
+	lang, cur := c.lang, b.currentPeriod(c)
+	return keyboard(
+		row(b.monthButton(lang, "finance.btn_report_m", cur), b.monthButton(lang, "finance.btn_report_m", cur.Prev())),
+		b.rangeRow(lang),
+	)
+}
+
+// monthButton opens the report of month p, labelled by the message id.
+func (b *Bot) monthButton(lang domain.Language, id string, p domain.Period) models.InlineKeyboardButton {
+	return btn(b.t(lang, id, map[string]any{"Month": upperFirst(b.monthName(lang, p))}), cbReport+"m:"+p.String())
+}
+
+// rangeRow is the row of the range reports.
+func (b *Bot) rangeRow(lang domain.Language) []models.InlineKeyboardButton {
 	var r []models.InlineKeyboardButton
 	for _, n := range service.ReportMonths {
-		r = append(r, btn(b.n(lang, "finance.btn_report_months", n), cbReport+strconv.Itoa(n)))
+		label := b.t(lang, "finance.btn_report_range", map[string]any{"Count": n})
+		if n == 12 {
+			label = b.t(lang, "finance.btn_report_year")
+		}
+		r = append(r, btn(label, cbReport+strconv.Itoa(n)))
 	}
-	return keyboard(append(rows, r)...)
+	return r
 }
 
 // cmdCurrentMonth handles /current_month.
@@ -54,38 +66,37 @@ func (b *Bot) cmdCurrentMonth(ctx context.Context, c *call) {
 		b.reportError(ctx, c, err)
 		return
 	}
-	b.reply(ctx, c, text, b.monthKeyboard(c, p, len(rep.Payments), false))
+	b.reply(ctx, c, text, b.monthKeyboard(c, p, len(rep.Payments)))
 }
 
-// cmdReport handles /report [3|6|12] (3 when the argument is missing) and
-// the "Reports" menu button, which opens the inline menu instead.
+// cmdReport handles /report [3|6|12] and the "Reports" menu button: the
+// menu without an argument, the range report with one.
 func (b *Bot) cmdReport(ctx context.Context, c *call) {
-	if fromMenu(c) && c.in.args == "" {
-		b.reply(ctx, c, b.t(c.lang, "finance.reports_title"), b.reportsKeyboard(c.lang))
+	if c.in.args == "" {
+		b.reply(ctx, c, b.t(c.lang, "finance.reports_title"), b.reportsKeyboard(c))
 		return
 	}
-	months := service.ReportMonths[0]
-	if c.in.args != "" {
-		n, ok := parseIntArg(c.in.args)
-		if !ok {
-			b.replyT(ctx, c, "bot.validation.months")
-			return
-		}
-		months = n
+	n, ok := parseIntArg(c.in.args)
+	if !ok {
+		b.replyT(ctx, c, "bot.validation.months")
+		return
 	}
-	text, err := b.rangeReportText(ctx, c, months)
+	rep, text, err := b.rangeReport(ctx, c, n)
 	if err != nil {
 		b.reportError(ctx, c, err)
 		return
 	}
-	b.reply(ctx, c, text, nil)
+	b.reply(ctx, c, text, b.rangeKeyboard(c.lang, rep))
 }
 
-// cbReport handles "report:<month|prev|3|6|12>" by editing the menu
-// message into the requested report, and the deleting of a payment of a
-// month ("report:m:", "report:del:", "report:delp:", "report:delok:").
+// cbReport handles the buttons of the reports (see the top of the file) by
+// editing their message into the view asked for.
 func (b *Bot) cbReport(ctx context.Context, c *call, arg string) {
 	switch {
+	case arg == "menu":
+		b.answer(ctx, c, "", false)
+		b.edit(ctx, c, b.t(c.lang, "finance.reports_title"), b.reportsKeyboard(c))
+		return
 	case arg == "month":
 		b.showMonth(ctx, c, b.currentPeriod(c), "")
 		return
@@ -102,21 +113,21 @@ func (b *Bot) cbReport(ctx context.Context, c *call, arg string) {
 		return
 	default:
 		if n, ok := parseIntArg(arg); ok {
-			text, err := b.rangeReportText(ctx, c, n)
+			rep, text, err := b.rangeReport(ctx, c, n)
 			if err != nil {
 				b.answer(ctx, c, b.errorMessage(c.lang, err), true)
 				return
 			}
 			b.answer(ctx, c, "", false)
-			b.edit(ctx, c, text, b.reportsKeyboard(c.lang))
+			b.edit(ctx, c, text, b.rangeKeyboard(c.lang, rep))
 			return
 		}
 	}
 	b.answer(ctx, c, b.t(c.lang, "core.invalid_choice"), false)
 }
 
-// showMonth edits the message into the report of month p with the report
-// views and the delete row; toast is answered first.
+// showMonth edits the message into the report of month p; toast is
+// answered first.
 func (b *Bot) showMonth(ctx context.Context, c *call, p domain.Period, toast string) {
 	rep, text, err := b.monthReport(ctx, c, p)
 	if err != nil {
@@ -124,24 +135,41 @@ func (b *Bot) showMonth(ctx context.Context, c *call, p domain.Period, toast str
 		return
 	}
 	b.answer(ctx, c, toast, false)
-	b.edit(ctx, c, text, b.monthKeyboard(c, p, len(rep.Payments), true))
+	b.edit(ctx, c, text, b.monthKeyboard(c, p, len(rep.Payments)))
 }
 
-// monthKeyboard is the keyboard under the report of month p: the report
-// views (menu) and, for whoever records, the row that deletes a payment of
-// the month when it has any; nil when nothing is left.
-func (b *Bot) monthKeyboard(c *call, p domain.Period, payments int, menu bool) *models.InlineKeyboardMarkup {
-	var rows [][]models.InlineKeyboardButton
-	if menu {
-		rows = append(rows, b.reportsKeyboard(c.lang).InlineKeyboard...)
+// monthKeyboard is the keyboard under the report of month p: the months
+// before and after it (not past the current one), the fixing of a record
+// for whoever records when the month has any, and the ranges.
+func (b *Bot) monthKeyboard(c *call, p domain.Period, payments int) *models.InlineKeyboardMarkup {
+	lang := c.lang
+	nav := row(b.monthButton(lang, "finance.btn_report_prev_month", p.Prev()))
+	if p.Before(b.currentPeriod(c)) {
+		nav = append(nav, b.monthButton(lang, "finance.btn_report_next_month", p.Next()))
 	}
+	rows := [][]models.InlineKeyboardButton{nav}
 	if payments > 0 && c.may(permRecord) {
-		rows = append(rows, row(btn(b.t(c.lang, "finance.btn_delete_payment"), cbReport+"del:"+p.String())))
+		rows = append(rows, row(btn(b.t(lang, "finance.btn_delete_payment"), cbReport+"del:"+p.String())))
 	}
-	if len(rows) == 0 {
-		return nil
+	return keyboard(append(rows, b.rangeRow(lang))...)
+}
+
+// rangeKeyboard opens each month of the range, three a row, then the
+// ranges.
+func (b *Bot) rangeKeyboard(lang domain.Language, rep *service.RangeReport) *models.InlineKeyboardMarkup {
+	var rows [][]models.InlineKeyboardButton
+	var cur []models.InlineKeyboardButton
+	for _, mt := range rep.Months {
+		cur = append(cur, btn(upperFirst(b.monthName(lang, mt.Period)), cbReport+"m:"+mt.Period.String()))
+		if len(cur) == 3 {
+			rows = append(rows, cur)
+			cur = nil
+		}
 	}
-	return keyboard(rows...)
+	if len(cur) > 0 {
+		rows = append(rows, cur)
+	}
+	return keyboard(append(rows, b.rangeRow(lang))...)
 }
 
 // cbDeletePayment walks through deleting a payment of a month: the list of
@@ -170,7 +198,7 @@ func (b *Bot) cbDeletePayment(ctx context.Context, c *call, arg string) {
 		}
 		rows = append(rows, b.backRow(lang, cbReport+"m:"+p.String()))
 		b.answer(ctx, c, "", false)
-		b.edit(ctx, c, b.t(lang, "finance.delete_pick", map[string]any{"Period": b.periodName(lang, p)}), keyboard(rows...))
+		b.edit(ctx, c, b.t(lang, "finance.delete_pick", map[string]any{"Period": b.monthName(lang, p)}), keyboard(rows...))
 		return
 	}
 	if len(parts) != 3 {
@@ -196,8 +224,8 @@ func (b *Bot) cbDeletePayment(ctx context.Context, c *call, arg string) {
 	case "delp":
 		b.answer(ctx, c, "", false)
 		b.edit(ctx, c, b.t(lang, "finance.delete_confirm", map[string]any{"Line": b.paymentLine(lang, pay, loc)}), keyboard(
-			row(btn(b.t(lang, "finance.btn_delete_yes"), cbReport+"delok:"+parts[1]+":"+p.String())),
 			b.backRow(lang, cbReport+"del:"+p.String()),
+			row(btn(b.t(lang, "finance.btn_delete_yes"), cbReport+"delok:"+parts[1]+":"+p.String())),
 		))
 	case "delok":
 		if err := b.deps.Bills.Remove(ctx, c.home.ID, pay); err != nil {
@@ -223,6 +251,16 @@ func (b *Bot) monthText(ctx context.Context, c *call, p domain.Period) (string, 
 	return text, err
 }
 
+// monthExtras is what the report of a month says besides its payments.
+type monthExtras struct {
+	// running marks the current month, not over yet.
+	running bool
+	// rent and due are the rent of the month and its due date while it is
+	// not recorded (zero otherwise or when unknown).
+	rent domain.Money
+	due  time.Time
+}
+
 // monthReport loads the report of month p and renders it.
 func (b *Bot) monthReport(ctx context.Context, c *call, p domain.Period) (*service.MonthReport, string, error) {
 	loc := c.home.Location()
@@ -232,59 +270,105 @@ func (b *Bot) monthReport(ctx context.Context, c *call, p domain.Period) (*servi
 	if err != nil {
 		return nil, "", err
 	}
-	return rep, b.formatMonthReport(c.lang, rep, loc, b.authors(ctx, c)), nil
+	ex := monthExtras{running: p == b.currentPeriod(c)}
+	if rep.TracksRent && !hasRent(rep.Payments) {
+		if settings, err := b.deps.Home.Settings(ctx, c.home.ID); err == nil {
+			ex.rent, ex.due = settings.Rent(), b.deps.Rent.DueDate(settings, p, loc)
+		}
+	}
+	return rep, b.formatMonthReport(c.lang, rep, loc, b.authors(ctx, c), ex), nil
 }
 
-// rangeReportText loads and renders the N-month report (the service
-// validates N).
-func (b *Bot) rangeReportText(ctx context.Context, c *call, months int) (string, error) {
+// hasRent tells whether a rent payment is among pays.
+func hasRent(pays []*domain.Payment) bool {
+	for _, p := range pays {
+		if p.Kind == domain.PaymentRent {
+			return true
+		}
+	}
+	return false
+}
+
+// rangeReport loads and renders the N-month report (the service validates
+// N).
+func (b *Bot) rangeReport(ctx context.Context, c *call, months int) (*service.RangeReport, string, error) {
 	rep, err := b.deps.Reports.Range(ctx, c.home.ID, months, b.now(), c.home.Location())
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
-	return b.formatRangeReport(c.lang, rep), nil
+	return rep, b.formatRangeReport(c.lang, rep), nil
 }
 
-// formatMonthReport renders a MonthReport: header, the rent line (a rented
-// home, or a rent paid), one line per utility category, the total and the
-// payment list, each payment with who recorded it when authors names them
-// (a home of several people).
-func (b *Bot) formatMonthReport(lang domain.Language, rep *service.MonthReport, loc *time.Location, authors map[int64]string) string {
+// formatMonthReport renders a MonthReport: the month (marked while it
+// runs), the rent payments (or that the rent is not paid yet), the bills
+// under their sum, the total and the sums in other currencies. Each
+// payment names its date and note, and who recorded it when authors names
+// them (a home of several people). The current month without bills says
+// where the bills paid now go.
+func (b *Bot) formatMonthReport(lang domain.Language, rep *service.MonthReport, loc *time.Location, authors map[int64]string, ex monthExtras) string {
 	if loc == nil {
 		loc = time.UTC
 	}
 	t := rep.Totals
 	cur := t.Currency
-	var sb strings.Builder
-	sb.WriteString(b.t(lang, "finance.report_month_title", map[string]any{"Period": b.periodName(lang, t.Period)}))
-	sb.WriteString("\n\n")
-	if rep.TracksRent || t.Rent != 0 {
-		sb.WriteString(b.t(lang, "finance.report_rent", map[string]any{"Amount": money(t.Rent, cur)}))
-		sb.WriteByte('\n')
+	title := "finance.report_month_title"
+	if ex.running {
+		title = "finance.report_month_running"
 	}
-	for _, cat := range sortedCategories(t.ByCategory) {
-		sb.WriteString(b.t(lang, "finance.report_category", map[string]any{
-			"Category": b.categoryName(lang, cat), "Amount": money(t.ByCategory[cat], cur),
-		}))
-		sb.WriteByte('\n')
-	}
-	sb.WriteString(b.t(lang, "finance.report_total", map[string]any{"Amount": money(t.Total, cur)}))
-	b.writeOther(&sb, lang, rep.Other)
-	sb.WriteString("\n\n")
-	if len(rep.Payments) == 0 {
-		sb.WriteString(b.t(lang, "finance.report_no_payments"))
-		return sb.String()
-	}
-	sb.WriteString(b.t(lang, "finance.report_payments_title"))
+	lines := []string{b.t(lang, title, map[string]any{"Period": upperFirst(b.periodName(lang, t.Period))})}
+	var bills []*domain.Payment
 	for _, p := range rep.Payments {
-		sb.WriteByte('\n')
-		line := b.paymentLine(lang, p, loc)
-		if name, ok := authors[p.CreatedBy]; ok {
-			line += " · " + b.t(lang, "finance.report_by", map[string]any{"Name": name})
+		if p.Kind != domain.PaymentRent {
+			bills = append(bills, p)
+			continue
 		}
-		sb.WriteString(line)
+		lines = append(lines, b.t(lang, "finance.report_rent_line", map[string]any{
+			"Amount": p.Money().Format(lang), "Date": b.shortDate(lang, p.PaidAt.In(loc)),
+		})+b.lineTail(lang, p, authors))
 	}
-	return sb.String()
+	if rep.TracksRent && !hasRent(rep.Payments) {
+		if ex.running && ex.rent.Amount > 0 {
+			lines = append(lines, b.t(lang, "finance.report_rent_unpaid", map[string]any{
+				"Amount": ex.rent.Format(lang), "DueDate": b.shortDate(lang, ex.due),
+			}))
+		} else {
+			lines = append(lines, b.t(lang, "finance.report_rent_none"))
+		}
+	}
+	if len(bills) > 0 {
+		lines = append(lines, b.t(lang, "finance.report_bills", map[string]any{"Amount": money(lang, t.Utilities, cur)}))
+		for _, p := range bills {
+			lines = append(lines, b.t(lang, "finance.report_bill_line", map[string]any{
+				"Category": b.categoryName(lang, p.Category), "Amount": p.Money().Format(lang),
+				"Date": b.shortDate(lang, p.PaidAt.In(loc)),
+			})+b.lineTail(lang, p, authors))
+		}
+	}
+	if len(rep.Payments) == 0 {
+		lines = append(lines, b.t(lang, "finance.report_no_payments"))
+	} else {
+		lines = append(lines, b.t(lang, "finance.report_total", map[string]any{"Amount": money(lang, t.Total, cur)}))
+	}
+	lines = append(lines, b.otherLines(lang, rep.Other)...)
+	if ex.running && len(bills) == 0 {
+		lines = append(lines, "", b.t(lang, "finance.report_bills_later", map[string]any{
+			"Period": b.monthName(lang, t.Period), "Prev": b.monthName(lang, t.Period.Prev()),
+		}))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// lineTail is what follows a payment in the report: its note and, in a
+// home of several people, who recorded it.
+func (b *Bot) lineTail(lang domain.Language, p *domain.Payment, authors map[int64]string) string {
+	var tail string
+	if p.Note != "" {
+		tail += " — " + p.Note
+	}
+	if name, ok := authors[p.CreatedBy]; ok {
+		tail += " · " + b.t(lang, "finance.report_by", map[string]any{"Name": name})
+	}
+	return tail
 }
 
 // authors names the people of the home by id, the removed ones marked, for
@@ -310,74 +394,65 @@ func (b *Bot) authors(ctx context.Context, c *call) map[int64]string {
 	return out
 }
 
-// formatRangeReport renders a RangeReport: the per-month table, the total,
-// the monthly average and the breakdown by category (the rent first, when
-// the home is rented or one was paid).
+// formatRangeReport renders a RangeReport: one line per month (the
+// current one marked), the total, the monthly average and what the money
+// went on (the rent first, when the home is rented or one was paid), then
+// the sums in other currencies.
 func (b *Bot) formatRangeReport(lang domain.Language, rep *service.RangeReport) string {
 	cur := rep.Currency
-	var sb strings.Builder
-	sb.WriteString(b.n(lang, "finance.report_range_title", len(rep.Months), map[string]any{
-		"From": b.periodName(lang, rep.From), "To": b.periodName(lang, rep.To),
-	}))
-	sb.WriteString("\n\n")
+	lines := []string{b.n(lang, "finance.report_range_title", len(rep.Months)), ""}
 	for _, mt := range rep.Months {
-		sb.WriteString(b.t(lang, "finance.report_month_line", map[string]any{
-			"Period": b.periodName(lang, mt.Period), "Amount": money(mt.Total, cur),
+		id := "finance.report_month_line"
+		if mt.Period == rep.To {
+			id = "finance.report_month_line_running"
+		}
+		lines = append(lines, b.t(lang, id, map[string]any{
+			"Period": upperFirst(b.monthName(lang, mt.Period)), "Amount": money(lang, mt.Total, cur),
 		}))
-		sb.WriteByte('\n')
 	}
-	sb.WriteByte('\n')
-	sb.WriteString(b.t(lang, "finance.report_total", map[string]any{"Amount": money(rep.Total, cur)}))
-	sb.WriteByte('\n')
-	sb.WriteString(b.t(lang, "finance.report_average", map[string]any{"Amount": money(rep.Average, cur)}))
-	sb.WriteString("\n\n")
-	sb.WriteString(b.t(lang, "finance.report_by_category"))
+	lines = append(lines, "",
+		b.t(lang, "finance.report_total", map[string]any{"Amount": money(lang, rep.Total, cur)}),
+		b.t(lang, "finance.report_average", map[string]any{"Amount": money(lang, rep.Average, cur)}))
+	var parts []string
 	if rep.TracksRent || rep.Rent != 0 {
-		sb.WriteByte('\n')
-		sb.WriteString(b.t(lang, "finance.report_rent", map[string]any{"Amount": money(rep.Rent, cur)}))
+		parts = append(parts, b.t(lang, "finance.report_rent", map[string]any{"Amount": money(lang, rep.Rent, cur)}))
 	}
 	for _, cat := range sortedCategories(rep.ByCategory) {
-		sb.WriteByte('\n')
-		sb.WriteString(b.t(lang, "finance.report_category", map[string]any{
-			"Category": b.categoryName(lang, cat), "Amount": money(rep.ByCategory[cat], cur),
+		parts = append(parts, b.t(lang, "finance.report_category", map[string]any{
+			"Category": b.categoryName(lang, cat), "Amount": money(lang, rep.ByCategory[cat], cur),
 		}))
 	}
-	b.writeOther(&sb, lang, rep.Other)
-	return sb.String()
-}
-
-// writeOther appends one block per currency the report could not fold into
-// its totals (service.MonthReport.Other / RangeReport.Other): a heading
-// naming the currency, the rent when there is one, the utility categories
-// and that currency's own total. Amounts of different currencies are never
-// added together, so these sums are listed separately rather than silently
-// dropped from the report. Nothing is written for a single-currency report.
-func (b *Bot) writeOther(sb *strings.Builder, lang domain.Language, other []service.CurrencyTotals) {
-	for _, o := range other {
-		sb.WriteString("\n\n")
-		sb.WriteString(b.t(lang, "finance.report_other", map[string]any{"Currency": string(o.Currency)}))
-		if o.Rent != 0 {
-			sb.WriteByte('\n')
-			sb.WriteString(b.t(lang, "finance.report_rent", map[string]any{"Amount": money(o.Rent, o.Currency)}))
-		}
-		for _, cat := range sortedCategories(o.ByCategory) {
-			sb.WriteByte('\n')
-			sb.WriteString(b.t(lang, "finance.report_category", map[string]any{
-				"Category": b.categoryName(lang, cat), "Amount": money(o.ByCategory[cat], o.Currency),
-			}))
-		}
-		sb.WriteByte('\n')
-		sb.WriteString(b.t(lang, "finance.report_total", map[string]any{"Amount": money(o.Total, o.Currency)}))
+	if len(parts) > 0 {
+		lines = append(append(lines, "", b.t(lang, "finance.report_by_category")), parts...)
 	}
+	if other := b.otherLines(lang, rep.Other); len(other) > 0 {
+		lines = append(append(lines, ""), other...)
+	}
+	return strings.Join(lines, "\n")
 }
 
-// paymentLine renders one payment of a month report: its date, category,
-// amount and note.
+// otherLines says what was paid in each currency the report could not fold
+// into its totals (service.MonthReport.Other / RangeReport.Other). Amounts
+// of different currencies are never added together, so these sums are
+// listed apart rather than silently dropped; nothing for a single-currency
+// report.
+func (b *Bot) otherLines(lang domain.Language, other []service.CurrencyTotals) []string {
+	var lines []string
+	for _, o := range other {
+		lines = append(lines, b.t(lang, "finance.report_other", map[string]any{
+			"Currency": string(o.Currency), "Amount": money(lang, o.Total, o.Currency),
+		}))
+	}
+	return lines
+}
+
+// paymentLine names one payment in a line: its date, category, amount
+// and note.
 func (b *Bot) paymentLine(lang domain.Language, p *domain.Payment, loc *time.Location) string {
 	line := b.t(lang, "finance.report_payment_line", map[string]any{
-		"Date":     b.formatDate(lang, p.PaidAt.In(loc)),
+		"Date":     b.shortDate(lang, p.PaidAt.In(loc)),
 		"Category": b.categoryName(lang, p.Category),
-		"Amount":   p.Money().String(),
+		"Amount":   p.Money().Format(lang),
 	})
 	if p.Note != "" {
 		line += " — " + p.Note

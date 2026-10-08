@@ -47,7 +47,7 @@ func (b *Bot) settingsMenu(ctx context.Context, c *call) (string, *models.Inline
 	rentLine := b.t(lang, "bot.settings.rent_none", map[string]any{"Currency": string(st.RentCurrency)})
 	if st.RentEnabled {
 		rentLine = b.t(lang, "bot.settings.rent_line", map[string]any{
-			"Rent": st.Rent().String(), "RentDay": st.RentDay, "RentRemind": st.RentRemindDays,
+			"Rent": st.Rent().Format(lang), "RentDay": st.RentDay, "RentRemind": st.RentRemindDays,
 		})
 	}
 	text := b.t(lang, "bot.settings.summary", map[string]any{
@@ -114,7 +114,7 @@ func (b *Bot) rentMenu(ctx context.Context, c *call) (string, *models.InlineKeyb
 		)
 	}
 	text := b.t(lang, "bot.settings.rent.title", map[string]any{
-		"Rent": st.Rent().String(), "Day": st.RentDay, "Remind": st.RentRemindDays,
+		"Rent": st.Rent().Format(lang), "Day": st.RentDay, "Remind": st.RentRemindDays,
 	})
 	kb := keyboard(
 		rented,

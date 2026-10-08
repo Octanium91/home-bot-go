@@ -204,7 +204,7 @@ func (b *Bot) utilitiesLine(ctx context.Context, c *call, settings *domain.HomeS
 	sort.SliceStable(order, func(i, j int) bool { return order[i] == settings.RentCurrency && order[j] != settings.RentCurrency })
 	amounts := make([]string, 0, len(order))
 	for _, cur := range order {
-		amounts = append(amounts, money(sums[cur], cur))
+		amounts = append(amounts, money(c.lang, sums[cur], cur))
 	}
 	data["Amount"] = strings.Join(amounts, " + ")
 	return b.t(c.lang, "bot.home.utilities_paid", data), nil
@@ -215,7 +215,7 @@ func (b *Bot) rentLine(lang domain.Language, st *service.Status) string {
 	data := map[string]any{
 		"Period": b.periodName(lang, st.Period),
 		"Date":   b.formatDate(lang, st.DueDate),
-		"Amount": st.Amount.String(),
+		"Amount": st.Amount.Format(lang),
 	}
 	switch {
 	case st.Paid:

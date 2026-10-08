@@ -147,7 +147,7 @@ func TestTemplatesRender(t *testing.T) {
 	}
 	cases := map[string]map[string]any{
 		"bot.onb.address":                {"City": "Kyiv"},
-		"bot.onb.rent_currency_set":      {"Rent": "12000.00 UAH"},
+		"bot.onb.rent_currency_set":      {"Rent": "₴12,000"},
 		"bot.onb.saved_rent":             {"Rent": "x", "RentDay": 5, "Remind": 3},
 		"bot.onb.saved_no_rent":          {"Currency": "UAH"},
 		"bot.onb.saved_meters":           {"Meters": "m", "MeterDay": 31, "MeterRmnd": 3},

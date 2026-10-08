@@ -225,7 +225,7 @@ func (b *Bot) itemLines(lang domain.Language, items []domain.ReceiptItem, cur do
 		if it.Name != "" && !strings.EqualFold(it.Name, label) {
 			label += " (" + it.Name + ")"
 		}
-		lines = append(lines, b.t(lang, "finance.ocr_item_line", map[string]any{"Item": label, "Amount": money(it.Amount, cur)}))
+		lines = append(lines, b.t(lang, "finance.ocr_item_line", map[string]any{"Item": label, "Amount": money(lang, it.Amount, cur)}))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -246,16 +246,16 @@ func (b *Bot) receiptCard(lang domain.Language, user *domain.User, s *domain.Hom
 	var sb strings.Builder
 	if itemised {
 		sb.WriteString(b.t(lang, "finance.ocr_receipt_items", map[string]any{
-			"Items": b.itemLines(lang, r.Items, r.Currency), "Total": money(r.Amount, r.Currency), "Period": period, "Date": date,
+			"Items": b.itemLines(lang, r.Items, r.Currency), "Total": money(lang, r.Amount, r.Currency), "Period": period, "Date": date,
 		}))
 		if sum := itemsSum(r.Items); sum != r.Amount {
 			sb.WriteString("\n" + b.t(lang, "finance.ocr_items_mismatch", map[string]any{
-				"Sum": money(sum, r.Currency), "Total": money(r.Amount, r.Currency),
+				"Sum": money(lang, sum, r.Currency), "Total": money(lang, r.Amount, r.Currency),
 			}))
 		}
 	} else {
 		sb.WriteString(b.t(lang, "finance.ocr_receipt", map[string]any{
-			"Amount": money(r.Amount, r.Currency), "Category": b.categoryName(lang, string(r.Category)), "Period": period, "Date": date,
+			"Amount": money(lang, r.Amount, r.Currency), "Category": b.categoryName(lang, string(r.Category)), "Period": period, "Date": date,
 		}))
 	}
 	if r.Photos > 1 {
@@ -357,7 +357,7 @@ func (b *Bot) receiptSavedText(c *call, pays []*domain.Payment) string {
 	first := pays[0]
 	return b.t(c.lang, "finance.bills_saved_items", map[string]any{
 		"Period": b.periodName(c.lang, first.Period),
-		"Total":  money(total, first.Currency),
+		"Total":  money(c.lang, total, first.Currency),
 		"Date":   b.formatDate(c.lang, first.PaidAt.In(c.home.Location())),
 		"Items":  b.itemLines(c.lang, items, first.Currency),
 	})

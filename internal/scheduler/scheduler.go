@@ -257,13 +257,9 @@ func (s *Scheduler) remindRent(ctx context.Context, u *domain.User, to []*domain
 	var errs []error
 	for _, r := range to {
 		lang := r.Lang()
-		buttons := [][]domain.InlineButton{
-			{{Text: s.tr.T(lang, "notify.btn_paid"), Data: domain.CBRentPaid + p.String()}},
-			{{Text: s.tr.T(lang, "notify.btn_later"), Data: domain.CBRentLater + p.String()}},
-		}
 		for _, stage := range stages {
 			text := s.rentText(lang, settings, today, due, p, stage)
-			if err := s.deliver(ctx, u, r, domain.ReminderRent, p, stage, text, buttons); err != nil {
+			if err := s.deliver(ctx, u, r, domain.ReminderRent, p, stage, text, s.rentButtons(lang, settings, p, stage)); err != nil {
 				errs = append(errs, fmt.Errorf("rent %s to user %d: %w", p, r.ID, err))
 				break
 			}
@@ -354,13 +350,27 @@ func (s *Scheduler) deliver(ctx context.Context, u, r *domain.User, kind domain.
 	return nil
 }
 
+// rentButtons are the buttons of a rent reminder: paid (with the amount on
+// it), another amount, and the dismissal: "got it" before the due day (the
+// next reminder comes on it), "remind me tomorrow" from then on.
+func (s *Scheduler) rentButtons(lang domain.Language, settings *domain.HomeSettings, p domain.Period, stage domain.ReminderStage) [][]domain.InlineButton {
+	later := "notify.btn_tomorrow"
+	if stage == domain.StageBefore {
+		later = "notify.btn_ok"
+	}
+	return [][]domain.InlineButton{
+		{{Text: s.tr.T(lang, "notify.btn_paid", map[string]any{"Amount": settings.Rent().Format(lang)}), Data: domain.CBRentPaid + p.String()}},
+		{{Text: s.tr.T(lang, "notify.btn_amount"), Data: domain.CBRentAmount + p.String()}},
+		{{Text: s.tr.T(lang, later), Data: domain.CBRentLater + p.String()}},
+	}
+}
+
 // rentText builds the localized rent reminder for the stage.
 func (s *Scheduler) rentText(lang domain.Language, settings *domain.HomeSettings, today, due time.Time, p domain.Period, stage domain.ReminderStage) string {
 	data := map[string]any{
-		"Amount":   domain.FormatAmount(settings.RentAmount),
-		"Currency": string(settings.RentCurrency),
-		"DueDate":  s.formatDate(lang, due),
-		"Period":   s.periodName(lang, p),
+		"Amount":  settings.Rent().Format(lang),
+		"DueDate": s.formatDate(lang, due),
+		"Period":  s.periodName(lang, p),
 	}
 	switch {
 	case stage == domain.StageBefore:

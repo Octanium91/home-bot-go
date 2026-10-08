@@ -429,7 +429,7 @@ func (w *wizard) saveHome(ctx context.Context, c *call, s *fsm.Session, meterDay
 	lines := []string{w.t(lang, "bot.onb.saved_title")}
 	if settings.RentEnabled {
 		lines = append(lines, w.t(lang, "bot.onb.saved_rent", map[string]any{
-			"Rent": settings.Rent().String(), "RentDay": settings.RentDay, "Remind": settings.RentRemindDays,
+			"Rent": settings.Rent().Format(lang), "RentDay": settings.RentDay, "Remind": settings.RentRemindDays,
 		}))
 	} else {
 		lines = append(lines, w.t(lang, "bot.onb.saved_no_rent", map[string]any{"Currency": string(settings.RentCurrency)}))

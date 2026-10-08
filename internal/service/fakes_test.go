@@ -711,6 +711,36 @@ func (f *fakePayments) Totals(_ context.Context, userID int64, from, to domain.P
 	return out, nil
 }
 
+func (f *fakePayments) Get(_ context.Context, userID, paymentID int64) (*domain.Payment, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, f.err
+	}
+	for _, p := range f.rows {
+		if p.ID == paymentID && p.UserID == userID {
+			cp := *p
+			return &cp, nil
+		}
+	}
+	return nil, domain.ErrNotFound
+}
+
+func (f *fakePayments) Update(_ context.Context, p *domain.Payment) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return f.err
+	}
+	for _, q := range f.rows {
+		if q.ID == p.ID && q.UserID == p.UserID {
+			q.Period, q.PaidAt, q.Note = p.Period, p.PaidAt, p.Note
+			return nil
+		}
+	}
+	return domain.ErrNotFound
+}
+
 func (f *fakePayments) Delete(_ context.Context, userID, paymentID int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

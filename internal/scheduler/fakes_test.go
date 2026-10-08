@@ -143,6 +143,10 @@ func (f *fakePayments) Totals(context.Context, int64, domain.Period, domain.Peri
 	return nil, errNotImplemented
 }
 func (f *fakePayments) Delete(context.Context, int64, int64) error { return errNotImplemented }
+func (f *fakePayments) Get(context.Context, int64, int64) (*domain.Payment, error) {
+	return nil, errNotImplemented
+}
+func (f *fakePayments) Update(context.Context, *domain.Payment) error { return errNotImplemented }
 
 // fakeMeters implements domain.MeterReadingRepository; only HasSubmittedForPeriod matters.
 type fakeMeters struct {

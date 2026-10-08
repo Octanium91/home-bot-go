@@ -46,21 +46,25 @@ func TestRentBeforeCrossesMonthBoundary(t *testing.T) {
 	if m.ChatID != 100 {
 		t.Errorf("chat id = %d, want 100", m.ChatID)
 	}
-	want := "🏠 Rent reminder: the rent for September 2026 (12500.50 UAH) is due in 3 days, on Sep 1, 2026."
+	want := "🏠 Rent reminder: the rent for September 2026 (₴12,500.50) is due in 3 days, on Sep 1, 2026."
 	if m.Text != want {
 		t.Errorf("text = %q\nwant %q", m.Text, want)
 	}
-	if len(m.Buttons) != 2 || len(m.Buttons[0]) != 1 || len(m.Buttons[1]) != 1 {
-		t.Fatalf("buttons layout = %+v, want two rows of one", m.Buttons)
+	if len(m.Buttons) != 3 || len(m.Buttons[0]) != 1 || len(m.Buttons[1]) != 1 || len(m.Buttons[2]) != 1 {
+		t.Fatalf("buttons layout = %+v, want three rows of one", m.Buttons)
 	}
 	if got := m.Buttons[0][0].Data; got != domain.CBRentPaid+"2026-09" {
 		t.Errorf("paid callback = %q", got)
 	}
-	if got := m.Buttons[1][0].Data; got != domain.CBRentLater+"2026-09" {
+	if got := m.Buttons[1][0].Data; got != domain.CBRentAmount+"2026-09" {
+		t.Errorf("amount callback = %q", got)
+	}
+	if got := m.Buttons[2][0].Data; got != domain.CBRentLater+"2026-09" {
 		t.Errorf("later callback = %q", got)
 	}
-	if m.Buttons[0][0].Text != "✅ Paid" || m.Buttons[1][0].Text != "⏰ Remind me later" {
-		t.Errorf("button labels = %q / %q", m.Buttons[0][0].Text, m.Buttons[1][0].Text)
+	// Before the due day the dismissal is "got it": the next reminder comes on it.
+	if m.Buttons[0][0].Text != "✅ Paid ₴12,500.50" || m.Buttons[1][0].Text != "✏️ Paid a different amount" || m.Buttons[2][0].Text != "👌 Got it" {
+		t.Errorf("button labels = %q / %q / %q", m.Buttons[0][0].Text, m.Buttons[1][0].Text, m.Buttons[2][0].Text)
 	}
 	if !f.log.sent[logKey(1, domain.ReminderRent, domain.Period{Year: 2026, Month: time.September}, domain.StageBefore)] {
 		t.Error("reminder log does not contain the before stage")
@@ -134,7 +138,7 @@ func TestRentDueDay31InShortMonth(t *testing.T) {
 	f.notifier.reset()
 	run(t, f, at(t, "Europe/Kyiv", 2026, time.September, 30, 9, 30))
 	m = requireOne(t, f)
-	want := "🏠 Сегодня, 30.09.2026, день оплаты аренды за сентябрь 2026: 12500.50 UAH. Вы уже оплатили?"
+	want := "🏠 Сегодня, 30.09.2026, день оплаты аренды за сентябрь 2026: 12 500,50 ₴. Вы уже оплатили?"
 	if m.Text != want {
 		t.Errorf("due text = %q\nwant %q", m.Text, want)
 	}
@@ -161,9 +165,12 @@ func TestRentOverdueDailyWithIdempotency(t *testing.T) {
 	now := at(t, "Europe/Kyiv", 2026, time.September, 4, 9, 0)
 	run(t, f, now)
 	m := requireOne(t, f)
-	want := "⚠️ The rent for September 2026 (12500.50 UAH) was due on Sep 1, 2026 and is 3 days overdue. Have you paid it?"
+	want := "⚠️ The rent for September 2026 (₴12,500.50) was due on Sep 1, 2026 and is 3 days overdue. Have you paid it?"
 	if m.Text != want {
 		t.Errorf("text = %q\nwant %q", m.Text, want)
+	}
+	if got := m.Buttons[2][0].Text; got != "⏰ Remind me tomorrow" {
+		t.Errorf("overdue dismissal = %q", got)
 	}
 	if !f.log.sent[logKey(1, domain.ReminderRent, sept, domain.OverdueStage(now))] {
 		t.Error("overdue stage not recorded in the reminder log")
@@ -344,7 +351,7 @@ func TestMetersBeforeDueAndSubmitted(t *testing.T) {
 	// Sep 27 = 3 days before the 30th.
 	run(t, f, at(t, "Europe/Kyiv", 2026, time.September, 27, 9, 0))
 	m := requireOne(t, f)
-	want := "🔢 Meter readings for September 2026 must be submitted in 3 days, by Sep 30, 2026."
+	want := "🔢 Meter readings for September 2026 must be submitted in 3 days, by Sep 30, 2026.\n📷 Or just send photos of the meters."
 	if m.Text != want {
 		t.Errorf("before text = %q\nwant %q", m.Text, want)
 	}
@@ -371,7 +378,7 @@ func TestMetersBeforeDueAndSubmitted(t *testing.T) {
 	f.notifier.reset()
 	run(t, f, at(t, "Europe/Kyiv", 2026, time.September, 30, 9, 0))
 	m = requireOne(t, f)
-	want = "🔢 Today, Sep 30, 2026, is the last day to submit meter readings for September 2026."
+	want = "🔢 Today, Sep 30, 2026, is the last day to submit meter readings for September 2026.\n📷 Or just send photos of the meters."
 	if m.Text != want {
 		t.Errorf("due text = %q\nwant %q", m.Text, want)
 	}
@@ -435,7 +442,7 @@ func TestRentAndMetersOnTheSameDay(t *testing.T) {
 	if len(msgs) != 2 {
 		t.Fatalf("sent %d messages, want 2: %+v", len(msgs), msgs)
 	}
-	if !strings.Contains(msgs[0].Text, "50.00 EUR") {
+	if !strings.Contains(msgs[0].Text, "€50") {
 		t.Errorf("first message should be rent: %q", msgs[0].Text)
 	}
 	if !strings.Contains(msgs[1].Text, "meter readings") {
@@ -520,6 +527,12 @@ func (p paymentsFailingFor) HasRentForPeriod(ctx context.Context, userID int64, 
 }
 func (p paymentsFailingFor) Totals(ctx context.Context, userID int64, from, to domain.Period) ([]domain.MonthTotals, error) {
 	return p.inner.Totals(ctx, userID, from, to)
+}
+func (p paymentsFailingFor) Get(ctx context.Context, userID, id int64) (*domain.Payment, error) {
+	return p.inner.Get(ctx, userID, id)
+}
+func (p paymentsFailingFor) Update(ctx context.Context, pay *domain.Payment) error {
+	return p.inner.Update(ctx, pay)
 }
 func (p paymentsFailingFor) Delete(ctx context.Context, userID, id int64) error {
 	return p.inner.Delete(ctx, userID, id)

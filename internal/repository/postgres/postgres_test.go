@@ -499,6 +499,25 @@ func TestPayments(t *testing.T) {
 		t.Errorf("empty totals = %#v", empty)
 	}
 
+	// A payment is read back and corrected: its month, date and note.
+	got, err := payments.Get(ctx, u.ID, rentJan.ID)
+	mustNoErr(t, "get", err)
+	if got.Amount != 50000 || got.Currency != domain.CurrencyUSD || got.Period != jan || !got.PaidAt.Equal(t0) {
+		t.Errorf("get = %+v", got)
+	}
+	_, err = payments.Get(ctx, other.ID, rentJan.ID)
+	mustErrIs(t, "get foreign payment", err, domain.ErrNotFound)
+	got.Period, got.PaidAt, got.Note, got.Amount = feb, t0.AddDate(0, 0, 1), "fixed", 1
+	mustNoErr(t, "update", payments.Update(ctx, got))
+	got, err = payments.Get(ctx, u.ID, rentJan.ID)
+	mustNoErr(t, "get after update", err)
+	if got.Period != feb || !got.PaidAt.Equal(t0.AddDate(0, 0, 1)) || got.Note != "fixed" || got.Amount != 50000 {
+		t.Errorf("after update = %+v (the amount is not touched)", got)
+	}
+	mustErrIs(t, "update foreign payment", payments.Update(ctx, &domain.Payment{ID: rentJan.ID, UserID: other.ID, Period: jan, PaidAt: t0}), domain.ErrNotFound)
+	got.Period, got.PaidAt, got.Note = jan, t0, ""
+	mustNoErr(t, "update back", payments.Update(ctx, got))
+
 	mustErrIs(t, "delete foreign payment", payments.Delete(ctx, other.ID, rentJan.ID), domain.ErrNotFound)
 	mustNoErr(t, "delete", payments.Delete(ctx, u.ID, rentJan.ID))
 	mustErrIs(t, "delete twice", payments.Delete(ctx, u.ID, rentJan.ID), domain.ErrNotFound)

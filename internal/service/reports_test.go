@@ -55,8 +55,8 @@ func TestReportsRangeGapFillingAndAverage(t *testing.T) {
 	if rep.Total != 228000 || rep.Rent != 200000 || rep.Utilities != 28000 {
 		t.Errorf("sums wrong: total=%d rent=%d util=%d", rep.Total, rep.Rent, rep.Utilities)
 	}
-	if rep.Average != 76000 {
-		t.Errorf("Average = %d, want 76000 (228000/3)", rep.Average)
+	if rep.Average != 60000 {
+		t.Errorf("Average = %d, want 60000 ((120000+0)/2, the running September aside)", rep.Average)
 	}
 	if rep.ByCategory["electricity"] != 25000 || rep.ByCategory["water"] != 3000 || len(rep.ByCategory) != 2 {
 		t.Errorf("ByCategory = %v", rep.ByCategory)
@@ -73,7 +73,7 @@ func TestReportsRangeAverageTruncates(t *testing.T) {
 	user := seedUser(t, repos, "UTC")
 	now := time.Date(2026, time.September, 1, 0, 0, 0, 0, time.UTC)
 	sep := period(2026, time.September)
-	seedRent(t, repos, user.ID, sep, 1000, domain.CurrencyUSD, now)
+	seedRent(t, repos, user.ID, sep.Prev(), 1003, domain.CurrencyUSD, now)
 
 	rep, err := svc.Range(ctx, user.ID, 6, now, time.UTC)
 	if err != nil {
@@ -82,8 +82,9 @@ func TestReportsRangeAverageTruncates(t *testing.T) {
 	if len(rep.Months) != 6 || rep.From != sep.AddMonths(-5) {
 		t.Fatalf("window wrong: %d months from %s", len(rep.Months), rep.From)
 	}
-	if rep.Average != 166 { // 1000 / 6 = 166.67 -> integer division
-		t.Fatalf("Average = %d, want 166", rep.Average)
+	// The five complete months: 1003 / 5 = 200.6 -> integer division.
+	if rep.Average != 200 {
+		t.Fatalf("Average = %d, want 200", rep.Average)
 	}
 	if rep.Currency != domain.CurrencyUSD {
 		t.Fatalf("Currency = %q, want USD from payments", rep.Currency)
@@ -214,7 +215,7 @@ func TestReportsRangeMixedCurrencies(t *testing.T) {
 	if rep.Currency != domain.CurrencyUSD {
 		t.Fatalf("Currency = %q, want the configured USD", rep.Currency)
 	}
-	if rep.Total != 150000 || rep.Rent != 150000 || rep.Utilities != 0 || rep.Average != 25000 {
+	if rep.Total != 150000 || rep.Rent != 150000 || rep.Utilities != 0 || rep.Average != 20000 {
 		t.Fatalf("USD sums must exclude the UAH months: total=%d rent=%d util=%d avg=%d", rep.Total, rep.Rent, rep.Utilities, rep.Average)
 	}
 	if len(rep.ByCategory) != 0 {

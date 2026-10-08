@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -86,6 +87,58 @@ func TestBillsAdd(t *testing.T) {
 				t.Fatalf("Source = %q, want %q", pay.Source, wantSource)
 			}
 		})
+	}
+}
+
+// TestBillsChange: the month, the date and the note of a payment are
+// corrected, checked first, and the journal keeps what they were.
+func TestBillsChange(t *testing.T) {
+	ctx := context.Background()
+	repos := newRepos()
+	j := repos.Journal.(*fakeJournal)
+	svc := NewBills(repos)
+	user := seedUser(t, repos, "Europe/Kyiv")
+	sep := period(2026, time.September)
+	paid := time.Date(2026, time.October, 5, 0, 0, 0, 0, time.UTC)
+	bill := seedBill(t, repos, user.ID, sep, domain.CategoryGas, 200, domain.CurrencyUAH, paid)
+
+	got, err := svc.Change(ctx, user.ID, bill.ID, func(p *domain.Payment) {
+		p.Period, p.PaidAt, p.Note = sep.Prev(), paid.AddDate(0, 0, -1), "No. 42"
+	})
+	if err != nil {
+		t.Fatalf("Change: %v", err)
+	}
+	if got.Period != sep.Prev() || got.PaidAt.Day() != 4 || got.Note != "No. 42" {
+		t.Fatalf("changed = %+v", got)
+	}
+	if stored, _ := svc.Get(ctx, user.ID, bill.ID); stored.Period != sep.Prev() || stored.Note != "No. 42" {
+		t.Fatalf("stored = %+v", stored)
+	}
+	entries := j.recorded()
+	if len(entries) != 1 || entries[0].Type != domain.EntryPaymentChanged {
+		t.Fatalf("journal = %+v", entries)
+	}
+	d := entries[0].Details
+	if d["payment_id"] != bill.ID || !reflect.DeepEqual(d["period"], map[string]any{"from": "2026-09", "to": "2026-08"}) ||
+		!reflect.DeepEqual(d["paid_at"], map[string]any{"from": "2026-10-05", "to": "2026-10-04"}) ||
+		!reflect.DeepEqual(d["note"], map[string]any{"from": "", "to": "No. 42"}) {
+		t.Errorf("details = %v", d)
+	}
+
+	// Refused: a note too long, a month taken away; another user's payment.
+	if _, err := svc.Change(ctx, user.ID, bill.ID, func(p *domain.Payment) { p.Note = strings.Repeat("x", MaxTextLen+1) }); ValidationReason(err) != ReasonNote {
+		t.Errorf("long note = %v", err)
+	}
+	if _, err := svc.Change(ctx, user.ID, bill.ID, func(p *domain.Payment) { p.Period = domain.Period{} }); ValidationReason(err) != ReasonPeriod {
+		t.Errorf("no month = %v", err)
+	}
+	other := &domain.User{TelegramID: 7, ChatID: 7}
+	_ = repos.Users.Create(ctx, other)
+	if _, err := svc.Change(ctx, other.ID, bill.ID, func(*domain.Payment) {}); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("another user's payment = %v", err)
+	}
+	if n := len(j.recorded()); n != 1 {
+		t.Errorf("refused changes were journaled: %d entries", n)
 	}
 }
 

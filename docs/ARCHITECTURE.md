@@ -319,8 +319,12 @@ missed while it was down), it evaluates:
   the user registered with the bot (`users.created_at` in the user's zone) is
   not tracked at all, so a tenant who onboards on the 15th is never told that
   the previous month is overdue; `service.Rent` applies the same rule to
-  `/pay`. Each message carries "Paid" (`rent:paid:<YYYY-MM>`) and "Later"
-  (`rent:later:<YYYY-MM>`) buttons.
+  `/pay`. Each message carries "Paid <amount>" (`rent:paid:<YYYY-MM>`),
+  "Paid a different amount" (`pay:rent:amount:<YYYY-MM>`) and the
+  dismissal (`rent:later:<YYYY-MM>`): "Got it" before the due day, "Remind
+  me tomorrow" from then on, its toast saying when the next one comes. Paid,
+  the reminder keeps its text with the record appended and an undo
+  (`pay:undo:<id>`); the others of the home who record are told.
 * **Meters** — for the current and next period, in a home with meters:
   `before` (3 days by default) and `due`, until readings for the period are
   marked submitted. Buttons:
@@ -570,7 +574,7 @@ repository is a no-op, a failure is logged).
 | `connectivity` | `telegram_offline` / `telegram_online` | telegram link watcher | `error` / `since`, `minutes` |
 | `connectivity` | `bot_down` (at the time the bot stopped) | telegram `RecordStartup` | `until`, `minutes` |
 | `reminder` | `reminder_sent` | scheduler | `kind`, `period`, `stage` |
-| `finance` | `rent_paid`, `bill_added`, `payment_deleted`, `meter_reading`, `meters_submitted` | services Rent, Bills, Meters | amounts in minor units, currency, period, meter, value, source (`ocr`: confirmed as read from a photo, `manual`: typed); a payment deleted from a report: its `kind`, `category`, `amount`, `currency`, `period` |
+| `finance` | `rent_paid`, `bill_added`, `payment_changed`, `payment_deleted`, `meter_reading`, `meters_submitted` | services Rent, Bills, Meters | amounts in minor units, currency, period, meter, value, source (`ocr`: confirmed as read from a photo, `manual`: typed); a payment corrected on its card: `payment_id` and the `from` / `to` of what changed (`period`, `paid_at`, `note`); a payment deleted (an undo, a report): its `kind`, `category`, `amount`, `currency`, `period` |
 | `finance` | `photo_read` (every read of a photo or an album, failed ones included), `photo_deleted` | service Photos | `photo_id`, `purpose`, `kind`, `period`, `reader`, `model`, `meter`, `value`, a receipt's `amount`, `currency`, `items` and `photos` (of an album), `failures` (`reader:reason`), `seconds`; `status` of a deleted photo |
 | `settings` | `rent_enabled`, `rent_disabled`, `meters_changed` | service Home (`SaveSettings`) | the rent `amount`, `currency`, `day`; the `meters` of the home |
 | `device` | `inverter_added`, `inverter_removed`, `inverter_enabled`, `inverter_disabled`, `inverter_moved` | service Inverters | name, address, protocol, rated power; `from` / `to` of a moved one |
@@ -619,14 +623,25 @@ One message with the state of the home, refreshed in place by its button
   paid / due in N days / due today / N days overdue.
 * **Utilities** (unless switched off in `/settings`): what the utility
   payments for the previous month add up to (utilities are paid for the
-  month behind; per currency), or "nothing recorded yet". `/pay` →
-  "Utilities (total)" records one amount for all of them (category
-  `utilities`), the separate bills count too. A bill is for the month
-  before its payment date (before the current one while the date is not
-  known) and in the household currency, unless the amount step picks the
-  month (`pay:per:`) or the currency (`pay:cur:`). A payment date that moves
-  the bill to another month than the amount step showed asks which one it
-  is (`bill_period`: the month by the date, or the one shown).
+  month behind; per currency), or "nothing recorded yet".
+
+**Recording a payment.** `/pay` is one screen: the rent of the upcoming
+month (a rented home), all the utilities as one sum (category `utilities`)
+and a button per utility (`pay:bill:<category>`). A bill needs its amount
+only (a currency may be typed with it: "20$", "50 €", "100 грн"): it is
+recorded at once, paid today, for the month before the current one and in
+the household currency unless the amount step picks the month (`pay:per:`)
+or the currency (`pay:cur:`); the answered prompt loses its buttons. A bill
+like one recorded already (the utility, month and amount) is asked about
+first (`bill_duplicate`). The card of the payment corrects the rest: another
+month (`pay:fix:month:<id>`, three a page), another date (`pay:fix:date:<id>`:
+today, yesterday, the day before, or typed, "5.10" this year or the last),
+a note (`pay:fix:note:<id>`), the undo (`pay:undo:<id>`) and another payment
+(`pay:new`). A date corrected into another month than the bill's asks
+whether the bill is for it (`pay:mon:<id>:<YYYY-MM>`). `Bills.Change`
+stores a correction (`Payments.Update`: period, date and note) and
+journals it. A rent recorded tells the others who record. The receipts keep
+their step-by-step dialogue (`bill_date`, `bill_period`, `bill_note`).
 * **Meter readings** (skipped for a home without meters): the period of
   `Meters.Upcoming` (the previous month while overdue, otherwise the current
   one; a month whose day lies before the user registered is not tracked):
@@ -638,12 +653,24 @@ One message with the state of the home, refreshed in place by its button
 The detailed card of one inverter (`monitor.FormatStatus`) stays behind the
 Status button of the alerts (`inv:status:<id>`) and in the inverter menu.
 
+**Reports.** The menu names the current and the previous month
+(`report:m:<YYYY-MM>`) and offers 3, 6 and 12 months (`report:3|6|12`). A
+month lists its rent (or that it is not paid yet, while the month runs, or
+not recorded) and its bills under their sum, each payment with its date,
+note and, in a home of several people, who recorded it; then the total and
+the sums in other currencies. The running month is marked, and without
+bills it says that they are paid in the month after. ◀️ / ▶️ walk the months
+(not past the current one). A range lists its months (each a button), the
+total, the monthly average of the complete months (the running one aside)
+and what the money went on.
+
 **Correcting the records.** The month report (`/current_month`, the months
 of the reports menu) offers whoever records to delete a payment of the
-month entered by mistake, a bill or a rent payment (the month is due
-again): the list of them (`report:del:<YYYY-MM>`), the question
-(`report:delp:<id>:<YYYY-MM>`), the deletion (`report:delok:...`,
-journaled with what it was), the month again (`report:m:<YYYY-MM>`). The
+month entered by mistake ("✏️ Fix a record"), a bill or a rent payment (the
+month is due again): the list of them (`report:del:<YYYY-MM>`), the question
+(`report:delp:<id>:<YYYY-MM>`, the way back first), the deletion
+(`report:delok:...`, journaled with what it was), the month again
+(`report:m:<YYYY-MM>`). The
 rent switched off and on again within a day (`rentToggleGrace`, read from
 the journal) keeps `rent_since`: a month already due stays due, it is a
 mistake put right, not a new rent.

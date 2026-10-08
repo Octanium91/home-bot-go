@@ -48,7 +48,7 @@ func TestHomeStatus(t *testing.T) {
 	want := "🏠 Home status\n" +
 		"\n" +
 		"🌐 Internet: online, last outage Mar 9, 2026 14:00 (1 h)\n" +
-		"💰 Rent for February 2026: ❗ 33 days overdue (12000.50 UAH)\n" +
+		"💰 Rent for February 2026: ❗ 33 days overdue (₴12,000.50)\n" +
 		"🧾 Utilities for February 2026: ⏳ nothing recorded yet\n" +
 		"🔢 Meter readings for February 2026: ❗ not submitted, 10 days overdue\n" +
 		"\n" +
@@ -156,7 +156,7 @@ func TestHomeStatusUkrainianPlurals(t *testing.T) {
 	for _, line := range []string{
 		"🏠 Стан дому",
 		"🌐 Інтернет: є",
-		"💰 Оренда за лютий 2026: ❗ прострочено на 33 дні (12000.50 UAH)",
+		"💰 Оренда за лютий 2026: ❗ прострочено на 33 дні (12\u00a0000,50\u00a0₴)",
 		"🔢 Показники за лютий 2026: ❗ не передано, прострочено на 10 днів",
 		"Інверторів ще не налаштовано.",
 	} {

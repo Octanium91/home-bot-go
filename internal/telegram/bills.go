@@ -87,18 +87,18 @@ func (b *Bot) billAmountPrompt(c *call, s *fsm.Session) (string, *models.InlineK
 	p := b.billPeriod(c, s)
 	text := b.t(lang, "finance.bill_amount_prompt", map[string]any{
 		"Category": b.categoryName(lang, s.String(keyBillCategory)),
-		"Currency": string(cur),
-		"Period":   b.periodName(lang, p),
+		"Currency": cur.Sign(),
+		"Period":   b.monthName(lang, p),
 	})
 	var rows [][]models.InlineKeyboardButton
 	if amount := s.Int64(keyBillAmount); s.Bool(keyBillPrefilled) && amount > 0 {
 		rows = append(rows, row(btn(b.t(lang, "finance.btn_keep", map[string]any{
-			"Value": money(amount, cur),
+			"Value": money(lang, amount, cur),
 		}), cbPay+"keep")))
 	}
 	var periods, currencies []models.InlineKeyboardButton
 	for _, q := range periodsBesides(b.currentPeriod(c), p) {
-		periods = append(periods, b.periodButton(lang, q, cbPay+"per:"+q.String()))
+		periods = append(periods, btn(b.t(lang, "finance.btn_bill_month", map[string]any{"Month": b.monthName(lang, q)}), cbPay+"per:"+q.String()))
 	}
 	for _, other := range domain.Currencies {
 		if other != cur {
@@ -126,7 +126,7 @@ func (b *Bot) billPeriod(c *call, s *fsm.Session) domain.Period {
 func (b *Bot) billDatePrompt(c *call, s *fsm.Session) (string, *models.InlineKeyboardMarkup) {
 	lang := c.lang
 	text := b.t(lang, "finance.bill_date_prompt", map[string]any{
-		"Amount": money(s.Int64(keyBillAmount), domain.Currency(s.String(keyBillCurrency))),
+		"Amount": money(lang, s.Int64(keyBillAmount), domain.Currency(s.String(keyBillCurrency))),
 	})
 	rows := [][]models.InlineKeyboardButton{
 		row(btn(b.t(lang, "finance.btn_today"), cbPay+"date:today")),
@@ -164,6 +164,10 @@ func (b *Bot) startBill(ctx context.Context, c *call, data map[string]any) {
 	if cat, _ := data[keyBillCategory].(string); domain.UtilityCategory(cat).Valid() && !truthy(data[keyBillPrefilled]) {
 		state = stBillAmount
 	}
+	if c.in.kind == inputCallback {
+		// The message edited into the prompt below.
+		data[keyPromptMsg] = c.in.messageID
+	}
 	if err := b.fsm.Start(ctx, c.actor.ID, state, data); err != nil {
 		b.reportError(ctx, c, err)
 		return
@@ -195,11 +199,23 @@ func (b *Bot) billNext(ctx context.Context, c *call, s *fsm.Session, ack string,
 	if c.in.kind == inputCallback {
 		b.edit(ctx, c, ack, nil)
 	} else {
+		b.clearPrompt(ctx, c, s)
 		b.reply(ctx, c, ack, nil)
 	}
 	text, kb := b.billPrompt(ctx, c, s, next)
-	b.reply(ctx, c, text, kb)
+	if id, err := b.sendTextID(ctx, c.chatID, text, kb); err != nil {
+		b.log.Warn("telegram: send the next bill prompt", "chat", c.chatID, "err", err)
+	} else {
+		s.Set(keyPromptMsg, id)
+	}
 	return next, nil
+}
+
+// clearPrompt takes the buttons off the prompt a typed answer answered.
+func (b *Bot) clearPrompt(ctx context.Context, c *call, s *fsm.Session) {
+	if id := s.Int(keyPromptMsg); id != 0 && c.in.kind != inputCallback {
+		b.setKeyboard(ctx, c.chatID, id, nil)
+	}
 }
 
 // keepPressed reports whether the event is the "Keep <recognised value>"
@@ -254,9 +270,12 @@ func (b *Bot) stBillAmount(ctx context.Context, c *call, s *fsm.Session, ev fsm.
 	case keepPressed(s, ev):
 		amount = s.Int64(keyBillAmount)
 	case ev.Kind == fsm.EventText:
-		v, err := parseAmount(ev.Text)
+		v, cur, err := parseAmountCurrency(ev.Text)
 		if err != nil {
 			return s.State, err
+		}
+		if cur.Valid() {
+			s.Set(keyBillCurrency, string(cur))
 		}
 		amount = v
 	default:
@@ -266,8 +285,14 @@ func (b *Bot) stBillAmount(ctx context.Context, c *call, s *fsm.Session, ev fsm.
 		return s.State, &service.ValidationError{Reason: service.ReasonAmount}
 	}
 	s.Set(keyBillAmount, amount)
+	if !s.Bool(keyBillPrefilled) {
+		// The amount is all a bill needs: saved at once, the card corrects
+		// the rest. The prompt answered loses its buttons.
+		b.clearPrompt(ctx, c, s)
+		return b.saveQuickBill(ctx, c, s)
+	}
 	ack := b.t(c.lang, "finance.bill_amount_set", map[string]any{
-		"Amount": money(amount, domain.Currency(s.String(keyBillCurrency))),
+		"Amount": money(c.lang, amount, domain.Currency(s.String(keyBillCurrency))),
 	})
 	return b.billNext(ctx, c, s, ack, stBillDate)
 }
@@ -408,7 +433,7 @@ func (b *Bot) saveBillOfPhoto(ctx context.Context, c *call, id int64, bill servi
 func (b *Bot) billSavedText(c *call, pay *domain.Payment) string {
 	text := b.t(c.lang, "finance.bill_saved", map[string]any{
 		"Category": b.categoryName(c.lang, pay.Category),
-		"Amount":   pay.Money().String(),
+		"Amount":   pay.Money().Format(c.lang),
 		"Date":     b.formatDate(c.lang, pay.PaidAt.In(c.home.Location())),
 		"Period":   b.periodName(c.lang, pay.Period),
 	})
@@ -425,6 +450,9 @@ func (b *Bot) registerBillStates() {
 	b.fsm.Register(stBillDate, b.withCall(b.stBillDate))
 	b.fsm.Register(stBillNote, b.withCall(b.stBillNote))
 	b.fsm.Register(stBillPeriod, b.withCall(b.stBillPeriod))
+	b.fsm.Register(stBillDuplicate, b.withCall(b.stBillDuplicate))
+	b.fsm.Register(stBillFixDate, b.withCall(b.stBillFixText))
+	b.fsm.Register(stBillFixNote, b.withCall(b.stBillFixText))
 	b.registerRentAmountState()
 }
 

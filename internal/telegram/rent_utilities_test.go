@@ -120,8 +120,8 @@ func TestOnboardingOwnedHome(t *testing.T) {
 	finishScanWithoutInverter(t, tb)
 
 	tb.text(t, "/pay")
-	menu := tb.expectLast(t, "What would you like to record?")
-	if menu.hasButton(cbPay+"rent") || !menu.hasButton(cbPay+"total") || !menu.hasButton(cbPay+"utility") {
+	menu := tb.expectLast(t, "What did you pay?")
+	if menu.hasButton(cbPay+"rent") || !menu.hasButton(cbPay+"total") || !menu.hasButton(cbPay+"bill:gas") {
 		t.Errorf("pay menu = %v", menu.inlineData())
 	}
 	// A stale rent button is refused.
@@ -169,7 +169,7 @@ func TestOnboardingMeterPicks(t *testing.T) {
 	day := tb.expectLast(t, "meter readings")
 	tb.press(t, day.messageID, cbOnbMeterLast)
 	saved, _ := tb.api.find("✅ Saved:")
-	for _, want := range []string{"• Rent 12000.00 UAH, due on day 5, reminder 3 day(s) before", "• Meters: ⚡ Electricity, 🔥 Gas, 💧 Cold water; readings on day 31"} {
+	for _, want := range []string{"• Rent ₴12,000, due on day 5, reminder 3 day(s) before", "• Meters: ⚡ Electricity, 🔥 Gas, 💧 Cold water; readings on day 31"} {
 		if !strings.Contains(saved.text, want) {
 			t.Errorf("summary lacks %q:\n%s", want, saved.text)
 		}
@@ -193,19 +193,20 @@ func TestPayUtilitiesTotal(t *testing.T) {
 	}
 
 	tb.text(t, "/pay")
-	menu := tb.expectLast(t, "What would you like to record?")
-	if !menu.hasButton(cbPay+"rent") || !menu.hasButton(cbPay+"total") || !menu.hasButton(cbPay+"utility") {
+	menu := tb.expectLast(t, "What did you pay?")
+	if !menu.hasButton(cbPay+"rent") || !menu.hasButton(cbPay+"total") || !menu.hasButton(cbPay+"bill:electricity") {
 		t.Fatalf("pay menu = %v", menu.inlineData())
 	}
+	if got := tb.buttonText(t, menu, cbPay+"total"); got != "🧾 All utilities as one sum" {
+		t.Errorf("total button = %q", got)
+	}
 	tb.press(t, menu.messageID, cbPay+"total")
-	tb.expectLast(t, "Utilities (total) for February 2026: enter the amount in UAH")
+	tb.expectLast(t, "🧾 Utilities (one sum): the bill for February")
 	if tb.state(t) != string(stBillAmount) {
 		t.Fatalf("state = %q, want the amount right away", tb.state(t))
 	}
 	tb.text(t, "2150")
-	tb.press(t, tb.api.last().messageID, cbPay+"date:today")
-	tb.press(t, tb.api.last().messageID, cbPay+"note:skip")
-	tb.expectLast(t, "Bill saved: Utilities (total), 2150.00 UAH, paid on Mar 10, 2026 (period: February 2026)")
+	tb.expectLast(t, "✅ Recorded: 🧾 Utilities (one sum), ₴2,150\nThe bill for February · paid Mar 10")
 	pays := tb.payments(t)
 	if len(pays) != 1 || pays[0].Category != string(domain.CategoryUtilities) || pays[0].Amount != 215000 ||
 		pays[0].Kind != domain.PaymentUtility || pays[0].Period != period(time.February) {
@@ -216,22 +217,20 @@ func TestPayUtilitiesTotal(t *testing.T) {
 	// does not count yet.
 	addBill := func(category, amount string, buttons ...string) {
 		t.Helper()
-		tb.press(t, menu.messageID, cbPay+"utility")
-		tb.press(t, tb.api.last().messageID, cbPay+"cat:"+category)
+		tb.text(t, "/pay")
+		tb.press(t, tb.api.last().messageID, cbPay+"bill:"+category)
 		prompt := tb.api.last()
 		for _, b := range buttons {
 			tb.press(t, prompt.messageID, b)
 		}
 		tb.text(t, amount)
-		tb.press(t, tb.api.last().messageID, cbPay+"date:today")
-		tb.press(t, tb.api.last().messageID, cbPay+"note:skip")
 	}
 	addBill("internet", "20", cbPay+"cur:USD")
-	tb.expectLast(t, "Bill saved: Internet, 20.00 USD, paid on Mar 10, 2026 (period: February 2026)")
+	tb.expectLast(t, "✅ Recorded: 🌐 Internet, $20\nThe bill for February · paid Mar 10")
 	addBill("electricity", "100", cbPay+"per:2026-03")
-	tb.expectLast(t, "(period: March 2026)")
+	tb.expectLast(t, "The bill for March")
 	tb.text(t, "/status")
-	if got := tb.api.last().text; !strings.Contains(got, "🧾 Utilities for February 2026: ✅ paid 2150.00 UAH + 20.00 USD") {
+	if got := tb.api.last().text; !strings.Contains(got, "🧾 Utilities for February 2026: ✅ paid ₴2,150 + $20") {
 		t.Errorf("status after the bills:\n%s", got)
 	}
 }
@@ -241,9 +240,9 @@ func TestRentSwitch(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
 	tb.text(t, "/settings")
-	menu := tb.expectLast(t, "💰 Rent: 12000.50 UAH, due on day 5")
+	menu := tb.expectLast(t, "💰 Rent: ₴12,000.50, due on day 5")
 	tb.press(t, menu.messageID, cbSet+"rent")
-	rent := tb.expectLast(t, "💰 Rent: 12000.50 UAH")
+	rent := tb.expectLast(t, "💰 Rent: ₴12,000.50")
 	if got := tb.buttonText(t, rent, cbSet+"rent:toggle"); got != "✅ The home is rented" {
 		t.Fatalf("toggle = %q", got)
 	}
@@ -265,7 +264,7 @@ func TestRentSwitch(t *testing.T) {
 
 	// Back on: the amount is known.
 	tb.press(t, off.messageID, cbSet+"rent:toggle")
-	tb.expectLast(t, "💰 Rent: 12000.50 UAH")
+	tb.expectLast(t, "💰 Rent: ₴12,000.50")
 	if st, _ = tb.deps.Home.Settings(context.Background(), tb.user(t).ID); !st.TracksRent() {
 		t.Fatalf("settings = %+v", st)
 	}
@@ -285,7 +284,7 @@ func TestRentSwitch(t *testing.T) {
 	tb.text(t, "7")
 	tb.expectLast(t, "How many days before the due date")
 	tb.text(t, "2")
-	tb.expectLast(t, "💰 Rent: 9000.00 UAH")
+	tb.expectLast(t, "💰 Rent: ₴9,000")
 	st, _ = tb.deps.Home.Settings(context.Background(), tb.user(t).ID)
 	if !st.RentEnabled || st.RentAmount != 900000 || st.RentDay != 7 || st.RentRemindDays != 2 || tb.state(t) != "" {
 		t.Fatalf("settings after the rent was switched on = %+v (state %q)", st, tb.state(t))

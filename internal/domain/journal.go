@@ -39,6 +39,7 @@ const (
 	EntryReminderSent     = "reminder_sent"
 	EntryRentPaid         = "rent_paid"
 	EntryBillAdded        = "bill_added"
+	EntryPaymentChanged   = "payment_changed"
 	EntryPaymentDeleted   = "payment_deleted"
 	EntryMeterReading     = "meter_reading"
 	EntryMetersSubmitted  = "meters_submitted"

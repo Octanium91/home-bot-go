@@ -76,6 +76,62 @@ func TestParseDate(t *testing.T) {
 // of domain.ParseAmount: a single "," or "." is the decimal separator, so
 // thousands separators and mixed separators are refused rather than
 // recorded 1000x smaller, and a third decimal is refused rather than cut.
+func TestParseAmountCurrency(t *testing.T) {
+	cases := []struct {
+		in     string
+		amount int64
+		cur    domain.Currency
+	}{
+		{"850", 85000, ""},
+		{"850,50", 85050, ""},
+		{"100$", 10000, domain.CurrencyUSD},
+		{"$ 100", 10000, domain.CurrencyUSD},
+		{"100 usd", 10000, domain.CurrencyUSD},
+		{"50 €", 5000, domain.CurrencyEUR},
+		{"100 евро", 10000, domain.CurrencyEUR},
+		{"1 200 грн", 120000, domain.CurrencyUAH},
+		{"₴99", 9900, domain.CurrencyUAH},
+	}
+	for _, tc := range cases {
+		amount, cur, err := parseAmountCurrency(tc.in)
+		if err != nil || amount != tc.amount || cur != tc.cur {
+			t.Errorf("parseAmountCurrency(%q) = %d %q %v, want %d %q", tc.in, amount, cur, err, tc.amount, tc.cur)
+		}
+	}
+	for _, in := range []string{"usd", "100 zł", "$"} {
+		if _, _, err := parseAmountCurrency(in); err == nil {
+			t.Errorf("parseAmountCurrency(%q) accepted", in)
+		}
+	}
+}
+
+func TestParseDay(t *testing.T) {
+	tb := newTestBot(t) // today: 2026-03-10
+	u := &domain.User{Language: domain.LangEN, Timezone: "Europe/Kyiv"}
+	c := tb.newCall(u, u, input{})
+	cases := map[string]string{
+		"5.3":        "2026-03-05",
+		"05.03":      "2026-03-05",
+		"28/2":       "2026-02-28",
+		"25.12":      "2025-12-25", // ahead of today: last year's
+		"05.03.2026": "2026-03-05",
+		"2026-01-31": "2026-01-31",
+		"31.2":       "",
+		"5":          "",
+		"hello":      "",
+	}
+	for in, want := range cases {
+		d, ok := tb.parseDay(c, in)
+		got := ""
+		if ok {
+			got = d.Format(time.DateOnly)
+		}
+		if got != want {
+			t.Errorf("parseDay(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestParseAmountStrict(t *testing.T) {
 	accepted := map[string]int64{
 		"850":       85000,
@@ -133,7 +189,7 @@ func TestFormatReading(t *testing.T) {
 }
 
 func TestMoneyAndCategories(t *testing.T) {
-	if got := money(123456, domain.CurrencyUAH); got != "1234.56 UAH" {
+	if got := money(domain.LangEN, 123456, domain.CurrencyUAH); got != "₴1,234.56" {
 		t.Errorf("money = %q", got)
 	}
 	got := sortedCategories(map[string]int64{"zzz": 1, "gas": 2, "aaa": 3, "electricity": 4})
@@ -194,11 +250,34 @@ func TestPeriodAndDateFormatting(t *testing.T) {
 	if got := tb.categoryName(domain.LangEN, "rent"); got != "Rent" {
 		t.Errorf("categoryName rent = %q", got)
 	}
-	if got := tb.categoryName(domain.LangEN, "bogus"); got != "Other" {
+	if got := tb.categoryName(domain.LangEN, "bogus"); got != "📦 Other" {
 		t.Errorf("categoryName bogus = %q", got)
 	}
 	if got := tb.meterName(domain.LangEN, domain.MeterColdWater); got != "Cold water" {
 		t.Errorf("meterName = %q", got)
+	}
+	// Dates in lists: the year only when it is not this one (the clock is
+	// in 2026).
+	for _, tc := range []struct {
+		lang domain.Language
+		d    time.Time
+		want string
+	}{
+		{domain.LangRU, d, "5 мар"},
+		{domain.LangUK, time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC), "5 жов"},
+		{domain.LangEN, d, "Mar 5"},
+		{domain.LangRU, time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC), "31 дек 2025"},
+		{domain.LangEN, time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC), "Dec 31, 2025"},
+	} {
+		if got := tb.shortDate(tc.lang, tc.d); got != tc.want {
+			t.Errorf("shortDate %s %s = %q, want %q", tc.lang, tc.d.Format(time.DateOnly), got, tc.want)
+		}
+	}
+	if got := upperFirst("сентябрь 2026"); got != "Сентябрь 2026" {
+		t.Errorf("upperFirst = %q", got)
+	}
+	if got := tb.monthName(domain.LangRU, domain.Period{Year: 2025, Month: time.December}); got != "декабрь 2025" {
+		t.Errorf("monthName of another year = %q", got)
 	}
 }
 
@@ -212,34 +291,28 @@ func TestFormatRangeReport(t *testing.T) {
 			{Period: domain.Period{Year: 2026, Month: time.February}, Rent: 1200000, Utilities: 30000, Total: 1230000, ByCategory: map[string]int64{"gas": 30000}},
 			{Period: domain.Period{Year: 2026, Month: time.March}, Rent: 1200000, Utilities: 50000, Total: 1250000, ByCategory: map[string]int64{"electricity": 50000}},
 		},
-		Total: 2480000, Rent: 2400000, Utilities: 80000, Average: 826666,
+		Total: 2480000, Rent: 2400000, Utilities: 80000, Average: 615000,
 		ByCategory: map[string]int64{"gas": 30000, "electricity": 50000},
 		Currency:   domain.CurrencyUAH,
 	}
 	got := tb.formatRangeReport(domain.LangEN, rep)
-	for _, want := range []string{
-		"📊 Report for the last 3 months (January 2026 – March 2026)",
-		"January 2026: 0.00 UAH",
-		"February 2026: 12300.00 UAH",
-		"March 2026: 12500.00 UAH",
-		"💰 Total: 24800.00 UAH",
-		"📈 Monthly average: 8266.66 UAH",
-		"By category:",
-		"🏠 Rent: 24000.00 UAH",
-		"• Electricity: 500.00 UAH",
-		"• Gas: 300.00 UAH",
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("range report missing %q:\n%s", want, got)
-		}
-	}
-	// Categories follow the menu order: electricity before gas.
-	if strings.Index(got, "Electricity") > strings.Index(got, "Gas") {
-		t.Errorf("categories not in menu order:\n%s", got)
+	want := "📊 The last 3 months\n\n" +
+		"January: ₴0\nFebruary: ₴12,300\nMarch (in progress): ₴12,500\n\n" +
+		"💰 Total: ₴24,800\n📈 On average: ₴6,150 a month (the current one aside)\n\n" +
+		"Of which:\n🏠 Rent: ₴24,000\n⚡ Electricity: ₴500\n🔥 Gas: ₴300"
+	if got != want {
+		t.Errorf("range report:\n%s\nwant:\n%s", got, want)
 	}
 	uk := tb.formatRangeReport(domain.LangUK, rep)
-	if !strings.Contains(uk, "Звіт за останні 3 місяці (січень 2026 – березень 2026)") {
-		t.Errorf("uk range title:\n%s", uk)
+	for _, w := range []string{"📊 Останні 3 місяці", "Березень (місяць триває) — 12\u00a0500\u00a0₴", "З них:", "🔥 Газ — 300\u00a0₴"} {
+		if !strings.Contains(uk, w) {
+			t.Errorf("uk range report lacks %q:\n%s", w, uk)
+		}
+	}
+	// Every month opens from the range, then the ranges again.
+	data := sentMessage{markup: tb.rangeKeyboard(domain.LangEN, rep)}.inlineData()
+	if strings.Join(data, " ") != "report:m:2026-01 report:m:2026-02 report:m:2026-03 report:3 report:6 report:12" {
+		t.Errorf("range keyboard = %v", data)
 	}
 }
 
@@ -252,30 +325,48 @@ func TestFormatMonthReport(t *testing.T) {
 			ByCategory: map[string]int64{"electricity": 50000}, Currency: domain.CurrencyUAH},
 		Payments: []*domain.Payment{
 			{Kind: domain.PaymentRent, Category: "rent", Amount: 1200050, Currency: domain.CurrencyUAH, Period: p,
-				PaidAt: time.Date(2026, 3, 5, 10, 0, 0, 0, time.UTC)},
+				PaidAt: time.Date(2026, 3, 5, 10, 0, 0, 0, time.UTC), CreatedBy: 2},
 			{Kind: domain.PaymentUtility, Category: "electricity", Amount: 50000, Currency: domain.CurrencyUAH, Period: p,
-				PaidAt: time.Date(2026, 3, 7, 10, 0, 0, 0, time.UTC), Note: "invoice 42"},
+				PaidAt: time.Date(2026, 3, 7, 10, 0, 0, 0, time.UTC), Note: "invoice 42", CreatedBy: 1},
 		},
+		TracksRent: true,
 	}
-	got := tb.formatMonthReport(domain.LangEN, rep, kyiv, nil)
-	for _, want := range []string{
-		"📊 Expenses for March 2026",
-		"🏠 Rent: 12000.50 UAH",
-		"• Electricity: 500.00 UAH",
-		"💰 Total: 12500.50 UAH",
-		"🧾 Payments:",
-		"Mar 5, 2026 · Rent · 12000.50 UAH",
-		"Mar 7, 2026 · Electricity · 500.00 UAH — invoice 42",
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("month report missing %q:\n%s", want, got)
-		}
+	got := tb.formatMonthReport(domain.LangEN, rep, kyiv, nil, monthExtras{})
+	want := "📊 March 2026\n🏠 Rent: ₴12,000.50 · Mar 5\n🧾 Utilities: ₴500\n   ⚡ Electricity: ₴500 · Mar 7 — invoice 42\n💰 Total: ₴12,500.50"
+	if got != want {
+		t.Errorf("month report:\n%s\nwant:\n%s", got, want)
 	}
-	empty := tb.formatMonthReport(domain.LangEN, &service.MonthReport{
-		Totals: domain.MonthTotals{Period: p, ByCategory: map[string]int64{}, Currency: domain.CurrencyEUR},
-	}, nil, nil)
-	if !strings.Contains(empty, "Total: 0.00 EUR") || !strings.Contains(empty, "No payments recorded") {
-		t.Errorf("empty month report:\n%s", empty)
+	// A home of several people names who recorded what; the running month
+	// is marked.
+	got = tb.formatMonthReport(domain.LangRU, rep, kyiv, map[int64]string{1: "Ольга", 2: "Иван"}, monthExtras{running: true})
+	want = "📊 Март 2026 (месяц идёт)\n🏠 Аренда — 12\u00a0000,50\u00a0₴ · 5 мар · 👤 Иван\n🧾 Коммуналка — 500\u00a0₴\n" +
+		"   ⚡ Свет — 500\u00a0₴ · 7 мар — invoice 42 · 👤 Ольга\n💰 Всего: 12\u00a0500,50\u00a0₴"
+	if got != want {
+		t.Errorf("ru month report:\n%s\nwant:\n%s", got, want)
+	}
+
+	// The running month without the rent and bills: what is due, and where
+	// the bills paid now go.
+	empty := &service.MonthReport{
+		Totals:     domain.MonthTotals{Period: p, ByCategory: map[string]int64{}, Currency: domain.CurrencyUAH},
+		TracksRent: true,
+	}
+	got = tb.formatMonthReport(domain.LangEN, empty, nil, nil, monthExtras{
+		running: true, rent: domain.Money{Amount: 1200000, Currency: domain.CurrencyUAH}, due: time.Date(2026, 3, 15, 0, 0, 0, 0, time.UTC),
+	})
+	want = "📊 March 2026 (in progress)\n🏠 Rent: not paid yet, ₴12,000 due Mar 15\nNothing recorded for this month.\n\n" +
+		"🧾 The bills for March are usually paid next month: what you pay now goes to the February report."
+	if got != want {
+		t.Errorf("running month:\n%s\nwant:\n%s", got, want)
+	}
+	// A past month without the rent says it is not recorded; a home that
+	// is not rented says nothing of the rent.
+	if got := tb.formatMonthReport(domain.LangEN, empty, nil, nil, monthExtras{}); got != "📊 March 2026\n🏠 Rent: not recorded\nNothing recorded for this month." {
+		t.Errorf("past month without the rent:\n%s", got)
+	}
+	empty.TracksRent = false
+	if got := tb.formatMonthReport(domain.LangEN, empty, nil, nil, monthExtras{}); got != "📊 March 2026\nNothing recorded for this month." {
+		t.Errorf("empty month of a home not rented:\n%s", got)
 	}
 }
 
@@ -291,16 +382,16 @@ func TestRentStatusText(t *testing.T) {
 		want string
 	}{
 		{service.Status{Period: p, DueDate: due, Paid: true, Amount: amount}, "✅ Paid."},
-		{service.Status{Period: p, DueDate: due, DaysOverdue: 1, Amount: amount}, "❗ 1 day overdue."},
-		{service.Status{Period: p, DueDate: due, DaysOverdue: 5, Amount: amount}, "❗ 5 days overdue."},
-		{service.Status{Period: p, DueDate: due, DaysUntilDue: 1, Amount: amount}, "⏳ Due in 1 day."},
-		{service.Status{Period: p, DueDate: due, DaysUntilDue: 26, Amount: amount}, "⏳ Due in 26 days."},
+		{service.Status{Period: p, DueDate: due, DaysOverdue: 1, Amount: amount}, "❗ Was due Mar 5: 1 day overdue."},
+		{service.Status{Period: p, DueDate: due, DaysOverdue: 5, Amount: amount}, "❗ Was due Mar 5: 5 days overdue."},
+		{service.Status{Period: p, DueDate: due, DaysUntilDue: 1, Amount: amount}, "⏳ Due Mar 5, in 1 day."},
+		{service.Status{Period: p, DueDate: due, DaysUntilDue: 26, Amount: amount}, "⏳ Due Mar 5, in 26 days."},
 		{service.Status{Period: p, DueDate: due, Amount: amount}, "📅 Due today."},
 	}
 	for _, tc := range cases {
 		st := tc.st
 		got := tb.rentStatusText(c, &st)
-		if !strings.Contains(got, tc.want) || !strings.Contains(got, "Rent for March 2026: 12000.00 UAH") || !strings.Contains(got, "Mar 5, 2026") {
+		if got != "🏠 Rent for March 2026: ₴12,000\n"+tc.want {
 			t.Errorf("status %+v rendered %q, want %q", tc.st, got, tc.want)
 		}
 		kb := tb.rentStatusKeyboard(domain.LangEN, &st)
@@ -313,6 +404,9 @@ func TestRentStatusText(t *testing.T) {
 		}
 		if hasPaid == st.Paid {
 			t.Errorf("paid=%v keyboard = %v", st.Paid, data)
+		}
+		if !st.Paid && kb.InlineKeyboard[0][0].Text != "✅ Paid ₴12,000" {
+			t.Errorf("paid button = %q", kb.InlineKeyboard[0][0].Text)
 		}
 	}
 }
@@ -415,59 +509,83 @@ func TestFinanceTemplatesRender(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := map[string]map[string]any{
-		"finance.btn_keep":              {"Value": "v"},
-		"finance.rent_status":           {"Period": "p", "Amount": "a", "DueDate": "d", "State": "s"},
-		"finance.rent_amount_prompt":    {"Period": "p", "Rent": "r"},
-		"finance.rent_recorded":         {"Period": "p", "Amount": "a"},
-		"finance.rent_paid_done":        {"Period": "p", "Amount": "a"},
-		"finance.rent_paid_already":     {"Period": "p"},
-		"finance.bill_category_set":     {"Category": "c"},
-		"finance.bill_amount_prompt":    {"Category": "c", "Currency": "UAH", "Period": "p"},
-		"finance.btn_bill_currency":     {"Currency": "USD"},
-		"finance.bill_amount_set":       {"Amount": "a"},
-		"finance.bill_date_prompt":      {"Amount": "a"},
-		"finance.bill_date_set":         {"Date": "d"},
-		"finance.bill_saved":            {"Category": "c", "Amount": "a", "Date": "d", "Period": "p"},
-		"finance.bill_saved_note":       {"Note": "n"},
-		"finance.meters_title":          {"Period": "p"},
-		"finance.meters_line_done":      {"Meter": "m", "Value": "v"},
-		"finance.meters_line_missing":   {"Meter": "m"},
-		"finance.meter_value_prompt":    {"Meter": "m", "Period": "p"},
-		"finance.meter_prev":            {"Value": "v", "Period": "p"},
-		"finance.meter_prefill":         {"Value": "v"},
-		"finance.meter_recorded":        {"Meter": "m", "Value": "v", "Period": "p"},
-		"finance.meter_consumption":     {"Delta": "+1"},
-		"finance.meter_lower_warning":   {"Prev": "v"},
-		"finance.meters_summary":        {"Period": "p"},
-		"finance.meters_summary_line":   {"Meter": "m", "Value": "v"},
-		"finance.meters_submitted":      {"Period": "p"},
-		"finance.meters_none_yet":       {"Period": "p"},
-		"finance.report_month_title":    {"Period": "p"},
-		"finance.report_rent":           {"Amount": "a"},
-		"finance.report_category":       {"Category": "c", "Amount": "a"},
-		"finance.report_total":          {"Amount": "a"},
-		"finance.report_payment_line":   {"Date": "d", "Category": "c", "Amount": "a"},
-		"finance.report_month_line":     {"Period": "p", "Amount": "a"},
-		"finance.report_average":        {"Amount": "a"},
-		"finance.report_other":          {"Currency": "UAH"},
-		"finance.ocr_receipt":           {"Amount": "a", "Category": "c", "Date": "d", "Period": "p"},
-		"finance.ocr_currency_mismatch": {"Recognised": "UAH", "Home": "USD"},
-		"finance.ocr_receipt_items":     {"Items": "i", "Total": "t", "Period": "p", "Date": "d"},
-		"finance.ocr_item_line":         {"Item": "i", "Amount": "a"},
-		"finance.ocr_items_mismatch":    {"Sum": "s", "Total": "t"},
-		"finance.bills_saved_items":     {"Period": "p", "Total": "t", "Date": "d", "Items": "i"},
-		"finance.btn_period":            {"Period": "p"},
-		"finance.photo_rereading":       {"Reader": "r"},
-		"finance.photo_done":            {"Period": "p"},
-		"finance.photo_review":          {"Meter": "m", "Value": "v", "Period": "p"},
-		"finance.photo_review_nometer":  {"Value": "v", "Period": "p"},
-		"finance.photo_prev":            {"Value": "v", "Period": "p", "Delta": "+1"},
-		"finance.photo_existing":        {"Value": "v", "Period": "p"},
-		"finance.photo_read_by":         {"Reader": "r", "Model": "m"},
-		"finance.photo_manual":          {"Period": "p"},
-		"finance.photo_enter":           {"Meter": "m"},
-		"finance.photo_fail_line":       {"Reader": "r", "Reason": "x"},
-		"finance.photo_missing":         {"Period": "p", "Meters": "m"},
+		"finance.btn_keep":                  {"Value": "v"},
+		"finance.rent_status":               {"Period": "p", "Amount": "a", "DueDate": "d", "State": "s"},
+		"finance.rent_amount_prompt":        {"Period": "p", "Rent": "r"},
+		"finance.rent_recorded":             {"Period": "p", "Amount": "a"},
+		"finance.rent_paid_already":         {"Period": "p"},
+		"finance.bill_category_set":         {"Category": "c"},
+		"finance.bill_amount_prompt":        {"Category": "c", "Currency": "UAH", "Period": "p"},
+		"finance.btn_bill_currency":         {"Currency": "USD"},
+		"finance.bill_amount_set":           {"Amount": "a"},
+		"finance.bill_date_prompt":          {"Amount": "a"},
+		"finance.bill_date_set":             {"Date": "d"},
+		"finance.bill_saved":                {"Category": "c", "Amount": "a", "Date": "d", "Period": "p"},
+		"finance.bill_saved_note":           {"Note": "n"},
+		"finance.meters_title":              {"Period": "p"},
+		"finance.meters_line_done":          {"Meter": "m", "Value": "v"},
+		"finance.meters_line_missing":       {"Meter": "m"},
+		"finance.meter_value_prompt":        {"Meter": "m", "Period": "p"},
+		"finance.meter_prev":                {"Value": "v", "Period": "p"},
+		"finance.meter_prefill":             {"Value": "v"},
+		"finance.meter_recorded":            {"Meter": "m", "Value": "v", "Period": "p"},
+		"finance.meter_consumption":         {"Delta": "+1"},
+		"finance.meter_lower_warning":       {"Prev": "v"},
+		"finance.meters_summary":            {"Period": "p"},
+		"finance.meters_summary_line":       {"Meter": "m", "Value": "v"},
+		"finance.meters_submitted":          {"Period": "p"},
+		"finance.meters_none_yet":           {"Period": "p"},
+		"finance.report_month_title":        {"Period": "p"},
+		"finance.report_rent":               {"Amount": "a"},
+		"finance.report_category":           {"Category": "c", "Amount": "a"},
+		"finance.report_total":              {"Amount": "a"},
+		"finance.report_payment_line":       {"Date": "d", "Category": "c", "Amount": "a"},
+		"finance.report_month_line":         {"Period": "p", "Amount": "a"},
+		"finance.report_average":            {"Amount": "a"},
+		"finance.report_other":              {"Currency": "UAH", "Amount": "a"},
+		"finance.btn_pay_rent_for":          {"Month": "m"},
+		"finance.btn_rent_paid":             {"Amount": "a"},
+		"finance.rent_told":                 {"Period": "p", "Amount": "a", "Name": "n"},
+		"finance.rent_later_until":          {"Date": "d"},
+		"finance.btn_bill_month":            {"Month": "m"},
+		"finance.bill_duplicate":            {"Period": "p", "Line": "l"},
+		"finance.bill_card":                 {"Category": "c", "Amount": "a", "Period": "p", "Date": "d"},
+		"finance.rent_card":                 {"Period": "p", "Amount": "a", "Date": "d"},
+		"finance.bill_card_hint":            {"Date": "d", "Period": "p"},
+		"finance.btn_card_month":            {"Month": "m"},
+		"finance.undone":                    {"Line": "l"},
+		"finance.fix_month_toast":           {"Month": "m"},
+		"finance.btn_report_m":              {"Month": "m"},
+		"finance.btn_report_range":          {"Count": 3},
+		"finance.btn_report_prev_month":     {"Month": "m"},
+		"finance.btn_report_next_month":     {"Month": "m"},
+		"finance.report_month_running":      {"Period": "p"},
+		"finance.report_rent_line":          {"Amount": "a", "Date": "d"},
+		"finance.report_rent_unpaid":        {"Amount": "a", "DueDate": "d"},
+		"finance.report_bills":              {"Amount": "a"},
+		"finance.report_bill_line":          {"Category": "c", "Amount": "a", "Date": "d"},
+		"finance.report_bills_later":        {"Period": "p", "Prev": "q"},
+		"finance.report_month_line_running": {"Period": "p", "Amount": "a"},
+		"finance.delete_pick":               {"Period": "p"},
+		"finance.delete_confirm":            {"Line": "l"},
+		"finance.ocr_receipt":               {"Amount": "a", "Category": "c", "Date": "d", "Period": "p"},
+		"finance.ocr_currency_mismatch":     {"Recognised": "UAH", "Home": "USD"},
+		"finance.ocr_receipt_items":         {"Items": "i", "Total": "t", "Period": "p", "Date": "d"},
+		"finance.ocr_item_line":             {"Item": "i", "Amount": "a"},
+		"finance.ocr_items_mismatch":        {"Sum": "s", "Total": "t"},
+		"finance.bills_saved_items":         {"Period": "p", "Total": "t", "Date": "d", "Items": "i"},
+		"finance.btn_period":                {"Period": "p"},
+		"finance.photo_rereading":           {"Reader": "r"},
+		"finance.photo_done":                {"Period": "p"},
+		"finance.photo_review":              {"Meter": "m", "Value": "v", "Period": "p"},
+		"finance.photo_review_nometer":      {"Value": "v", "Period": "p"},
+		"finance.photo_prev":                {"Value": "v", "Period": "p", "Delta": "+1"},
+		"finance.photo_existing":            {"Value": "v", "Period": "p"},
+		"finance.photo_read_by":             {"Reader": "r", "Model": "m"},
+		"finance.photo_manual":              {"Period": "p"},
+		"finance.photo_enter":               {"Meter": "m"},
+		"finance.photo_fail_line":           {"Reader": "r", "Reason": "x"},
+		"finance.photo_missing":             {"Period": "p", "Meters": "m"},
 	}
 	for id, data := range cases {
 		for _, lang := range domain.Languages {
@@ -478,10 +596,9 @@ func TestFinanceTemplatesRender(t *testing.T) {
 		}
 	}
 	plurals := map[string]map[string]any{
-		"finance.rent_state_due_in":  nil,
-		"finance.rent_state_overdue": nil,
-		"finance.btn_report_months":  nil,
-		"finance.report_range_title": {"From": "f", "To": "t"},
+		"finance.rent_state_due_in":  {"DueDate": "d"},
+		"finance.rent_state_overdue": {"DueDate": "d"},
+		"finance.report_range_title": nil,
 	}
 	for id, data := range plurals {
 		for _, lang := range domain.Languages {
@@ -494,8 +611,8 @@ func TestFinanceTemplatesRender(t *testing.T) {
 		}
 	}
 	// Ukrainian plural forms are real declensions, not copies of one form.
-	if tr.N(domain.LangUK, "finance.btn_report_months", 3) != "3 місяці" || tr.N(domain.LangUK, "finance.btn_report_months", 12) != "12 місяців" {
-		t.Errorf("uk plurals: %q / %q", tr.N(domain.LangUK, "finance.btn_report_months", 3), tr.N(domain.LangUK, "finance.btn_report_months", 12))
+	if tr.N(domain.LangUK, "finance.report_range_title", 3) != "📊 Останні 3 місяці" || tr.N(domain.LangUK, "finance.report_range_title", 12) != "📊 Останні 12 місяців" {
+		t.Errorf("uk plurals: %q / %q", tr.N(domain.LangUK, "finance.report_range_title", 3), tr.N(domain.LangUK, "finance.report_range_title", 12))
 	}
 }
 
@@ -506,30 +623,26 @@ func TestFinanceTemplatesRender(t *testing.T) {
 func TestReportsRenderOtherCurrencies(t *testing.T) {
 	tb := newTestBot(t)
 	jan, feb, mar := domain.Period{Year: 2026, Month: 1}, domain.Period{Year: 2026, Month: 2}, domain.Period{Year: 2026, Month: 3}
+	on := func(day int) time.Time { return time.Date(2026, 3, day, 10, 0, 0, 0, time.UTC) }
 	month := &service.MonthReport{
 		Totals: domain.MonthTotals{Period: mar, Rent: 50000, Utilities: 1500, Total: 51500, Currency: domain.CurrencyUSD,
 			ByCategory: map[string]int64{"internet": 1500}},
 		Other: []service.CurrencyTotals{{Currency: domain.CurrencyUAH, Utilities: 150050, Total: 150050,
 			ByCategory: map[string]int64{"electricity": 120050, "water": 30000}}},
+		Payments: []*domain.Payment{
+			{Kind: domain.PaymentRent, Category: "rent", Amount: 50000, Currency: domain.CurrencyUSD, Period: mar, PaidAt: on(1)},
+			{Kind: domain.PaymentUtility, Category: "internet", Amount: 1500, Currency: domain.CurrencyUSD, Period: mar, PaidAt: on(2)},
+			{Kind: domain.PaymentUtility, Category: "electricity", Amount: 120050, Currency: domain.CurrencyUAH, Period: mar, PaidAt: on(3)},
+			{Kind: domain.PaymentUtility, Category: "water", Amount: 30000, Currency: domain.CurrencyUAH, Period: mar, PaidAt: on(4)},
+		},
 	}
-	text := tb.formatMonthReport(domain.LangEN, month, nil, nil)
-	for _, want := range []string{
-		"💰 Total: 515.00 USD",
-		"💱 Also recorded in UAH (not added to the amounts above):",
-		"• Electricity: 1200.50 UAH",
-		"• Water: 300.00 UAH",
-		"💰 Total: 1500.50 UAH",
-	} {
-		if !strings.Contains(text, want) {
-			t.Errorf("month report missing %q:\n%s", want, text)
-		}
-	}
-	if strings.Contains(text, "Rent: 0.00 UAH") {
-		t.Errorf("a zero rent in the other currency must not be listed:\n%s", text)
-	}
-	usd, other, none := strings.Index(text, "515.00 USD"), strings.Index(text, "Also recorded in UAH"), strings.Index(text, "No payments recorded")
-	if usd < 0 || other < usd || none < other {
-		t.Errorf("expected report-currency total, then other currencies, then payments:\n%s", text)
+	// Each payment in its own currency; the sums in the report currency,
+	// then the other currency apart.
+	text := tb.formatMonthReport(domain.LangEN, month, nil, nil, monthExtras{})
+	want := "📊 March 2026\n🏠 Rent: $500 · Mar 1\n🧾 Utilities: $15\n   🌐 Internet: $15 · Mar 2\n" +
+		"   ⚡ Electricity: ₴1,200.50 · Mar 3\n   💧 Water: ₴300 · Mar 4\n💰 Total: $515\n💱 Apart, in UAH: ₴1,500.50"
+	if text != want {
+		t.Errorf("month report:\n%s\nwant:\n%s", text, want)
 	}
 
 	rng := &service.RangeReport{
@@ -539,35 +652,24 @@ func TestReportsRenderOtherCurrencies(t *testing.T) {
 			{Period: feb, Currency: domain.CurrencyUSD},
 			{Period: mar, Rent: 50000, Total: 50000, Currency: domain.CurrencyUSD},
 		},
-		Total: 50000, Rent: 50000, Average: 16666, ByCategory: map[string]int64{},
+		Total: 50000, Rent: 50000, ByCategory: map[string]int64{},
 		Other: []service.CurrencyTotals{
 			{Currency: domain.CurrencyEUR, Utilities: 999, Total: 999, ByCategory: map[string]int64{"other": 999}},
 			{Currency: domain.CurrencyUAH, Rent: 6_000_000, Utilities: 70000, Total: 6_070_000, ByCategory: map[string]int64{"gas": 70000}},
 		},
 	}
 	text = tb.formatRangeReport(domain.LangUK, rng)
-	for _, want := range []string{
-		"💰 Разом: 500.00 USD",
-		"💱 Також записано в EUR (не додано до сум вище):",
-		"💰 Разом: 9.99 EUR",
-		"💱 Також записано в UAH (не додано до сум вище):",
-		"🏠 Оренда: 60000.00 UAH",
-		"💰 Разом: 60700.00 UAH",
-	} {
-		if !strings.Contains(text, want) {
-			t.Errorf("range report missing %q:\n%s", want, text)
-		}
-	}
-	if eur, uah := strings.Index(text, "записано в EUR"), strings.Index(text, "записано в UAH"); eur < 0 || uah < eur {
-		t.Errorf("other currencies must keep the service order (by code):\n%s", text)
+	if !strings.HasSuffix(text, "💰 Усього: 500\u00a0$\n📈 У середньому: 0\u00a0$ на місяць (без поточного)\n\nЗ них:\n🏠 Оренда — 500\u00a0$\n\n"+
+		"💱 Окремо, у EUR: 9,99\u00a0€\n💱 Окремо, у UAH: 60\u00a0700\u00a0₴") {
+		t.Errorf("range report:\n%s", text)
 	}
 
 	month.Other = nil
-	if text := tb.formatMonthReport(domain.LangEN, month, nil, nil); strings.Contains(text, "Also recorded") {
+	if text := tb.formatMonthReport(domain.LangEN, month, nil, nil, monthExtras{}); strings.Contains(text, "Apart") {
 		t.Errorf("single-currency month report must not mention other currencies:\n%s", text)
 	}
 	rng.Other = nil
-	if text := tb.formatRangeReport(domain.LangUK, rng); strings.Contains(text, "Також записано") {
+	if text := tb.formatRangeReport(domain.LangUK, rng); strings.Contains(text, "Окремо") {
 		t.Errorf("single-currency range report must not mention other currencies:\n%s", text)
 	}
 }

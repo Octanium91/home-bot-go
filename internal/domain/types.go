@@ -175,9 +175,64 @@ type Money struct {
 	Currency Currency
 }
 
-// String renders the amount with two decimals and the currency code.
+// String renders the amount with two decimals and the currency code (logs,
+// journal details; people get Format).
 func (m Money) String() string {
 	return FormatAmount(m.Amount) + " " + string(m.Currency)
+}
+
+// currencySigns are the signs amounts are shown with.
+var currencySigns = map[Currency]string{CurrencyUAH: "₴", CurrencyUSD: "$", CurrencyEUR: "€"}
+
+// Sign is the sign of the currency ("₴"), its code when it has none.
+func (c Currency) Sign() string {
+	if s, ok := currencySigns[c]; ok {
+		return s
+	}
+	return string(c)
+}
+
+// Format renders the amount for people in lang: the thousands grouped, no
+// ",00" on a whole amount, the currency as its sign. Russian and Ukrainian
+// write "12 000 ₴", "850,50 ₴", "100 $"; English "₴12,000", "₴850.50",
+// "$100". A currency without a sign keeps its code after the amount.
+func (m Money) Format(lang Language) string {
+	minor := m.Amount
+	neg := minor < 0
+	if neg {
+		minor = -minor
+	}
+	group, decimal := " ", ","
+	if lang == LangEN {
+		group, decimal = ",", "."
+	}
+	whole := strconv.FormatInt(minor/100, 10)
+	var sb strings.Builder
+	for i, d := range whole {
+		if i > 0 && (len(whole)-i)%3 == 0 {
+			sb.WriteString(group)
+		}
+		sb.WriteRune(d)
+	}
+	n := sb.String()
+	if cents := minor % 100; cents != 0 {
+		n += decimal + fmt.Sprintf("%02d", cents)
+	}
+	if neg {
+		n = "-" + n
+	}
+	sign, ok := currencySigns[m.Currency]
+	switch {
+	case !ok:
+		return n + " " + string(m.Currency)
+	case lang == LangEN:
+		if neg {
+			return "-" + sign + n[1:]
+		}
+		return sign + n
+	default:
+		return n + " " + sign
+	}
 }
 
 // maxAmountWhole is the largest whole (major-unit) part ParseAmount accepts:

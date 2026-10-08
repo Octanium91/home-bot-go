@@ -95,6 +95,11 @@ type PaymentRepository interface {
 	Totals(ctx context.Context, userID int64, from, to Period) ([]MonthTotals, error)
 	// Delete removes one payment owned by the user.
 	Delete(ctx context.Context, userID, paymentID int64) error
+	// Get returns one payment owned by the user (ErrNotFound otherwise).
+	Get(ctx context.Context, userID, paymentID int64) (*Payment, error)
+	// Update stores the period, the payment date and the note of p (the
+	// fields a person corrects after recording it).
+	Update(ctx context.Context, p *Payment) error
 }
 
 // MeterReadingRepository persists meter readings.
@@ -306,6 +311,9 @@ const (
 	CBRentPaid = "rent:paid:"
 	// CBRentLater + "YYYY-MM": dismiss the reminder for today.
 	CBRentLater = "rent:later:"
+	// CBRentAmount + "YYYY-MM": record the rent of the period with another
+	// amount than the configured one (the bot's "pay:" dialogue).
+	CBRentAmount = "pay:rent:amount:"
 	// CBMeterEnter + "YYYY-MM": start the meter reading input dialogue.
 	CBMeterEnter = "meter:enter:"
 	// CBMeterSubmit + "YYYY-MM": confirm readings were submitted to the provider.
