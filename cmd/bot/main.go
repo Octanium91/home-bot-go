@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	_ "time/tzdata" // the zones of the homes on a host without them (the bare binary)
 
 	"github.com/Octanium91/home-bot-go/internal/app"
 	"github.com/Octanium91/home-bot-go/internal/buildinfo"

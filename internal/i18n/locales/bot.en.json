@@ -183,7 +183,7 @@
   "bot.scan.started": "🔍 Looking for the inverter in the home network… Usually a minute, sometimes a minute and a half.",
   "bot.scan.running": "⏳ The scan is still running, please wait a moment.",
   "bot.scan.failed": "❌ The scan failed: {{.Error}}",
-  "bot.scan.no_targets": "❌ I could not determine which network to scan. Set it in /settings → 🛠 Bot → 🌐 Networks (e.g. 192.168.1.0/24) or add the inverter manually.",
+  "bot.scan.no_targets": "❌ I could not determine which network to scan. Set it in /settings → 🧰 More → 🛠 For technicians → 🌐 Networks (e.g. 192.168.1.0/24) or add the inverter manually.",
   "bot.scan.disabled": "❌ Network discovery is not available in this installation. You can add the inverter manually.",
   "bot.scan.none_found": "😕 No inverter found. Check that its Wi-Fi module is connected to the same router and tap «🔄 Search again». It can be added later as well: ⚙️ Settings → ☀️ Inverters.",
   "bot.scan.none_yet": "No search has run yet. Search for the inverter, type its address or skip?",

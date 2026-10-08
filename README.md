@@ -21,71 +21,53 @@ connection were.
 
 ## Quick start
 
+[docs/INSTALL.md](docs/INSTALL.md) is the whole guide: Docker Compose
+(recommended) or the bare binary, host networking for inverter discovery,
+Ollama, updates, backups, and what to do when something does not work. In
+short, with Docker Compose:
+
 ```bash
 cp .env.example .env        # the database password, the port of the web panel
-docker compose up -d --build
-docker compose logs -f bot
+docker compose up -d
 ```
 
 Then open the web panel, `http://<this machine>:8080`, from the home network
-(it answers private addresses only; another port: `HOMEBOT_WEB_PORT` in
-`.env`, which compose gives the bot as `-web-addr` and publishes) and paste the token of your bot from
-@BotFather. The bot keeps it in the database, encrypted with its own key
-(`/data/secret.key`, the volume of the bot, never the database; the Gemini
-key of the photo reader is kept the same way), and a copy of it in the
-volume, so that it can tell its owner when the database does not answer.
-The token is taken once; later it is changed in the bot (/settings → 🛠 Bot
-→ 🔑), and replaced in the panel only when Telegram refuses it (revoked in
-@BotFather). The same over the API: `GET /api/token?token=…` (`&web=off`
-switches the panel off afterwards, as the box of the form does) and
-`GET /api/status`, which, like the page afterwards, shows how the bot is
-doing (Telegram, the database, the inverters answering, the photos
-waiting), statuses only: the way to tell whether the bot works while there
-is no internet. The panel can be switched off and on in the bot (🛠 Bot →
-🖥).
+and paste the token of your bot from @BotFather (or, once, `curl
+"http://<this machine>:8080/api/token?token=<token>"`), and send `/start` to
+the bot in Telegram: the first person becomes the owner of the home, a
+wizard of four steps follows, everybody else comes with an invitation
+(👥 People).
 
-The database of docker compose
-(`postgres://homebot:homebot@db:5432/homebot?sslmode=disable`) is taken by
-itself when it answers; otherwise (another password, `network_mode: host`,
-where it is `127.0.0.1` and the `POSTGRES_HOST_PORT`) the panel asks for
-the connection string first. Then write /start to the bot: the first
-Telegram user who writes to it becomes its superuser, the owner of the
-home (until somebody does, the startup log says that the bot has no
-superuser), and everybody else needs an invitation link of the superuser
-(`/users`). The cold-start wizard takes four steps, mostly buttons, each
-with a Back: the language; the currency of the payments and whether the home
-is rented (and the rent, its day and its reminder); the meters of the home
-and their day; whether there is an inverter (then its discovery, the battery
-threshold and the alerts: all of them, or picked in groups).
+How it is kept:
 
-The bot keeps its own settings in `/data/settings.json` (the `botdata`
-volume): the database, and what the superuser changes in `/settings` → 🛠
-Bot: the time to read a photo, the networks and ports to scan for inverters
-(empty: the container's own networks, which only works with
-`network_mode: host`; in the bridge network set your LAN, e.g.
-`192.168.1.0/24`), how often the inverters are read, how long overheat or
-full load lasts before it is told, the time zone of new people, the log
-level, the token, the web panel. A change restarts the bot in place (a few
-seconds). If the database cannot be reached at start-up, the bot tells the
-owner in Telegram (with the copy of the token), tries again every minute and
-takes another connection string from them (nobody else is answered
-meanwhile).
-
-An install of an earlier build had `TELEGRAM_BOT_TOKEN` in `.env`: the bot
-takes it over into the database at the first start, then it can go.
-
-* Ollama, the photo reader ("🏠 Home server"), is set in `/settings` → 📷
-  Photo recognition → 🛠 For specialists (the Google key is on the menu
-  itself); its default address is
-  `http://host.docker.internal:11434`, the Docker host. On Linux Ollama
-  binds `127.0.0.1` only by default while the container connects through
-  the Docker bridge IP, so run it with `OLLAMA_HOST=0.0.0.0` (systemd:
-  `systemctl edit ollama` → `Environment="OLLAMA_HOST=0.0.0.0"`) or give the
-  host's LAN IP. With `network_mode: host` use `http://127.0.0.1:11434`.
-* `POSTGRES_HOST_PORT` — the database is published on
-  `127.0.0.1:<POSTGRES_HOST_PORT>` (default 5432). Change it when a local
-  PostgreSQL already uses 5432, otherwise `docker compose up` fails with
-  "port is already allocated".
+* The database of docker compose is taken by itself when it answers with
+  its default credentials; otherwise the panel asks for the connection
+  string first.
+* The token lives in the database, encrypted with a key of the bot in its
+  volume (`/data/secret.key`, never the database), as does the Gemini key of
+  the photo reader; a copy of the token in the volume lets the bot tell its
+  owner when the database does not answer. It is given once: later it is
+  changed in the bot (/settings → 🧰 More → 🛠 For technicians → 🔑), and
+  the panel takes another only while Telegram refuses the stored one
+  (revoked in @BotFather).
+* Afterwards the panel and `GET /api/status` show how the bot is doing
+  (Telegram, the database, the inverters answering, the photos waiting),
+  statuses only: the way to tell whether it works while there is no
+  internet. It can be switched off and on in the bot (🛠 For technicians →
+  🖥), its port is `HOMEBOT_WEB_PORT` (the `-web-addr` flag of the binary).
+* The bot keeps its own settings in `/data/settings.json` (the `botdata`
+  volume): the database, and what the owner changes in /settings → 🧰 More
+  → 🛠 For technicians: the time to read a photo, the networks and ports to
+  scan for inverters (empty: the container's own networks, which only works
+  with `network_mode: host`; in the bridge network set your LAN, e.g.
+  `192.168.1.0/24`), how often the inverters are read, how long overheat or
+  full load lasts before it is told, the time zone of new people, the log
+  level, the token, the web panel. A change restarts the bot in place (a few
+  seconds). If the database cannot be reached at start-up, the bot tells the
+  owner in Telegram, tries again every minute and takes another connection
+  string from them (nobody else is answered meanwhile).
+* An install of an earlier build had `TELEGRAM_BOT_TOKEN` in `.env`: the bot
+  takes it over into the database at the first start, then it can go.
 
 ## Commands
 
@@ -153,10 +135,11 @@ released as `build-<N>` (N: the number of the CI run) on the
 [releases page](https://github.com/Octanium91/home-bot-go/releases):
 
 * `homebot-linux-386`, `homebot-linux-amd64`, `homebot-linux-arm64`: the
-  static binary (`chmod +x`, then `TELEGRAM_BOT_TOKEN=... ./homebot
-  -settings ./settings.json`; `./homebot -version` prints the build);
+  static binary (`./homebot -settings ./settings.json`, then the web panel
+  on port 8080; `./homebot -version` prints the build; see
+  [docs/INSTALL.md](docs/INSTALL.md));
 * `homebot-build-N-docker-compose.zip`: one `docker-compose.yml` (with
-  `.env.example` and `INSTALL.md`) for every platform. It runs
+  `.env.example` and `INSTALL.md`, the guide) for every platform. It runs
   `ghcr.io/octanium91/home-bot-go:build-N`, one image for linux/386,
   linux/amd64 and linux/arm64: Docker pulls the variant of the machine;
 * `SHA256SUMS` of the files.
@@ -204,11 +187,11 @@ The end-to-end test (`e2e/`, `make e2e`, needs Docker, a few minutes)
 starts the docker-compose stack from scratch, with a stand-in for
 api.telegram.org (`e2e/faketg`: the bot image runs unchanged, the name
 resolves to it and its certificate is trusted), and plays the people
-through Telegram: the database step of the set-up (a wrong password, then
-the default), the wizard, a bill and its deletion from the report, a change
-in `/settings` → 🛠 Bot and the restart it makes, a restart of the
-container, and the database down at start-up (only the owner told, the bot
-back by itself). `E2E_KEEP=1` leaves the stack (`homebot-e2e`) running.
+through Telegram: the set-up over the API of the web panel (the token
+once, then sealed in the database), the wizard, a bill and its deletion from
+the report, a change in /settings → 🛠 For technicians and the restart it
+makes, a restart of the container, the database down at start-up (only the
+owner told, the bot back by itself), and the web panel switched off. `E2E_KEEP=1` leaves the stack (`homebot-e2e`) running.
 
 CI (`.github/workflows/ci.yml`) runs `make lint` (gofmt, vet) and every
 test with the race detector against a `postgres:18.6-alpine` service, the

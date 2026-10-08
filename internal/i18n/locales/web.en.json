@@ -12,7 +12,7 @@
   "web.db_bad": "That is not a connection string. It looks like postgres://user:password@host:5432/homebot",
   "web.token_title": "🔑 The Telegram token",
   "web.token_text": "Create a bot with @BotFather in Telegram (the /newbot command) and paste its token here. The set-up goes on in the bot itself.",
-  "web.token_once": "The token can be given here once. It is kept in the database encrypted; it is changed later in the bot: /settings → 🛠 Bot.",
+  "web.token_once": "The token can be given here once. It is kept in the database encrypted; it is changed later in the bot: /settings → 🧰 More → 🛠 For technicians.",
   "web.token_label": "The token of the bot:",
   "web.web_off": "Switch the web panel off after saving",
   "web.save": "Save",
@@ -26,7 +26,7 @@
   "web.saved_text": "The token is saved and the bot is starting. Send /start to {{.Bot}} in Telegram and go on with the set-up there.",
   "web.saved_your_bot": "your bot",
   "web.saved_unchecked": "Telegram cannot be reached now, so the token is not checked: if it is wrong, this page asks for another.",
-  "web.saved_web_off": "The web panel is switched off: this page does not open again. Switch it on in the bot: /settings → 🛠 Bot → 🖥 Web panel.",
+  "web.saved_web_off": "The web panel is switched off: this page does not open again. Switch it on in the bot: /settings → 🧰 More → 🛠 For technicians → 🖥 Web panel.",
   "web.phase.starting": "⏳ The bot is starting…",
   "web.phase.running": "✅ The bot works",
   "web.phase.database_down": "❌ The database does not answer",
@@ -47,5 +47,5 @@
   "web.inverters_none": "none",
   "web.build": "build {{.Number}}",
   "web.build_local": "a local build",
-  "web.footer": "Statuses only, nothing personal. Switch the panel off in the bot: /settings → 🛠 Bot → 🖥 Web panel. The same as JSON: /api/status."
+  "web.footer": "Statuses only, nothing personal. Switch the panel off in the bot: /settings → 🧰 More → 🛠 For technicians → 🖥 Web panel. The same as JSON: /api/status."
 }

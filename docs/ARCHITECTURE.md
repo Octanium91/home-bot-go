@@ -891,7 +891,7 @@ compose file rendered) and `e2e` for every push and pull request; a push to
 amd64 and arm64 (the bare files), the image of all three pushed as one to
 `ghcr.io/octanium91/home-bot-go` (`build-N`, `latest`), the docker compose
 zip (one `docker-compose.yml` for every platform, with the image in place of
-the build, `scripts/release/compose.py`, `.env.example`, `INSTALL.md`:
+the build, `scripts/release/compose.py`, `.env.example`, `docs/INSTALL.md`:
 Docker pulls the variant of the machine), `SHA256SUMS`, and the GitHub
 release `build-N` at the commit. Last,
 `scripts/release/ghcr-prune.sh` keeps the newest five builds on ghcr.io

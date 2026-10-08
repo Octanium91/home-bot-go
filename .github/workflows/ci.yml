@@ -124,8 +124,8 @@ jobs:
           # and Docker pulls the variant of the machine it runs on.
           mkdir -p dist/home-bot
           python3 scripts/release/compose.py docker-compose.yml "$IMAGE:$TAG" > dist/home-bot/docker-compose.yml
-          cp .env.example scripts/release/INSTALL.md dist/home-bot/
-          sed -i "s/build-N/$TAG/" dist/home-bot/INSTALL.md
+          cp .env.example docs/INSTALL.md dist/home-bot/
+          sed -i "s/build-N/$TAG/g" dist/home-bot/INSTALL.md
           (cd dist && zip -qr "homebot-$TAG-docker-compose.zip" home-bot && rm -rf home-bot)
           (cd dist && sha256sum homebot-* > SHA256SUMS)
           ls -l dist
