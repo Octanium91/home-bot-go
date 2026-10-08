@@ -127,6 +127,7 @@ var menuEntries = []menuEntry{
 	{"meters", cmdMeters},
 	{"reports", cmdReport},
 	{"settings", cmdSettings},
+	{"about", cmdAbout},
 }
 
 // mainMenu builds the persistent reply keyboard of role with localized

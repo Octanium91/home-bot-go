@@ -1,5 +1,8 @@
 # gofmt, vet and every test, the PostgreSQL ones included (RollUpDay, Prune,
-# Redeem, Claim run only against a real database: TEST_DATABASE_URL).
+# Redeem, Claim run only against a real database: TEST_DATABASE_URL), the
+# end-to-end run of the stack, and, for a push to main that passed them, a
+# release: build-<run number> with the Linux binaries, the multi-platform
+# image on ghcr.io and a docker compose archive per architecture.
 name: CI
 
 on:
@@ -9,6 +12,10 @@ on:
 
 permissions:
   contents: read
+
+env:
+  IMAGE: ghcr.io/octanium91/home-bot-go
+  PLATFORMS: linux/386,linux/amd64,linux/arm64
 
 jobs:
   test:
@@ -38,6 +45,13 @@ jobs:
         run: make lint
       - name: Tests
         run: go test -count=1 -race -timeout 600s ./...
+      - name: The compose file of a release renders
+        env:
+          TELEGRAM_BOT_TOKEN: x
+        run: |
+          python3 scripts/release/compose.py docker-compose.yml "$IMAGE:check" > /tmp/release-compose.yml
+          docker compose -f /tmp/release-compose.yml config --quiet
+          bash -n scripts/release/ghcr-prune.sh
 
   e2e:
     # The docker-compose stack from scratch against a stand-in for Telegram.
@@ -49,3 +63,106 @@ jobs:
           go-version-file: go.mod
       - name: End-to-end
         run: make e2e
+
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test, e2e]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # the tag and the release
+      packages: write # the image on ghcr.io
+    env:
+      TAG: build-${{ github.run_number }}
+      BUILD_COMMIT: ${{ github.sha }}
+      BUILD_NUMBER: ${{ github.run_number }}
+      BUILD_BY: ${{ github.actor }}
+      BUILD_REPO: ${{ github.server_url }}/${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: The build date
+        run: echo "BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+
+      - name: Linux binaries
+        run: |
+          mkdir -p dist
+          for arch in 386 amd64 arm64; do
+            make build-linux ARCH=$arch
+            dir="homebot-$TAG-linux-$arch"
+            mkdir -p "dist/$dir"
+            cp "bin/homebot-linux-$arch" "dist/$dir/homebot"
+            cp README.md .env.example "dist/$dir/"
+            tar -C dist -czf "dist/$dir.tar.gz" "$dir"
+            rm -rf "dist/$dir"
+          done
+
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: The image for every platform, on ghcr.io
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: ${{ env.PLATFORMS }}
+          push: true
+          provenance: false
+          tags: |
+            ${{ env.IMAGE }}:${{ env.TAG }}
+            ${{ env.IMAGE }}:latest
+          build-args: |
+            BUILD_COMMIT=${{ env.BUILD_COMMIT }}
+            BUILD_NUMBER=${{ env.BUILD_NUMBER }}
+            BUILD_DATE=${{ env.BUILD_DATE }}
+            BUILD_BY=${{ env.BUILD_BY }}
+            BUILD_REPO=${{ env.BUILD_REPO }}
+          cache-from: type=gha,scope=release
+          cache-to: type=gha,scope=release,mode=max
+
+      - name: A docker compose archive per architecture
+        run: |
+          for arch in 386 amd64 arm64; do
+            dir="homebot-$TAG-docker-$arch"
+            mkdir -p "dist/$dir"
+            # The image of this platform from the build above (its cache).
+            docker buildx build --platform "linux/$arch" \
+              --build-arg BUILD_COMMIT --build-arg BUILD_NUMBER --build-arg BUILD_DATE \
+              --build-arg BUILD_BY --build-arg BUILD_REPO \
+              --cache-from type=gha,scope=release \
+              --output "type=docker,dest=dist/$dir/home-bot-image.tar,name=$IMAGE:$TAG" .
+            python3 scripts/release/compose.py docker-compose.yml "$IMAGE:$TAG" > "dist/$dir/docker-compose.yml"
+            cp .env.example scripts/release/INSTALL.md "dist/$dir/"
+            tar -C dist -czf "dist/$dir.tar.gz" "$dir"
+            rm -rf "dist/$dir"
+          done
+          (cd dist && sha256sum *.tar.gz > SHA256SUMS)
+          ls -l dist
+
+      - name: The release
+        run: |
+          subject=$(git log -1 --format=%s)
+          {
+            echo "Build $BUILD_NUMBER of [\`${BUILD_COMMIT:0:7}\`]($BUILD_REPO/commit/$BUILD_COMMIT), built $BUILD_DATE, started by $BUILD_BY."
+            echo
+            echo "> $subject"
+            echo
+            echo "* \`homebot-$TAG-linux-<arch>.tar.gz\`: the static binary for linux/386, amd64, arm64."
+            echo "* \`homebot-$TAG-docker-<arch>.tar.gz\`: the image of the bot for that architecture with its docker-compose.yml (see INSTALL.md inside)."
+            echo "* \`$IMAGE:$TAG\` (and \`latest\`): the same image for every platform in one."
+            echo "* \`SHA256SUMS\` of the archives."
+          } > notes.md
+          gh release create "$TAG" dist/*.tar.gz dist/SHA256SUMS \
+            --target "$BUILD_COMMIT" --title "Build $BUILD_NUMBER" --notes-file notes.md --latest
+
+      - name: Older images off ghcr.io
+        env:
+          OWNER: ${{ github.repository_owner }}
+          PACKAGE: home-bot-go
+          KEEP: "5"
+        run: bash scripts/release/ghcr-prune.sh

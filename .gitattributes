@@ -1,3 +1,6 @@
 # Go sources are LF in every checkout: gofmt wants LF, and core.autocrlf=true
 # on Windows would otherwise check them out CRLF and make gofmt -l list them all.
 *.go text eol=lf
+# Scripts run on Linux (CI, the release): LF there too.
+*.sh text eol=lf
+*.py text eol=lf

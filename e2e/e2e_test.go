@@ -306,6 +306,12 @@ func TestFromScratch(t *testing.T) {
 	me.press(scan.MessageID, "onb:dev:none")
 	s.expect("Setup complete", wait)
 
+	// About: a build without the stamps of the release pipeline says so.
+	me.send("/about")
+	if about := s.expect("About the bot", wait); !strings.Contains(about.Text, "A local or test build") {
+		t.Errorf("about = %q", about.Text)
+	}
+
 	// A bill paid in the month the amount step showed belongs to the month
 	// before by its date: the bot asks, the bill stays where it was shown.
 	loc, err := time.LoadLocation(homeZone)

@@ -1,11 +1,24 @@
 .PHONY: build build-linux run test test-db e2e vet lint fmt tidy docker-up docker-down docker-logs
 
-build:
-	go build -o bin/homebot ./cmd/bot
+# The build stamps of internal/buildinfo (/about). A local build gets the
+# commit, the date and the git user; the release pipeline sets BUILD_NUMBER
+# (the CI run) and BUILD_BY (who pushed) too.
+PKG          := github.com/Octanium91/home-bot-go/internal/buildinfo
+BUILD_COMMIT ?= $(shell git rev-parse HEAD 2>/dev/null)
+BUILD_DATE   ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+BUILD_BY     ?= $(shell git config user.name 2>/dev/null)
+BUILD_NUMBER ?=
+BUILD_REPO   ?= https://github.com/Octanium91/home-bot-go
+LDFLAGS      := -s -w -X '$(PKG).Commit=$(BUILD_COMMIT)' -X '$(PKG).Number=$(BUILD_NUMBER)' 	-X '$(PKG).Date=$(BUILD_DATE)' -X '$(PKG).BuiltBy=$(BUILD_BY)' -X '$(PKG).Repository=$(BUILD_REPO)'
+# GOARCH of build-linux: 386, amd64 or arm64.
+ARCH ?= amd64
 
-# Static Linux binary, the same flags the Dockerfile uses.
+build:
+	go build -ldflags="$(LDFLAGS)" -o bin/homebot ./cmd/bot
+
+# Static Linux binary of ARCH, the same flags the Dockerfile uses.
 build-linux:
-	CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o bin/homebot-linux ./cmd/bot
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) go build -trimpath -ldflags="$(LDFLAGS)" -o bin/homebot-linux-$(ARCH) ./cmd/bot
 
 run:
 	go run ./cmd/bot

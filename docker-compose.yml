@@ -38,6 +38,14 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        # The build stamps shown in /about (internal/buildinfo); without them
+        # the bot says it is a local build.
+        BUILD_COMMIT: ${BUILD_COMMIT:-}
+        BUILD_NUMBER: ${BUILD_NUMBER:-}
+        BUILD_DATE: ${BUILD_DATE:-}
+        BUILD_BY: ${BUILD_BY:-}
+        BUILD_REPO: ${BUILD_REPO:-}
     restart: unless-stopped
     depends_on:
       db:

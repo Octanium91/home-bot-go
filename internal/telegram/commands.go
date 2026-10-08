@@ -28,6 +28,7 @@ const (
 	cmdLanguage     = "language"
 	cmdReset        = "reset"
 	cmdCancel       = "cancel"
+	cmdAbout        = "about"
 	cmdHelp         = "help"
 )
 
@@ -35,7 +36,7 @@ const (
 // "bot.cmd.<name>" description in the catalogues.
 var commandList = []string{
 	cmdStart, cmdStatus, cmdPay, cmdMeters, cmdCurrentMonth, cmdReport,
-	cmdSettings, cmdUsers, cmdRescan, cmdLanguage, cmdReset, cmdCancel, cmdHelp,
+	cmdSettings, cmdUsers, cmdRescan, cmdLanguage, cmdReset, cmdCancel, cmdAbout, cmdHelp,
 }
 
 // Callback data prefixes owned by the Telegram layer (the shared ones live in
@@ -137,6 +138,8 @@ func (b *Bot) handleCommand(ctx context.Context, c *call) {
 		b.sendMenu(ctx, c)
 	case cmdHelp:
 		b.sendMenu(ctx, c)
+	case cmdAbout:
+		b.cmdAbout(ctx, c)
 	case cmdCancel:
 		b.cmdCancel(ctx, c)
 	case cmdLanguage:

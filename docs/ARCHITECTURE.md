@@ -425,6 +425,7 @@ is pulled, the key is accepted).
 
 | Package | Signature |
 |---------|-----------|
+| `buildinfo` | `Get() Info` (`Release`, `Commit`, `Number`, `Date`, `BuiltBy`, `CommitURL()`; see §14) |
 | `config` | `Token() (string, error)` (the environment); `Open(path) (*Store, error)`; `Store.Get() Config`; `Store.Update(func(*Config)) error` |
 | `setup` | `Run(ctx, token, last int64, Params{Store, Translator, Logger, Check, Failure, Retry}) (last int64, error)` |
 | `postgres` | `Connect(ctx, dsn) (*pgxpool.Pool, error)`; `Check(ctx, dsn) error`; `Migrate(ctx, pool) error`; `NewRepositories(pool) *domain.Repositories` |
@@ -713,3 +714,29 @@ language. The scheduler sends a home's reminders to the superuser and the
 active administrators (each in their language, with a reminder ledger of
 their own); the monitor sends the inverter alerts to everybody active of the
 home.
+
+## 14. Builds and releases (`internal/buildinfo`, `.github/workflows/ci.yml`)
+
+The release pipeline stamps the build into `internal/buildinfo` with
+`-ldflags -X`: the commit, the build number (the CI run), the date and who
+started it (the GitHub user of the push), and the repository for the commit
+link. `buildinfo.Get` gives them to `/about` (and the ℹ️ menu button) and
+`homebot -version`; without a build number it is no release, and what is
+missing comes from Go's own VCS information of the checkout (the revision,
+its time, uncommitted changes) or reads "unknown". The Dockerfile takes the
+same stamps as build arguments (`BUILD_*`) and cross-compiles in a build
+stage on the builder's platform (`TARGETOS` / `TARGETARCH`), so a
+multi-platform image never runs Go under emulation.
+
+CI runs `test` (lint, the race detector, the PostgreSQL tests, the release
+compose file rendered) and `e2e` for every push and pull request; a push to
+`main` that passed both runs `release`: the static binaries for linux/386,
+amd64 and arm64, the image of all three pushed as one to
+`ghcr.io/octanium91/home-bot-go` (`build-N`, `latest`), a docker compose
+archive per architecture (the image of that platform exported with
+`--output type=docker`, `docker-compose.yml` with the image in place of the
+build, `scripts/release/compose.py`, `.env.example`, `INSTALL.md`),
+`SHA256SUMS`, and the GitHub release `build-N` at the commit. Last,
+`scripts/release/ghcr-prune.sh` keeps the newest five builds on ghcr.io
+(an index and its platform manifests together): a private repository has
+a small packages quota.
