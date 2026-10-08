@@ -1,0 +1,37 @@
+# The stack of docker-compose.yml from scratch with a stand-in for
+# api.telegram.org (faketg), for the end-to-end test: `make e2e` (see
+# e2e/e2e_test.go). The bot runs as deployed; the name api.telegram.org
+# resolves to faketg on the compose network and the bot trusts its
+# certificate through SSL_CERT_FILE. Paths are relative to the repository
+# root (the first compose file).
+services:
+  faketg:
+    build:
+      context: .
+      dockerfile: e2e/faketg/Dockerfile
+    volumes:
+      - e2ecerts:/certs
+    ports:
+      # The control API: the test plays the people through it.
+      - "127.0.0.1:${E2E_CONTROL_PORT:-18080}:8080"
+    healthcheck:
+      test: ["CMD", "test", "-s", "/certs/ca.pem"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+    networks:
+      default:
+        aliases:
+          - api.telegram.org
+
+  bot:
+    depends_on:
+      faketg:
+        condition: service_healthy
+    environment:
+      SSL_CERT_FILE: /certs/ca.pem
+    volumes:
+      - e2ecerts:/certs:ro
+
+volumes:
+  e2ecerts:

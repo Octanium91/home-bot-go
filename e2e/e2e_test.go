@@ -1,0 +1,403 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+	_ "time/tzdata" // the zone of the home on any host
+)
+
+const (
+	project  = "homebot-e2e"
+	owner    = 1001
+	stranger = 2002
+	// The home's zone, which dates the months of the bills.
+	homeZone = "Europe/Kyiv"
+)
+
+// entry is one call of the bot to Telegram (faketg's log).
+type entry struct {
+	Seq       int               `json:"seq"`
+	Method    string            `json:"method"`
+	ChatID    int64             `json:"chat_id"`
+	MessageID int               `json:"message_id"`
+	Text      string            `json:"text"`
+	Markup    json.RawMessage   `json:"reply_markup"`
+	Fields    map[string]string `json:"fields"`
+}
+
+// buttons lists the callback data of the inline keyboard.
+func (e entry) buttons() []string {
+	var kb struct {
+		Rows [][]struct {
+			Data string `json:"callback_data"`
+		} `json:"inline_keyboard"`
+	}
+	_ = json.Unmarshal(e.Markup, &kb)
+	var out []string
+	for _, row := range kb.Rows {
+		for _, b := range row {
+			out = append(out, b.Data)
+		}
+	}
+	return out
+}
+
+// button returns the first callback data starting with prefix.
+func (e entry) button(t *testing.T, prefix string) string {
+	t.Helper()
+	for _, d := range e.buttons() {
+		if strings.HasPrefix(d, prefix) {
+			return d
+		}
+	}
+	t.Fatalf("no %q button in %q: %v", prefix, e.Text, e.buttons())
+	return ""
+}
+
+// stack is the compose project under test and faketg's control API.
+type stack struct {
+	t       *testing.T
+	root    string
+	env     []string
+	control string
+	seen    int // the last entry of the log looked at
+}
+
+func getenv(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+// up starts the stack from scratch (no volumes left from before) and takes
+// it down with its volumes and images when the test ends.
+func up(t *testing.T) *stack {
+	t.Helper()
+	if _, err := exec.LookPath("docker"); err != nil {
+		t.Skip("docker is not installed")
+	}
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := getenv("E2E_CONTROL_PORT", "18080")
+	s := &stack{t: t, root: root, control: "http://127.0.0.1:" + port, env: append(os.Environ(),
+		// A token of nobody's bot: Telegram is faketg.
+		"TELEGRAM_BOT_TOKEN=123456:e2e-fake-token",
+		"E2E_CONTROL_PORT="+port,
+		"POSTGRES_HOST_PORT="+getenv("E2E_DB_PORT", "55433"),
+		"POSTGRES_USER=homebot", "POSTGRES_PASSWORD=homebot", "POSTGRES_DB=homebot",
+	)}
+	s.composeMay("down", "-v", "--remove-orphans")
+	t.Cleanup(func() {
+		if t.Failed() {
+			out, _ := s.composeMay("logs", "--no-color", "--tail", "60", "bot")
+			t.Logf("bot logs:\n%s", out)
+		}
+		if os.Getenv("E2E_KEEP") != "" {
+			t.Logf("E2E_KEEP: the stack %s is left running", project)
+			return
+		}
+		s.composeMay("down", "-v", "--remove-orphans", "--rmi", "local")
+	})
+	s.compose("up", "-d", "--build")
+	deadline := time.Now().Add(time.Minute)
+	for {
+		if _, _, err := s.fetch(); err == nil {
+			return s
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("faketg does not answer")
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+func (s *stack) composeMay(args ...string) (string, error) {
+	cmd := exec.Command("docker", append([]string{"compose", "-p", project,
+		"-f", "docker-compose.yml", "-f", "e2e/docker-compose.e2e.yml"}, args...)...)
+	cmd.Dir, cmd.Env = s.root, s.env
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func (s *stack) compose(args ...string) {
+	s.t.Helper()
+	if out, err := s.composeMay(args...); err != nil {
+		s.t.Fatalf("docker compose %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+}
+
+func (s *stack) post(path string, body any) []byte {
+	s.t.Helper()
+	data, _ := json.Marshal(body)
+	resp, err := http.Post(s.control+path, "application/json", bytes.NewReader(data))
+	if err != nil {
+		s.t.Fatalf("faketg %s: %v", path, err)
+	}
+	defer resp.Body.Close()
+	var buf bytes.Buffer
+	_, _ = buf.ReadFrom(resp.Body)
+	return buf.Bytes()
+}
+
+// fetch returns the whole log of the bot's calls and how many updates wait.
+func (s *stack) fetch() ([]entry, int, error) {
+	resp, err := http.Get(s.control + "/log?since=0")
+	if err != nil {
+		return nil, 0, err
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Entries []entry `json:"entries"`
+		Pending int     `json:"pending_updates"`
+	}
+	err = json.NewDecoder(resp.Body).Decode(&out)
+	return out.Entries, out.Pending, err
+}
+
+func (s *stack) all() []entry {
+	s.t.Helper()
+	entries, _, err := s.fetch()
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return entries
+}
+
+// expect waits for the next call of the bot whose text (a message, an edit,
+// the toast of an answer) contains substr, and returns it.
+func (s *stack) expect(substr string, within time.Duration) entry {
+	s.t.Helper()
+	deadline := time.Now().Add(within)
+	for {
+		for _, e := range s.all() {
+			if e.Seq > s.seen && strings.Contains(e.Text, substr) {
+				s.seen = e.Seq
+				return e
+			}
+		}
+		if time.Now().After(deadline) {
+			var recent []string
+			for _, e := range s.all() {
+				if e.Seq > s.seen-5 && e.Text != "" {
+					recent = append(recent, fmt.Sprintf("#%d %s %q", e.Seq, e.Method, e.Text))
+				}
+			}
+			s.t.Fatalf("no %q within %s; lately:\n%s", substr, within, strings.Join(recent, "\n"))
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+}
+
+// expectButton waits for the next message offering the button data.
+func (s *stack) expectButton(data string, within time.Duration) entry {
+	s.t.Helper()
+	deadline := time.Now().Add(within)
+	for time.Now().Before(deadline) {
+		for _, e := range s.all() {
+			if e.Seq > s.seen && strings.Contains(string(e.Markup), `"`+data+`"`) {
+				s.seen = e.Seq
+				return e
+			}
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	s.t.Fatalf("no message with the button %q within %s", data, within)
+	return entry{}
+}
+
+// count is how many calls of the bot so far contain substr.
+func (s *stack) count(substr string) int {
+	n := 0
+	for _, e := range s.all() {
+		if strings.Contains(e.Text, substr) {
+			n++
+		}
+	}
+	return n
+}
+
+// person writes to the bot.
+type person struct {
+	s    *stack
+	id   int64
+	lang string
+}
+
+func (s *stack) person(id int64) person { return person{s: s, id: id, lang: "en"} }
+
+// send writes text and returns the id of the message.
+func (p person) send(text string) int {
+	var out struct {
+		ID int `json:"message_id"`
+	}
+	_ = json.Unmarshal(p.s.post("/send", map[string]any{"from": p.id, "text": text, "lang": p.lang}), &out)
+	return out.ID
+}
+
+func (p person) press(messageID int, data string) {
+	p.s.post("/press", map[string]any{"from": p.id, "message_id": messageID, "data": data, "lang": p.lang})
+}
+
+// period is a month of the home ("2026-09", "September 2026").
+type period struct{ time.Time }
+
+func (p period) key() string  { return p.Format("2006-01") }
+func (p period) name() string { return p.Format("January 2006") }
+func (p period) prev() period { return period{p.AddDate(0, -1, 0)} }
+
+// TestFromScratch runs the bot as it is deployed, from an empty database
+// and settings volume to a home in use, and through the failures it must
+// survive.
+func TestFromScratch(t *testing.T) {
+	s := up(t)
+	me := s.person(owner)
+	const wait = 45 * time.Second
+
+	// Step 0: the database. A connection string that does not connect is
+	// deleted at once and asked again; the one of docker-compose works.
+	me.send("/start")
+	prompt := s.expect("Step 1 of the set-up: the database", 2*time.Minute)
+	prompt.button(t, "setup:default")
+	typed := me.send("postgres://homebot:WrongPassword9@db:5432/homebot?sslmode=disable")
+	failed := s.expect("does not answer", wait)
+	if strings.Contains(failed.Text, "WrongPassword9") {
+		t.Errorf("the password shows: %q", failed.Text)
+	}
+	deleted := false
+	for _, e := range s.all() {
+		deleted = deleted || (e.Method == "deleteMessage" && e.MessageID == typed)
+	}
+	if !deleted {
+		t.Error("the message with the password is kept")
+	}
+	me.press(prompt.MessageID, "setup:default")
+	s.expect("Send /start to go on with the set-up", wait)
+
+	// The wizard: an own home, no inverter.
+	me.send("/start")
+	lang := s.expect("choose your language", wait)
+	me.press(lang.MessageID, "onb:lang:en")
+	s.expect("Which city do you live in", wait)
+	me.send("Kyiv")
+	s.expect("And the address in Kyiv", wait)
+	me.send("1 Test Street")
+	rent := s.expect("Do you rent this home", wait)
+	me.press(rent.MessageID, "onb:rent:no")
+	cur := s.expect("In which currency do you pay the utilities", wait)
+	me.press(cur.MessageID, "onb:cur:UAH")
+	meters := s.expect("Which meters does your home have", wait)
+	me.press(meters.MessageID, "onb:mtr:done")
+	day := s.expect("On which day of the month do you submit meter readings", wait)
+	me.press(day.MessageID, "onb:mday:last")
+	scan := s.expect("No inverters found", 2*time.Minute)
+	me.press(scan.MessageID, "onb:dev:none")
+	s.expect("Setup complete", wait)
+
+	// A bill paid in the month the amount step showed belongs to the month
+	// before by its date: the bot asks, the bill stays where it was shown.
+	loc, err := time.LoadLocation(homeZone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().In(loc)
+	shown := period{time.Date(now.Year(), now.Month(), 1, 12, 0, 0, 0, loc)}.prev()
+	paid := time.Date(shown.Year(), shown.Month(), 15, 12, 0, 0, 0, loc)
+	me.send("/pay")
+	pay := s.expect("What would you like to record", wait)
+	me.press(pay.MessageID, "pay:utility")
+	cats := s.expect("Which utility is the bill for", wait)
+	me.press(cats.MessageID, "pay:cat:water")
+	s.expect("Water for "+shown.name(), wait)
+	me.send("350")
+	s.expect("When was 350.00 UAH paid", wait)
+	me.send(paid.Format("02.01.2006"))
+	ask := s.expect("that makes it the bill for "+shown.prev().name(), wait)
+	me.press(ask.MessageID, "pay:per:"+shown.key())
+	note := s.expect("Add a note", wait)
+	me.press(note.MessageID, "pay:note:skip")
+	if saved := s.expect("Bill saved: Water, 350.00 UAH", wait); !strings.Contains(saved.Text, "(period: "+shown.name()+")") {
+		t.Errorf("saved = %q", saved.Text)
+	}
+
+	// The bill is deleted from the report of its month.
+	me.send("📊 Reports")
+	reports := s.expect("Which report do you want", wait)
+	me.press(reports.MessageID, "report:prev")
+	month := s.expect("Expenses for "+shown.name(), wait)
+	me.press(reports.MessageID, month.button(t, "report:del:"+shown.key()))
+	pick := s.expect("Which payment of "+shown.name(), wait)
+	me.press(reports.MessageID, pick.button(t, "report:delp:"))
+	confirm := s.expect("Delete the payment", wait)
+	me.press(reports.MessageID, confirm.button(t, "report:delok:"))
+	s.expect("Payment deleted.", wait)
+	s.expect("No payments recorded this month yet", wait)
+
+	// The settings of the bot: a change is stored and restarts the bot in
+	// place; the update that made it is not handled again.
+	me.send("/settings")
+	settings := s.expectButton("set:bot", wait)
+	me.press(settings.MessageID, "set:bot")
+	if bot := s.expect("🛠 The bot", wait); !strings.Contains(bot.Text, "Networks to scan: auto") ||
+		!strings.Contains(bot.Text, "Database: homebot@db:5432/homebot") {
+		t.Errorf("bot settings = %q", bot.Text)
+	}
+	me.press(settings.MessageID, "set:bot:subnets")
+	s.expect("Which networks to scan", wait)
+	me.send("192.168.77.0/24")
+	s.expect("Saved. The bot restarts", wait)
+	me.send("/status")
+	s.expect("Home status", time.Minute)
+	if n := s.count("Saved. The bot restarts"); n != 1 {
+		t.Errorf("the change was handled %d times", n)
+	}
+	me.send("/settings")
+	settings = s.expectButton("set:bot", wait)
+	me.press(settings.MessageID, "set:bot")
+	s.expect("Networks to scan: 192.168.77.0/24", wait)
+
+	// A restart of the container keeps the database and the home.
+	s.compose("restart", "bot")
+	me.send("/status")
+	s.expect("Home status", 2*time.Minute)
+	if n := s.count("Step 1 of the set-up"); n != 2 {
+		t.Errorf("the set-up asked for the database again: %d prompts", n)
+	}
+
+	// The database cannot be reached at start-up: the owner is told and
+	// nobody else is answered; the bot comes back by itself with it.
+	s.compose("stop", "db")
+	s.compose("restart", "bot")
+	down := s.expect("cannot be reached", 3*time.Minute)
+	if down.ChatID != owner {
+		t.Errorf("told chat %d, want the owner", down.ChatID)
+	}
+	down.button(t, "setup:retry")
+	other := s.person(stranger)
+	other.send("postgres://evil:x@evil:5432/db")
+	s.compose("start", "db")
+	s.expect("answers. The bot is starting", 3*time.Minute)
+	for _, e := range s.all() {
+		if e.ChatID == stranger {
+			t.Errorf("a stranger is answered while the database is down: %q", e.Text)
+		}
+	}
+	other.send("/start")
+	if refused := s.expect("This bot is private", wait); refused.ChatID != stranger {
+		t.Errorf("refusal went to %d", refused.ChatID)
+	}
+	me.send("/status")
+	s.expect("Home status", wait)
+}

@@ -143,9 +143,19 @@ The port in `TEST_DATABASE_URL` must match `POSTGRES_HOST_PORT` from `.env`
 (5432 unless you changed it). `make test-db` builds the same DSN from
 `POSTGRES_HOST_PORT` when `TEST_DATABASE_URL` is not set.
 
+The end-to-end test (`e2e/`, `make e2e`, needs Docker, a few minutes)
+starts the docker-compose stack from scratch, with a stand-in for
+api.telegram.org (`e2e/faketg`: the bot image runs unchanged, the name
+resolves to it and its certificate is trusted), and plays the people
+through Telegram: the database step of the set-up (a wrong password, then
+the default), the wizard, a bill and its deletion from the report, a change
+in `/settings` → 🛠 Bot and the restart it makes, a restart of the
+container, and the database down at start-up (only the owner told, the bot
+back by itself). `E2E_KEEP=1` leaves the stack (`homebot-e2e`) running.
+
 CI (`.github/workflows/ci.yml`) runs `make lint` (gofmt, vet) and every
 test with the race detector against a `postgres:18.6-alpine` service, the
-integration tests included. Go sources are LF in every checkout
+integration tests included, and the end-to-end test as a job of its own. Go sources are LF in every checkout
 (`.gitattributes`), so `gofmt -l` works on Windows too. Name a migration by
 what it does (`00010_clock_jump.sql`), not by the work that brought it.
 

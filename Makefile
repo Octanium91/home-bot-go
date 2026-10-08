@@ -1,4 +1,4 @@
-.PHONY: build build-linux run test test-db vet lint fmt tidy docker-up docker-down docker-logs
+.PHONY: build build-linux run test test-db e2e vet lint fmt tidy docker-up docker-down docker-logs
 
 build:
 	go build -o bin/homebot ./cmd/bot
@@ -17,6 +17,12 @@ test:
 # The default DSN targets the compose db published on 127.0.0.1:POSTGRES_HOST_PORT.
 test-db:
 	TEST_DATABASE_URL=$${TEST_DATABASE_URL:-postgres://homebot:homebot@127.0.0.1:$${POSTGRES_HOST_PORT:-5432}/homebot?sslmode=disable} go test ./internal/repository/postgres/
+
+# The whole stack from scratch in Docker against a stand-in for Telegram
+# (e2e/): the set-up, the wizard, a bill, the settings, restarts, the
+# database down. A few minutes; E2E_KEEP=1 leaves the stack running.
+e2e:
+	go test -tags e2e -count=1 -timeout 20m -v ./e2e/
 
 vet:
 	go vet ./...
