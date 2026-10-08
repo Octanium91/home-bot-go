@@ -15,7 +15,9 @@ import (
 // dialogue they belong to.
 const (
 	// --- cold-start wizard (onboarding.go) --------------------------------
-	stOnbLanguage     fsm.State = "onb_language"
+	stOnbLanguage fsm.State = "onb_language"
+	// the city and the address are no longer asked: a session left at them
+	// by an earlier version goes on at the currency
 	stOnbCity         fsm.State = "onb_city"
 	stOnbAddress      fsm.State = "onb_address"
 	stOnbRentAsk      fsm.State = "onb_rent_ask"
@@ -25,6 +27,7 @@ const (
 	stOnbRentRemind   fsm.State = "onb_rent_remind"
 	stOnbMeters       fsm.State = "onb_meters"
 	stOnbMeterDay     fsm.State = "onb_meter_day"
+	stOnbInvAsk       fsm.State = "onb_inv_ask"
 
 	// --- inverter discovery / setup (discovery.go), shared by the wizard
 	// and /rescan; the session key keyFlow tells them apart ----------------
@@ -83,7 +86,7 @@ const (
 var onboardingStates = map[fsm.State]bool{
 	stOnbLanguage: true, stOnbCity: true, stOnbAddress: true, stOnbRentAsk: true,
 	stOnbRentAmount: true, stOnbRentCurrency: true, stOnbRentDay: true,
-	stOnbRentRemind: true, stOnbMeters: true, stOnbMeterDay: true, stOnbDiscovery: true,
+	stOnbRentRemind: true, stOnbMeters: true, stOnbMeterDay: true, stOnbInvAsk: true, stOnbDiscovery: true,
 	stOnbInvSerial: true, stOnbInvManualHost: true, stOnbInvManualProtocol: true,
 	stOnbInvPower: true, stOnbInvThreshold: true, stOnbInvAlerts: true,
 }
@@ -217,15 +220,16 @@ func (b *Bot) registerStates() {
 	// Cold-start wizard (onboarding.go).
 	w := b.wizard
 	b.fsm.Register(stOnbLanguage, b.withCall(w.stLanguage))
-	b.fsm.Register(stOnbCity, b.withCall(w.stCity))
-	b.fsm.Register(stOnbAddress, b.withCall(w.stAddress))
-	b.fsm.Register(stOnbRentAsk, b.withCall(w.stRentAsk))
-	b.fsm.Register(stOnbRentAmount, b.withCall(w.stRentAmount))
-	b.fsm.Register(stOnbRentCurrency, b.withCall(w.stRentCurrency))
-	b.fsm.Register(stOnbRentDay, b.withCall(w.stRentDay))
-	b.fsm.Register(stOnbRentRemind, b.withCall(w.stRentRemind))
-	b.fsm.Register(stOnbMeters, b.withCall(w.stMeters))
-	b.fsm.Register(stOnbMeterDay, b.withCall(w.stMeterDay))
+	b.fsm.Register(stOnbCity, b.withCall(w.stLocation))
+	b.fsm.Register(stOnbAddress, b.withCall(w.stLocation))
+	b.fsm.Register(stOnbRentCurrency, b.withCall(w.withBack(w.stRentCurrency)))
+	b.fsm.Register(stOnbRentAsk, b.withCall(w.withBack(w.stRentAsk)))
+	b.fsm.Register(stOnbRentAmount, b.withCall(w.withBack(w.stRentAmount)))
+	b.fsm.Register(stOnbRentDay, b.withCall(w.withBack(w.stRentDay)))
+	b.fsm.Register(stOnbRentRemind, b.withCall(w.withBack(w.stRentRemind)))
+	b.fsm.Register(stOnbMeters, b.withCall(w.withBack(w.stMeters)))
+	b.fsm.Register(stOnbMeterDay, b.withCall(w.withBack(w.stMeterDay)))
+	b.fsm.Register(stOnbInvAsk, b.withCall(w.withBack(w.stInvAsk)))
 
 	// Inverter discovery and setup (discovery.go), shared with /rescan.
 	b.fsm.Register(stOnbDiscovery, b.withCall(b.stDiscovery))

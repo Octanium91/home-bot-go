@@ -22,7 +22,7 @@ import (
 // discovery.go implements the inverter discovery and setup steps shared by
 // the onboarding wizard and /rescan:
 //
-//	onb_discovery ──onb:dev:<idx>──► (onb_inv_serial) ─► onb_inv_power ─► onb_inv_threshold ─► onb_inv_alerts ─► finish
+//	(onb_inv_ask ─onb:inv:yes─►) onb_discovery ──onb:dev:<idx>──► (onb_inv_serial) ─► onb_inv_power ─► onb_inv_threshold ─► onb_inv_alerts ─► finish
 //	     │  onb:dev:manual ─► onb_inv_manual_host ─► onb_inv_manual_protocol ─► (onb_inv_serial) ─┘
 //	     └─ onb:dev:none ─► finish
 //
@@ -336,52 +336,65 @@ func (b *Bot) promptInverterStep(ctx context.Context, c *call, s *fsm.Session, s
 	host, port, _, _ := sessionEndpoint(s)
 	address := net.JoinHostPort(host, strconv.Itoa(port))
 	back := b.backRow(lang, cbOnbDevBack)
+	// The question, the part of the wizard on top of it.
+	ask := func(text string, kb *models.InlineKeyboardMarkup) {
+		b.reply(ctx, c, b.stepHead(lang, s, state)+text, kb)
+	}
 	switch state {
 	case stOnbDiscovery:
 		switch {
 		case s.String(keyScanError) != "":
-			b.reply(ctx, c, b.scanErrorText(lang, scanErrorOfKind(s.String(keyScanError))), keyboard(b.scanChoiceRows(lang)...))
+			ask(b.scanErrorText(lang, scanErrorOfKind(s.String(keyScanError))), keyboard(b.scanChoiceRows(lang)...))
 		case s.Has(keyDevices):
-			text, kb := b.scanResult(lang, sessionDevices(s), nil, true)
-			b.reply(ctx, c, text, kb)
+			ask(b.scanResult(lang, sessionDevices(s), nil, true))
 		default:
 			if _, running := b.scans.get(c.actor.ID); running {
 				b.replyT(ctx, c, "bot.scan.running")
 				return
 			}
-			b.reply(ctx, c, b.t(lang, "bot.scan.none_yet"), keyboard(b.scanChoiceRows(lang)...))
+			ask(b.t(lang, "bot.scan.none_yet"), keyboard(b.scanChoiceRows(lang)...))
 		}
 	case stOnbInvSerial:
-		b.reply(ctx, c, b.t(lang, "bot.inv.serial_prompt", map[string]any{"Address": address}), keyboard(back))
+		ask(b.t(lang, "bot.inv.serial_prompt", map[string]any{"Address": address}), keyboard(back))
 	case stOnbInvManualHost:
-		b.reply(ctx, c, b.t(lang, "bot.inv.manual_host"), keyboard(back))
+		ask(b.t(lang, "bot.inv.manual_host"), keyboard(back))
 	case stOnbInvManualProtocol:
-		b.reply(ctx, c, b.t(lang, "bot.inv.manual_protocol", map[string]any{"Host": host}),
-			b.protocolKeyboard(lang, cbOnbProto, back))
+		ask(b.t(lang, "bot.inv.manual_protocol", map[string]any{"Host": host}), b.protocolKeyboard(lang, cbOnbProto, back))
 	case stOnbInvPower:
 		name := ""
 		if inv, err := b.sessionInverter(ctx, c, s); err == nil {
 			name = inv.Name
 		}
-		b.reply(ctx, c, b.t(lang, "bot.inv.power_prompt", map[string]any{"Name": name, "Min": minRatedPowerW, "Max": maxRatedPowerW}),
+		ask(b.t(lang, "bot.inv.power_prompt", map[string]any{"Name": name, "Min": minRatedPowerW, "Max": maxRatedPowerW}),
 			keyboard(row(btn(b.t(lang, "core.skip"), cbOnbPowerSkip))))
 	case stOnbInvThreshold:
-		b.reply(ctx, c, b.t(lang, "bot.inv.threshold_prompt"),
-			keyboard(row(btn(b.t(lang, "bot.inv.btn_default_threshold", map[string]any{"Pct": defaultBatteryLowPct}), cbOnbThrDefault))))
+		pcts := make([]models.InlineKeyboardButton, 0, len(quickThresholds))
+		for _, p := range quickThresholds {
+			pcts = append(pcts, btn(strconv.Itoa(p)+"%", cbOnbThr+strconv.Itoa(p)))
+		}
+		ask(b.t(lang, "bot.inv.threshold_prompt"), keyboard(pcts))
 	case stOnbInvAlerts:
-		inv, err := b.sessionInverter(ctx, c, s)
-		if err != nil {
-			b.reportError(ctx, c, err)
-			return
-		}
-		alerts, err := b.deps.Inverters.Alerts(ctx, c.home.ID, inv.ID)
-		if err != nil {
-			b.reportError(ctx, c, err)
-			return
-		}
-		b.reply(ctx, c, b.t(lang, "bot.inv.alerts_prompt", map[string]any{"Name": inv.Name}),
-			b.alertsKeyboard(lang, alerts, false, cbOnbAlert, b.t(lang, "core.done"), cbOnbAlert+"done"))
+		// Every alert is on (domain.DefaultAlertSettings): kept with a tap,
+		// or picked in groups.
+		ask(b.t(lang, "bot.onb.alerts_default"), keyboard(row(
+			btn(b.t(lang, "bot.onb.btn_alerts_keep"), cbOnbAlert+"done"),
+			btn(b.t(lang, "bot.onb.btn_alerts_pick"), cbOnbAlert+"pick"))))
 	}
+}
+
+// wizardAlerts renders the alerts of the inverter of the wizard in groups
+// ("onb:ag:<group>") with Done.
+func (b *Bot) wizardAlerts(ctx context.Context, c *call, s *fsm.Session) (string, *models.InlineKeyboardMarkup, error) {
+	inv, err := b.sessionInverter(ctx, c, s)
+	if err != nil {
+		return "", nil, err
+	}
+	alerts, err := b.deps.Inverters.Alerts(ctx, c.home.ID, inv.ID)
+	if err != nil {
+		return "", nil, err
+	}
+	rows := append(b.alertGroupRows(c.lang, alerts, cbOnbAlertGroup), row(btn(b.t(c.lang, "core.done"), cbOnbAlert+"done")))
+	return b.t(c.lang, "bot.onb.alerts_pick", map[string]any{"Name": inv.Name}), keyboard(rows...), nil
 }
 
 // gotoInvStep sends the prompt of state and returns it as the next state.
@@ -628,14 +641,20 @@ func (b *Bot) stInvPower(ctx context.Context, c *call, s *fsm.Session, ev fsm.Ev
 	return b.gotoInvStep(ctx, c, s, stOnbInvThreshold)
 }
 
-// stInvThreshold asks for the battery-low percentage (1..99, button = 30).
+// stInvThreshold takes the battery-low percentage: a button
+// ("onb:thr:<pct>", "default" of an earlier version) or a typed 1..99.
 func (b *Bot) stInvThreshold(ctx context.Context, c *call, s *fsm.Session, ev fsm.Event) (fsm.State, error) {
 	var pct int
 	switch {
-	case ev.Kind == fsm.EventCallback && ev.Data == cbOnbThrDefault:
+	case ev.Kind == fsm.EventCallback && strings.HasPrefix(ev.Data, cbOnbThr):
 		pct = defaultBatteryLowPct
-		b.answer(ctx, c, "", false)
-		b.dropKeyboard(ctx, c)
+		if ev.Data != cbOnbThrDefault {
+			p, err := strconv.Atoi(strings.TrimPrefix(ev.Data, cbOnbThr))
+			if err != nil || p < 1 || p > 99 {
+				return b.repeatInvStep(ctx, c, s)
+			}
+			pct = p
+		}
 	case ev.Kind == fsm.EventText:
 		p, ok := parseInt(strings.TrimSuffix(strings.TrimSpace(ev.Text), "%"))
 		if !ok || p < 1 || p > 99 {
@@ -648,33 +667,47 @@ func (b *Bot) stInvThreshold(ctx context.Context, c *call, s *fsm.Session, ev fs
 	if err := b.deps.Inverters.SetBatteryThreshold(ctx, c.home.ID, s.Int64(keyInvID), pct); err != nil {
 		return s.State, err
 	}
-	b.replyT(ctx, c, "bot.inv.threshold_saved", map[string]any{"Pct": pct})
+	// The question of a button becomes the receipt; a typed answer gets one.
+	b.answer(ctx, c, "", false)
+	b.edit(ctx, c, b.t(c.lang, "bot.inv.threshold_saved", map[string]any{"Pct": pct}), nil)
 	return b.gotoInvStep(ctx, c, s, stOnbInvAlerts)
 }
 
-// stInvAlerts toggles alerts ("onb:alert:<event>") and finishes on
-// "onb:alert:done".
+// stInvAlerts keeps every alert ("onb:alert:done") or shows them in groups
+// ("onb:alert:pick"), each group switched by "onb:ag:<group>" (the toggle
+// of one alert, "onb:alert:<event>", of an earlier version as well).
 func (b *Bot) stInvAlerts(ctx context.Context, c *call, s *fsm.Session, ev fsm.Event) (fsm.State, error) {
-	if ev.Kind != fsm.EventCallback || !strings.HasPrefix(ev.Data, cbOnbAlert) {
+	if ev.Kind != fsm.EventCallback {
 		return b.repeatInvStep(ctx, c, s)
 	}
-	arg := strings.TrimPrefix(ev.Data, cbOnbAlert)
-	invID := s.Int64(keyInvID)
-	if arg == "done" {
+	switch {
+	case ev.Data == cbOnbAlert+"done":
 		b.answer(ctx, c, "", false)
 		b.edit(ctx, c, b.t(c.lang, "bot.inv.alerts_saved"), nil)
 		return b.finishInverterFlow(ctx, c, s)
+	case ev.Data == cbOnbAlert+"pick":
+	case strings.HasPrefix(ev.Data, cbOnbAlertGroup):
+		inv, err := b.sessionInverter(ctx, c, s)
+		if err != nil {
+			return s.State, err
+		}
+		if err := b.toggleAlertGroup(ctx, c, inv, strings.TrimPrefix(ev.Data, cbOnbAlertGroup)); err != nil {
+			return s.State, err
+		}
+	case strings.HasPrefix(ev.Data, cbOnbAlert):
+		event := domain.EventType(strings.TrimPrefix(ev.Data, cbOnbAlert))
+		if _, err := b.deps.Inverters.ToggleAlert(ctx, c.home.ID, s.Int64(keyInvID), event); err != nil {
+			return s.State, err
+		}
+	default:
+		return b.repeatInvStep(ctx, c, s)
 	}
-	if _, err := b.deps.Inverters.ToggleAlert(ctx, c.home.ID, invID, domain.EventType(arg)); err != nil {
-		return s.State, err
-	}
-	alerts, err := b.deps.Inverters.Alerts(ctx, c.home.ID, invID)
+	text, kb, err := b.wizardAlerts(ctx, c, s)
 	if err != nil {
 		return s.State, err
 	}
 	b.answer(ctx, c, "", false)
-	b.setKeyboard(ctx, c.chatID, c.in.messageID,
-		b.alertsKeyboard(c.lang, alerts, false, cbOnbAlert, b.t(c.lang, "core.done"), cbOnbAlert+"done"))
+	b.edit(ctx, c, b.stepHead(c.lang, s, s.State)+text, kb)
 	return s.State, nil
 }
 

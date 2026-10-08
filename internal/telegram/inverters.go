@@ -381,7 +381,16 @@ func (b *Bot) showAlertGroups(ctx context.Context, c *call, inv *domain.Inverter
 		return
 	}
 	sid := strconv.FormatInt(inv.ID, 10)
-	var rows [][]models.InlineKeyboardButton
+	rows := append(b.alertGroupRows(lang, alerts, cbInv+"ag:"+sid+":"),
+		row(btn(b.t(lang, "bot.invset.btn_alerts_all"), cbInv+"alertsall:"+sid)), b.backRow(lang, cbInv+"menu:"+sid))
+	b.answer(ctx, c, "", false)
+	b.edit(ctx, c, b.t(lang, "bot.invset.alerts_title", map[string]any{"Name": inv.Name}), keyboard(rows...))
+}
+
+// alertGroupRows are one button per alert group (prefix + group key): ✅
+// all of the group on, ⬜ all off, 🔸 some.
+func (b *Bot) alertGroupRows(lang domain.Language, alerts map[domain.EventType]bool, prefix string) [][]models.InlineKeyboardButton {
+	rows := make([][]models.InlineKeyboardButton, 0, len(alertGroups))
 	for _, g := range alertGroups {
 		on := 0
 		for _, e := range g.events {
@@ -396,11 +405,9 @@ func (b *Bot) showAlertGroups(ctx context.Context, c *call, inv *domain.Inverter
 		case 0:
 			mark = markOff
 		}
-		rows = append(rows, row(btn(mark+" "+b.t(lang, "bot.invset.group."+g.key), cbInv+"ag:"+sid+":"+g.key)))
+		rows = append(rows, row(btn(mark+" "+b.t(lang, "bot.invset.group."+g.key), prefix+g.key)))
 	}
-	rows = append(rows, row(btn(b.t(lang, "bot.invset.btn_alerts_all"), cbInv+"alertsall:"+sid)), b.backRow(lang, cbInv+"menu:"+sid))
-	b.answer(ctx, c, "", false)
-	b.edit(ctx, c, b.t(lang, "bot.invset.alerts_title", map[string]any{"Name": inv.Name}), keyboard(rows...))
+	return rows
 }
 
 // toggleAlertGroup switches the alerts of group key off when all of them are

@@ -65,14 +65,21 @@ const (
 	cbHomePrefix    = "home:"     // + refresh (the /status home status)
 	cbOnbLang       = "onb:lang:" // + language code
 	cbOnbCur        = "onb:cur:"  // + currency
-	cbOnbMeterLast  = "onb:mday:last"
+	cbOnbBack       = "onb:back:" // + the step the button was shown at
+	cbOnbRentDay    = "onb:rday:" // + day (31: the last day of the month)
+	cbOnbRentRemind = "onb:rrem:" // + days before
+	cbOnbMeterDay   = "onb:mday:" // + day | last
+	cbOnbMeterLast  = cbOnbMeterDay + "last"
 	cbOnbRent       = "onb:rent:"  // + yes | no
 	cbOnbMtr        = "onb:mtr:"   // + <meter> | done
+	cbOnbInv        = "onb:inv:"   // + yes | no (is there an inverter)
 	cbOnbDev        = "onb:dev:"   // + <idx> | none | manual | rescan
 	cbOnbProto      = "onb:proto:" // + protocol
-	cbOnbThrDefault = "onb:thr:default"
+	cbOnbThr        = "onb:thr:"   // + percent | default
+	cbOnbThrDefault = cbOnbThr + "default"
 	cbOnbPowerSkip  = "onb:power:skip"
-	cbOnbAlert      = "onb:alert:" // + <event> | done
+	cbOnbAlert      = "onb:alert:" // + <event> | pick | done
+	cbOnbAlertGroup = "onb:ag:"    // + alertGroups key
 )
 
 // setCommands publishes the command menu of the chats without one of their

@@ -80,12 +80,13 @@ func (b *Bot) currencyKeyboard(lang domain.Language, prefix string) *models.Inli
 	return keyboard(r)
 }
 
-// protocolKeyboard offers the supported inverter protocols; the callback
-// data is prefix + protocol.
+// protocolKeyboard offers the supported inverter protocols by the way the
+// inverter is connected (a Wi-Fi module speaks Solarman, a LAN cable
+// Modbus); the callback data is prefix + protocol.
 func (b *Bot) protocolKeyboard(lang domain.Language, prefix string, extra ...[]models.InlineKeyboardButton) *models.InlineKeyboardMarkup {
 	rows := [][]models.InlineKeyboardButton{
-		row(btn(b.t(lang, "bot.inv.proto.modbus_tcp"), prefix+string(domain.ProtocolModbusTCP))),
-		row(btn(b.t(lang, "bot.inv.proto.solarman_v5"), prefix+string(domain.ProtocolSolarmanV5))),
+		row(btn(b.t(lang, "bot.inv.btn_proto_wifi"), prefix+string(domain.ProtocolSolarmanV5))),
+		row(btn(b.t(lang, "bot.inv.btn_proto_lan"), prefix+string(domain.ProtocolModbusTCP))),
 	}
 	rows = append(rows, extra...)
 	return keyboard(rows...)

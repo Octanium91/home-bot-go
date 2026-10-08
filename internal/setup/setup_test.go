@@ -158,7 +158,7 @@ func TestFirstSetUp(t *testing.T) {
 	}
 	d.handle(ctx, message(5, models.ChatTypePrivate, "/start"))
 	prompt := api.last(t)
-	if !strings.Contains(prompt.text, "Step 1 of the set-up: the database") || strings.Contains(prompt.text, ":homebot@") {
+	if !strings.Contains(prompt.text, "Before we start: where to keep the data") || strings.Contains(prompt.text, ":homebot@") {
 		t.Fatalf("prompt = %q", prompt.text)
 	}
 	if got := buttons(prompt.markup); len(got) != 1 || got[0] != cbDefault {
@@ -184,7 +184,7 @@ func TestFirstSetUp(t *testing.T) {
 		t.Fatalf("stored %q, finished %v", store.Get().DatabaseURL, d.finished())
 	}
 	done := api.last(t)
-	if _, ok := done.markup.(*models.ReplyKeyboardMarkup); !ok || !strings.Contains(done.text, "Send /start") {
+	if _, ok := done.markup.(*models.ReplyKeyboardMarkup); !ok || !strings.Contains(done.text, "Tap /start") {
 		t.Errorf("done = %q %T", done.text, done.markup)
 	}
 	before := api.count()

@@ -16,8 +16,8 @@ import (
 // the inverter step, leaving an onboarded, idle user.
 func onboardWithoutInverter(t *testing.T, tb *testBot) {
 	t.Helper()
-	result := runWizardToDiscovery(t, tb)
-	tb.press(t, result.messageID, cbOnbDev+"none")
+	ask := runWizardToInverter(t, tb)
+	tb.press(t, ask.messageID, cbOnbInv+"no")
 	if !tb.user(t).Onboarded || tb.state(t) != "" {
 		t.Fatalf("precondition: onboarded idle user, got onboarded=%v state=%q", tb.user(t).Onboarded, tb.state(t))
 	}
@@ -63,16 +63,16 @@ func TestLanguageCommandDuringOnboarding(t *testing.T) {
 	tb := newTestBot(t)
 
 	// /language as the very first message: picking a language starts the
-	// wizard directly at the city step, in the chosen language.
+	// wizard directly at the currency, in the chosen language.
 	tb.text(t, "/language")
 	pick := tb.expectLast(t, "Choose your language")
 	if !pick.hasButton(cbLang + "uk") {
 		t.Fatalf("picker buttons = %v", pick.inlineData())
 	}
 	tb.press(t, pick.messageID, cbLang+"uk")
-	tb.expectLast(t, "місті")
-	if tb.state(t) != string(stOnbCity) {
-		t.Fatalf("state = %q, want onb_city", tb.state(t))
+	tb.expectLast(t, "Крок 2 з 4 · Житло\n💱 У якій валюті")
+	if tb.state(t) != string(stOnbRentCurrency) {
+		t.Fatalf("state = %q, want onb_rent_currency", tb.state(t))
 	}
 	if tb.user(t).Language != domain.LangUK {
 		t.Fatalf("language = %q, want uk", tb.user(t).Language)
@@ -82,14 +82,14 @@ func TestLanguageCommandDuringOnboarding(t *testing.T) {
 	tb.text(t, "/language")
 	pick = tb.expectLast(t, "Оберіть мову")
 	tb.press(t, pick.messageID, cbLang+"ru")
-	tb.expectLast(t, "городе")
-	if tb.state(t) != string(stOnbCity) {
-		t.Fatalf("state = %q, want onb_city", tb.state(t))
+	tb.expectLast(t, "Шаг 2 из 4 · Жильё\n💱 В какой валюте")
+	if tb.state(t) != string(stOnbRentCurrency) {
+		t.Fatalf("state = %q, want onb_rent_currency", tb.state(t))
 	}
-	tb.text(t, "Одеса")
-	tb.expectLast(t, "Одеса")
-	if tb.state(t) != string(stOnbAddress) {
-		t.Fatalf("state = %q, want onb_address", tb.state(t))
+	tb.press(t, tb.api.last().messageID, cbOnbCur+"UAH")
+	tb.expectLast(t, "Вы снимаете это жильё?")
+	if tb.state(t) != string(stOnbRentAsk) {
+		t.Fatalf("state = %q, want onb_rent_ask", tb.state(t))
 	}
 }
 
@@ -97,8 +97,8 @@ func TestResetDeclinedResumesWizard(t *testing.T) {
 	tb := newTestBot(t)
 	tb.text(t, "/start")
 	tb.press(t, tb.api.last().messageID, cbOnbLang+"en")
-	tb.text(t, "Kyiv")
-	tb.expectLast(t, "address in Kyiv")
+	tb.press(t, tb.api.last().messageID, cbOnbCur+"EUR")
+	tb.expectLast(t, "Do you rent this home?")
 
 	tb.text(t, "/reset")
 	confirm := tb.expectLast(t, "Delete everything and start over")
@@ -107,16 +107,12 @@ func TestResetDeclinedResumesWizard(t *testing.T) {
 	}
 	tb.press(t, confirm.messageID, cbReset+"no")
 	// The interrupted step is prompted again with the collected data intact.
-	tb.expectLast(t, "address in Kyiv")
-	if tb.state(t) != string(stOnbAddress) {
-		t.Fatalf("state after declined reset = %q, want onb_address", tb.state(t))
+	ask := tb.expectLast(t, "Do you rent this home?")
+	if tb.state(t) != string(stOnbRentAsk) {
+		t.Fatalf("state after declined reset = %q, want onb_rent_ask", tb.state(t))
 	}
-	tb.text(t, "Main street 1")
-	tb.expectLast(t, "Do you rent this home?")
-	loc, err := tb.db.repos().Locations.Get(context.Background(), tb.user(t).ID)
-	if err != nil || loc.City != "Kyiv" || loc.Address != "Main street 1" {
-		t.Fatalf("location = %+v, %v", loc, err)
-	}
+	tb.press(t, ask.messageID, cbOnbRent+"yes")
+	tb.expectLast(t, "How much is the rent a month, in EUR?")
 
 	// Confirming the reset removes the persistent reply keyboard.
 	tb.text(t, "/reset")
@@ -134,7 +130,7 @@ func TestResetDeclinedResumesWizard(t *testing.T) {
 	if _, ok := done.markup.(*models.ReplyKeyboardRemove); !ok {
 		t.Errorf("reset confirmation should remove the reply keyboard, got %T", done.markup)
 	}
-	tb.expectLast(t, "choose your language")
+	tb.expectLast(t, "Choose your language")
 	if tb.state(t) != string(stOnbLanguage) {
 		t.Errorf("state after reset = %q", tb.state(t))
 	}
@@ -148,17 +144,18 @@ func TestResetDeclinedByCommandsKeepsWizard(t *testing.T) {
 	tb := newTestBot(t)
 	tb.text(t, "/start")
 	tb.press(t, tb.api.last().messageID, cbOnbLang+"en")
-	tb.text(t, "Kyiv")
-	tb.expectLast(t, "address in Kyiv")
+	tb.press(t, tb.api.last().messageID, cbOnbCur+"EUR")
+	tb.press(t, tb.api.last().messageID, cbOnbRent+"yes")
+	tb.expectLast(t, "How much is the rent a month, in EUR?")
 
 	expectAddressStep := func(what string) {
 		t.Helper()
 		m := tb.api.last()
-		if !strings.Contains(m.text, "address in Kyiv") {
-			t.Fatalf("%s: last message = %q, want the address prompt", what, m.text)
+		if !strings.Contains(m.text, "How much is the rent a month, in EUR?") {
+			t.Fatalf("%s: last message = %q, want the rent prompt", what, m.text)
 		}
-		if tb.state(t) != string(stOnbAddress) {
-			t.Fatalf("%s: state = %q, want onb_address", what, tb.state(t))
+		if tb.state(t) != string(stOnbRentAmount) {
+			t.Fatalf("%s: state = %q, want onb_rent_amount", what, tb.state(t))
 		}
 	}
 
@@ -166,9 +163,9 @@ func TestResetDeclinedByCommandsKeepsWizard(t *testing.T) {
 	tb.text(t, "/reset")
 	tb.expectLast(t, "Delete everything and start over")
 	tb.text(t, "/cancel")
-	tb.expectLast(t, "Setup paused")
-	if tb.state(t) != string(stOnbAddress) {
-		t.Fatalf("state after /cancel = %q, want onb_address", tb.state(t))
+	tb.expectLast(t, "The set-up is paused")
+	if tb.state(t) != string(stOnbRentAmount) {
+		t.Fatalf("state after /cancel = %q, want onb_rent_amount", tb.state(t))
 	}
 	tb.text(t, "/start")
 	expectAddressStep("/start after /cancel")
@@ -182,7 +179,7 @@ func TestResetDeclinedByCommandsKeepsWizard(t *testing.T) {
 	tb.text(t, "/reset")
 	tb.text(t, "/help")
 	expectAddressStep("/help")
-	if _, ok := tb.api.find("finish the setup first"); !ok {
+	if _, ok := tb.api.find("finish the set-up first"); !ok {
 		t.Error("finish-first reminder missing")
 	}
 
@@ -191,9 +188,9 @@ func TestResetDeclinedByCommandsKeepsWizard(t *testing.T) {
 	tb.text(t, "/language")
 	pick := tb.expectLast(t, "Choose your language")
 	tb.press(t, pick.messageID, cbLang+"uk")
-	tb.expectLast(t, "місті Kyiv")
-	if tb.state(t) != string(stOnbAddress) {
-		t.Fatalf("state after /language = %q, want onb_address", tb.state(t))
+	tb.expectLast(t, "Скільки оренда на місяць, у EUR?")
+	if tb.state(t) != string(stOnbRentAmount) {
+		t.Fatalf("state after /language = %q, want onb_rent_amount", tb.state(t))
 	}
 	tb.text(t, "/language")
 	tb.press(t, tb.api.last().messageID, cbLang+"en")
@@ -206,13 +203,9 @@ func TestResetDeclinedByCommandsKeepsWizard(t *testing.T) {
 	tb.press(t, confirm.messageID, cbReset+"no")
 	expectAddressStep("second /reset + No")
 
-	// The city collected before all of this is still there.
-	tb.text(t, "Main street 1")
-	tb.expectLast(t, "Do you rent this home?")
-	loc, err := tb.db.repos().Locations.Get(context.Background(), tb.user(t).ID)
-	if err != nil || loc.City != "Kyiv" || loc.Address != "Main street 1" {
-		t.Fatalf("location = %+v, %v", loc, err)
-	}
+	// The currency collected before all of this is still there.
+	tb.text(t, "900")
+	tb.expectLast(t, "Rent €900. On which day")
 }
 
 // TestCallbackAnsweredWhenRegistrationFails makes sure a button press is
@@ -244,7 +237,7 @@ func TestScanFinishingAfterCancelEditsPlaceholder(t *testing.T) {
 
 	tb.scanner.delay = 200 * time.Millisecond
 	tb.text(t, "/rescan")
-	placeholder := tb.expectLast(t, "Scanning")
+	placeholder := tb.expectLast(t, "Looking for the inverter")
 	tb.text(t, "/cancel")
 	tb.expectLast(t, "Cancelled")
 	if tb.state(t) != "" {

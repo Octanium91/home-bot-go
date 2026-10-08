@@ -267,7 +267,7 @@ func (d *dialog) try(ctx context.Context, chatID int64, lang domain.Language, ds
 // prompt asks for the connection string.
 func (d *dialog) prompt(ctx context.Context, chatID int64, lang domain.Language) {
 	var rows [][]models.InlineKeyboardButton
-	text := d.t(lang, "bot.setup.db_prompt", map[string]any{"Default": config.RedactURL(config.DefaultDatabaseURL)})
+	text := d.t(lang, "bot.setup.db_prompt")
 	if d.p.Failure != nil {
 		stored := d.p.Store.Get().DatabaseURL
 		text = d.t(lang, "bot.setup.db_unreachable", map[string]any{
@@ -276,7 +276,7 @@ func (d *dialog) prompt(ctx context.Context, chatID int64, lang domain.Language)
 		rows = append(rows, []models.InlineKeyboardButton{{Text: d.t(lang, "bot.setup.btn_retry"), CallbackData: cbRetry}})
 	}
 	rows = append(rows, []models.InlineKeyboardButton{{
-		Text:         d.t(lang, "bot.setup.btn_default", map[string]any{"Name": describe(config.DefaultDatabaseURL)}),
+		Text:         d.t(lang, "bot.setup.btn_default"),
 		CallbackData: cbDefault,
 	}})
 	d.send(ctx, chatID, text, &models.InlineKeyboardMarkup{InlineKeyboard: rows})

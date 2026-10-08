@@ -60,7 +60,7 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 |-------|---------|
 | `users` | Telegram user, chat id, language, time zone, `onboarded` flag; the people of the home (§13): `role` (`superuser`, `admin`, `observer`), `home_id` (the superuser whose home a member belongs to, NULL for the superuser), Telegram `name` / `username`, `blocked`, `removed_at` (the row of a removed member stays), `invited_by`; the inverter alerts the person wants (`alerts`: `all`, `important`, `none`) and `quiet_night` (migration 00011) |
 | `invites` | invitations to a home: the SHA-256 of a one-time token, the role, `expires_at`, `used_at` / `used_by`, `revoked_at` |
-| `locations` | city + address (1:1 with user) |
+| `locations` | city + address (1:1 with user; set in `/settings` → More, the wizard does not ask) |
 | `home_settings` | whether the home is rented (`rent_enabled`; an own home has no rent, `rent_currency` stays the household currency) and since when (`rent_since`: months due before are never overdue), rent amount (minor units) / currency / due day / remind-days, `utilities_enabled` (the utilities line of the home status), meter day / remind-days, the meters of the home (`meters`, all five by default; empty: no readings; `meters_since`: when a home without meters got some), notify hour, history retention (`history_months`, 1..24, default 3), the photo readers (`ocr_ollama_*`, `ocr_gemini_*`: switches, address, models, the Gemini key) |
 | `dialog_states` | persisted FSM session (`state`, `data JSONB`) — the "onboarding params" while the wizard runs |
 | `payments` | rent payments and utility bills; `period` = first day of covered month; `created_by` who recorded it |
@@ -109,8 +109,8 @@ The bot proper needs the database for everything (the people of the home,
 the dialogues), so the set-up starts before it, as a small Telegram
 dialogue of its own with the same token: while the settings file holds no
 connection string, whoever writes first to the bot (in a private chat) is
-asked for one, with a button for the database of docker-compose
-(`config.DefaultDatabaseURL`). The message carrying the string is deleted
+asked for one, the button for the database of docker-compose
+(`config.DefaultDatabaseURL`) first. The message carrying the string is deleted
 at once (the password), the string must connect (`postgres.Check`, 10 s)
 and is then stored, and the bot proper starts: `/start` (a one-time
 keyboard button) goes on with `onb_language`, the first visitor becoming
@@ -127,27 +127,38 @@ opens the bot to anybody else.
 
 ### Cold-start wizard states
 
+The wizard has four parts, named on top of every question ("Step 2 of 4 ·
+Home", `wizardPart`; not in `/rescan`): the language, the home, the meters,
+the inverter. The usual answers are buttons (the days 1, 5, 10, 15, 20, 25
+and the last of the month, the reminders, the battery levels); a number can
+be typed as well. A button answer turns its question into a one-line
+receipt. Every question of the home and the meters has a Back
+(`onb:back:<state>`, `prevStep`) that keeps the answers; the Back of a
+question answered already is only answered.
+
 | State | Input | Next |
 |-------|-------|------|
-| `onb_language` | callback `onb:lang:<en|uk|ru>` | `onb_city` |
-| `onb_city` | text | `onb_address` |
-| `onb_address` | text | `onb_rent_ask` |
-| `onb_rent_ask` | callback `onb:rent:yes` (rented) / `onb:rent:no` (own home, no rent) | `onb_rent_amount` / `onb_rent_currency` |
-| `onb_rent_amount` | text (amount > 0; 0 or the "own home" button takes the own-home path) | `onb_rent_currency` |
-| `onb_rent_currency` | callback `onb:cur:<UAH|USD|EUR>` (for an own home: the currency of the payments) | `onb_rent_day` / `onb_meters` |
-| `onb_rent_day` | text 1..31 | `onb_rent_remind` |
-| `onb_rent_remind` | text 0..28 | `onb_meters` |
-| `onb_meters` | callbacks `onb:mtr:<meter>` (toggles, all on at first), `onb:mtr:done` | `onb_meter_day`; with no meters the settings are saved and the scan starts |
-| `onb_meter_day` | text 1..31 / callback "last day" | `onb_discovery` (settings saved, scan starts in a goroutine) |
+| `onb_language` | callback `onb:lang:<en|uk|ru>` | `onb_rent_currency` |
+| `onb_rent_currency` | callback `onb:cur:<UAH|USD|EUR>` (the currency of the payments of the home) | `onb_rent_ask` |
+| `onb_rent_ask` | callback `onb:rent:yes` (rented) / `onb:rent:no` (own home, no rent) | `onb_rent_amount` / `onb_meters` |
+| `onb_rent_amount` | text (amount > 0; 0 takes the own-home path) | `onb_rent_day` |
+| `onb_rent_day` | callback `onb:rday:<day>` (31: the last day) / text 1..31 | `onb_rent_remind` |
+| `onb_rent_remind` | callback `onb:rrem:<0|1|3|7>` / text 0..28 | `onb_meters` |
+| `onb_meters` | callbacks `onb:mtr:<meter>` (toggles, all on at first), `onb:mtr:done` | `onb_meter_day`; with no meters the settings are saved |
+| `onb_meter_day` | callback `onb:mday:<day>` / text 1..31 | `onb_inv_ask` (settings saved and summed up) |
+| `onb_inv_ask` | callback `onb:inv:yes` / `onb:inv:no` | `onb_discovery` (the scan starts in a goroutine) / done |
 | `onb_discovery` | callback `onb:dev:<idx>` / `onb:dev:none` / `onb:dev:manual` / `onb:dev:rescan` | `onb_inv_serial` (solarman w/o serial) → `onb_inv_power` → `onb_inv_threshold` → `onb_inv_alerts`, or straight to "done" when none |
 | `onb_inv_serial` | text logger serial (Solarman) → probe | `onb_inv_power` / `onb_inv_threshold` |
-| `onb_inv_manual_host` | text `host[:port]` | `onb_inv_manual_protocol` → probe |
+| `onb_inv_manual_host` | text `host[:port]` | `onb_inv_manual_protocol` (Wi-Fi module: Solarman, LAN cable: Modbus) → probe |
 | `onb_inv_power` | text watts (skipped when read from registers) | `onb_inv_threshold` |
-| `onb_inv_threshold` | text 1..99 % | `onb_inv_alerts` |
-| `onb_inv_alerts` | callback `onb:alert:<event>` toggles, `onb:alert:done` | idle (user marked onboarded, monitor reloaded) |
+| `onb_inv_threshold` | callback `onb:thr:<20|30|40|50>` / text 1..99 % | `onb_inv_alerts` |
+| `onb_inv_alerts` | callback `onb:alert:done` (every alert kept) / `onb:alert:pick` (the alert groups of the inverter menu, §13: `onb:ag:<group>`) | idle (user marked onboarded, monitor reloaded) |
 
 The wizard is started automatically for any user whose `onboarded` flag is
-false (cold start, after `/reset`, or a brand-new user). The monitor is
+false (cold start, after `/reset`, or a brand-new user). The city and the
+address are no longer asked: a session left at `onb_city` / `onb_address`
+by an earlier version goes on at the currency, one that asked for the
+currency after the rent goes on where it was. The monitor is
 reloaded as soon as an inverter row is created (`afterAdd`) and again when
 the flow ends, so polling starts even if the dialogue is abandoned midway.
 

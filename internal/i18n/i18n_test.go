@@ -78,8 +78,6 @@ func TestEnglishReminderCountsAreNumberNeutral(t *testing.T) {
 		id   string
 		data map[string]any
 	}{
-		{"bot.onb.saved_rent", map[string]any{"Rent": "12000.00 UAH", "RentDay": 5, "Remind": 1}},
-		{"bot.onb.saved_meters", map[string]any{"Meters": "Gas", "MeterDay": 25, "MeterRmnd": 1}},
 		{"bot.settings.rent.title", map[string]any{"Rent": "12000.00 UAH", "Day": 5, "Remind": 1}},
 		{"bot.settings.meters.title", map[string]any{"Day": 25, "Remind": 1}},
 	}

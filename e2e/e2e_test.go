@@ -278,7 +278,7 @@ func TestFromScratch(t *testing.T) {
 	// Step 0: the database. A connection string that does not connect is
 	// deleted at once and asked again; the one of docker-compose works.
 	me.send("/start")
-	prompt := s.expect("Step 1 of the set-up: the database", 2*time.Minute)
+	prompt := s.expect("Before we start: where to keep the data", 2*time.Minute)
 	prompt.button(t, "setup:default")
 	typed := me.send("postgres://homebot:WrongPassword9@db:5432/homebot?sslmode=disable")
 	failed := s.expect("does not answer", wait)
@@ -293,25 +293,23 @@ func TestFromScratch(t *testing.T) {
 		t.Error("the message with the password is kept")
 	}
 	me.press(prompt.MessageID, "setup:default")
-	s.expect("Send /start to go on with the set-up", wait)
+	s.expect("Tap /start to set up the home", wait)
 
-	// The wizard: an own home, no inverter.
+	// The wizard: an own home; an inverter looked for and not found.
 	me.send("/start")
-	lang := s.expect("choose your language", wait)
+	lang := s.expect("Step 1 of 4 · Language", wait)
 	me.press(lang.MessageID, "onb:lang:en")
-	s.expect("Which city do you live in", wait)
-	me.send("Kyiv")
-	s.expect("And the address in Kyiv", wait)
-	me.send("1 Test Street")
+	cur := s.expect("In which currency do you pay for the home and the utilities", wait)
+	me.press(cur.MessageID, "onb:cur:UAH")
 	rent := s.expect("Do you rent this home", wait)
 	me.press(rent.MessageID, "onb:rent:no")
-	cur := s.expect("In which currency do you pay the utilities", wait)
-	me.press(cur.MessageID, "onb:cur:UAH")
-	meters := s.expect("Which meters does your home have", wait)
+	meters := s.expect("Which readings do you submit", wait)
 	me.press(meters.MessageID, "onb:mtr:done")
-	day := s.expect("On which day of the month do you submit meter readings", wait)
-	me.press(day.MessageID, "onb:mday:last")
-	scan := s.expect("No inverters found", 2*time.Minute)
+	day := s.expect("On which day of the month do you submit the readings", wait)
+	me.press(day.MessageID, "onb:mday:31")
+	inverter := s.expect("Do you have an inverter", wait)
+	me.press(inverter.MessageID, "onb:inv:yes")
+	scan := s.expect("No inverter found", 2*time.Minute)
 	me.press(scan.MessageID, "onb:dev:none")
 	s.expect("Setup complete", wait)
 
@@ -387,7 +385,7 @@ func TestFromScratch(t *testing.T) {
 	s.compose("restart", "bot")
 	me.send("/status")
 	s.expect("🏠 Home · ", 2*time.Minute)
-	if n := s.count("Step 1 of the set-up"); n != 2 {
+	if n := s.count("Before we start: where to keep the data"); n != 2 {
 		t.Errorf("the set-up asked for the database again: %d prompts", n)
 	}
 

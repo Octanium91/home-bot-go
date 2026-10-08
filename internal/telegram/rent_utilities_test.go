@@ -14,17 +14,12 @@ import (
 	"github.com/Octanium91/home-bot-go/internal/ocr"
 )
 
-// finishScanWithoutInverter waits for the onboarding scan and skips the
-// inverter, which completes the wizard.
-func finishScanWithoutInverter(t *testing.T, tb *testBot) {
+// finishWithoutInverter answers the inverter question of the wizard with
+// No, which completes it.
+func finishWithoutInverter(t *testing.T, tb *testBot) {
 	t.Helper()
-	var result sentMessage
-	waitFor(t, "scan result", func() bool {
-		var ok bool
-		result, ok = tb.api.find("No inverters found")
-		return ok
-	})
-	tb.press(t, result.messageID, cbOnbDev+"none")
+	ask := tb.expectLast(t, "Do you have an inverter")
+	tb.press(t, ask.messageID, cbOnbInv+"no")
 	if !tb.user(t).Onboarded {
 		t.Fatal("the wizard did not complete")
 	}
@@ -61,20 +56,13 @@ func (tb *testBot) buttonText(t *testing.T, msg sentMessage, data string) string
 }
 
 // TestOnboardingOwnedHome walks the wizard for an owned home without
-// meters: no rent steps (only the currency of the payments), no meter day,
-// and afterwards no rent and no meters anywhere.
+// meters: the currency of the payments, no rent steps, no meter day, and
+// afterwards no rent and no meters anywhere.
 func TestOnboardingOwnedHome(t *testing.T) {
 	tb := newTestBot(t)
 	tb.text(t, "/start")
 	tb.press(t, tb.api.last().messageID, cbOnbLang+"en")
-	tb.text(t, "Lviv")
-	tb.text(t, "Green street 5")
-	ask := tb.expectLast(t, "Do you rent this home?")
-	tb.press(t, ask.messageID, cbOnbRent+"no")
-	if _, ok := tb.api.find("Own home: no rent"); !ok {
-		t.Error("the answer is not acknowledged")
-	}
-	cur := tb.expectLast(t, "In which currency do you pay the utilities?")
+	cur := tb.expectLast(t, "In which currency do you pay for the home and the utilities?")
 	if tb.state(t) != string(stOnbRentCurrency) {
 		t.Fatalf("state = %q", tb.state(t))
 	}
@@ -82,8 +70,13 @@ func TestOnboardingOwnedHome(t *testing.T) {
 	if _, ok := tb.api.find("Currency: EUR ✅"); !ok {
 		t.Error("the currency is not acknowledged")
 	}
+	ask := tb.expectLast(t, "Do you rent this home?")
+	tb.press(t, ask.messageID, cbOnbRent+"no")
+	if _, ok := tb.api.find("Own home: no rent"); !ok {
+		t.Error("the answer is not acknowledged")
+	}
 
-	meters := tb.expectLast(t, "Which meters does your home have?")
+	meters := tb.expectLast(t, "Which readings do you submit?")
 	if got := tb.buttonText(t, meters, cbOnbMtr+"gas"); got != "✅ 🔥 Gas" {
 		t.Errorf("gas toggle = %q, want it on by default", got)
 	}
@@ -95,11 +88,11 @@ func TestOnboardingOwnedHome(t *testing.T) {
 	}
 	tb.press(t, meters.messageID, cbOnbMtr+"done")
 
-	saved, ok := tb.api.find("✅ Saved:")
+	saved, ok := tb.api.find("✅ Noted:")
 	if !ok {
 		t.Fatal("summary missing")
 	}
-	for _, want := range []string{"• No rent; payments in EUR", "• No meters: no readings are submitted", "📷 Photo recognition: 🏠 Home server", "• Reminders at 9:00"} {
+	for _, want := range []string{"• 🏠 Own home, payments in EUR", "• 🔢 No readings to submit", "• ⏰ Reminders come at 9:00"} {
 		if !strings.Contains(saved.text, want) {
 			t.Errorf("summary lacks %q:\n%s", want, saved.text)
 		}
@@ -107,8 +100,8 @@ func TestOnboardingOwnedHome(t *testing.T) {
 	if strings.Contains(saved.text, "Rent ") {
 		t.Errorf("an owned home has no rent line:\n%s", saved.text)
 	}
-	if tb.state(t) != string(stOnbDiscovery) {
-		t.Fatalf("state = %q, want the scan", tb.state(t))
+	if tb.state(t) != string(stOnbInvAsk) {
+		t.Fatalf("state = %q, want the inverter question", tb.state(t))
 	}
 	st, err := tb.deps.Home.Settings(context.Background(), tb.user(t).ID)
 	if err != nil {
@@ -117,7 +110,7 @@ func TestOnboardingOwnedHome(t *testing.T) {
 	if st.RentEnabled || st.RentAmount != 0 || st.RentCurrency != domain.CurrencyEUR || len(st.Meters) != 0 || st.TracksRent() {
 		t.Fatalf("settings = %+v", st)
 	}
-	finishScanWithoutInverter(t, tb)
+	finishWithoutInverter(t, tb)
 
 	tb.text(t, "/pay")
 	menu := tb.expectLast(t, "What did you pay?")
@@ -141,16 +134,14 @@ func TestOnboardingMeterPicks(t *testing.T) {
 	tb := newTestBot(t)
 	tb.text(t, "/start")
 	tb.press(t, tb.api.last().messageID, cbOnbLang+"en")
-	tb.text(t, "Kyiv")
-	tb.text(t, "Main street 1")
+	tb.press(t, tb.api.last().messageID, cbOnbCur+"UAH")
 	tb.press(t, tb.api.last().messageID, cbOnbRent+"yes")
 	tb.text(t, "twelve")
 	tb.expectLast(t, "valid number")
 	tb.text(t, "12000")
-	tb.press(t, tb.api.last().messageID, cbOnbCur+"UAH")
 	tb.text(t, "5")
 	tb.text(t, "3")
-	meters := tb.expectLast(t, "Which meters does your home have?")
+	meters := tb.expectLast(t, "Which readings do you submit?")
 	tb.press(t, meters.messageID, cbOnbMtr+"water_hot")
 	tb.press(t, meters.messageID, cbOnbMtr+"heating")
 	tb.press(t, meters.messageID, cbOnbMtr+"steam")
@@ -158,18 +149,20 @@ func TestOnboardingMeterPicks(t *testing.T) {
 		t.Errorf("unknown meter = %q", got)
 	}
 	tb.text(t, "hello")
-	again := tb.expectLast(t, "Which meters does your home have?")
+	again := tb.expectLast(t, "Which readings do you submit?")
 	if got := tb.buttonText(t, again, cbOnbMtr+"heating"); got != "⬜ 🌡 Heating" {
 		t.Errorf("repeated prompt lost the picks: heating = %q", got)
 	}
 	tb.press(t, again.messageID, cbOnbMtr+"done")
-	if _, ok := tb.api.find("🧮 Meters: ⚡ Electricity, 🔥 Gas, 💧 Cold water ✅"); !ok {
+	if _, ok := tb.api.find("🔢 Readings: ⚡ Electricity, 🔥 Gas, 💧 Cold water ✅"); !ok {
 		t.Error("the picks are not acknowledged")
 	}
-	day := tb.expectLast(t, "meter readings")
+	day := tb.expectLast(t, "submit the readings?")
+	// The last-day button of an earlier version still works.
 	tb.press(t, day.messageID, cbOnbMeterLast)
-	saved, _ := tb.api.find("✅ Saved:")
-	for _, want := range []string{"• Rent ₴12,000, due on day 5, reminder 3 day(s) before", "• Meters: ⚡ Electricity, 🔥 Gas, 💧 Cold water; readings on day 31"} {
+	saved, _ := tb.api.find("✅ Noted:")
+	for _, want := range []string{"• 💰 Rent ₴12,000: due on day 5, a reminder 3 days before",
+		"• 🔢 Readings (⚡ Electricity, 🔥 Gas, 💧 Cold water): due on the last day of the month, a reminder 3 days before"} {
 		if !strings.Contains(saved.text, want) {
 			t.Errorf("summary lacks %q:\n%s", want, saved.text)
 		}
@@ -178,7 +171,7 @@ func TestOnboardingMeterPicks(t *testing.T) {
 	if fmt.Sprint(st.Meters) != "[electricity gas water_cold]" || !st.RentEnabled || st.RentAmount != 1200000 {
 		t.Fatalf("settings = %+v", st)
 	}
-	finishScanWithoutInverter(t, tb)
+	finishWithoutInverter(t, tb)
 }
 
 // TestPayUtilitiesTotal records the utilities as one amount for the month
@@ -303,28 +296,26 @@ func TestRentSwitch(t *testing.T) {
 }
 
 // TestOnboardingRentStepOwned: the rent step of the wizard can still say
-// that the home is not rented, by its button or with a rent of 0.
+// that the home is not rented, with a rent of 0 or the button of an earlier
+// version; its own button is Back.
 func TestOnboardingRentStepOwned(t *testing.T) {
 	for _, viaButton := range []bool{true, false} {
 		tb := newTestBot(t)
 		tb.text(t, "/start")
 		tb.press(t, tb.api.last().messageID, cbOnbLang+"en")
-		tb.text(t, "Kyiv")
-		tb.text(t, "Main street 1")
+		tb.press(t, tb.api.last().messageID, cbOnbCur+"UAH")
 		tb.press(t, tb.api.last().messageID, cbOnbRent+"yes")
-		amount := tb.expectLast(t, "How much is your monthly rent")
-		if !amount.hasButton(cbOnbRent + "no") {
-			t.Fatalf("rent step buttons = %v", amount.inlineData())
+		amount := tb.expectLast(t, "How much is the rent a month")
+		if got := amount.inlineData(); len(got) != 1 || got[0] != cbOnbBack+string(stOnbRentAmount) {
+			t.Fatalf("rent step buttons = %v", got)
 		}
 		if viaButton {
 			tb.press(t, amount.messageID, cbOnbRent+"no")
 		} else {
 			tb.text(t, "0")
 		}
-		cur := tb.expectLast(t, "In which currency do you pay the utilities")
-		tb.press(t, cur.messageID, cbOnbCur+"UAH")
-		tb.press(t, tb.api.last().messageID, cbOnbMtr+"done")
-		tb.press(t, tb.api.last().messageID, cbOnbMeterLast)
+		tb.press(t, tb.expectLast(t, "Which readings do you submit?").messageID, cbOnbMtr+"done")
+		tb.press(t, tb.api.last().messageID, cbOnbMeterDay+"31")
 		st, err := tb.deps.Home.Settings(context.Background(), tb.user(t).ID)
 		if err != nil || st.RentEnabled || st.RentAmount != 0 {
 			t.Errorf("button %v: settings = %+v, %v", viaButton, st, err)

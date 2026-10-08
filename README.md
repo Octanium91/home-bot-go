@@ -37,9 +37,11 @@ instead). The message with the string is deleted at once. Then the first
 Telegram user who writes to the bot becomes its superuser, the owner of the
 home (until somebody does, the startup log says that the bot has no
 superuser), and everybody else needs an invitation link of the superuser
-(`/users`). The cold-start wizard walks through language, address, whether
-the home is rented (and the rent), the meters of the home and their day,
-inverter discovery and alerts.
+(`/users`). The cold-start wizard takes four steps, mostly buttons, each
+with a Back: the language; the currency of the payments and whether the home
+is rented (and the rent, its day and its reminder); the meters of the home
+and their day; whether there is an inverter (then its discovery, the battery
+threshold and the alerts: all of them, or picked in groups).
 
 The bot keeps its own settings in `/data/settings.json` (the `botdata`
 volume): the database, and what the superuser changes in `/settings` → 🛠

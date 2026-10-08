@@ -10,6 +10,7 @@ import (
 	"github.com/go-telegram/bot/models"
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
+	"github.com/Octanium91/home-bot-go/internal/fsm"
 	"github.com/Octanium91/home-bot-go/internal/inverter/discovery"
 	"github.com/Octanium91/home-bot-go/internal/inverter/monitor"
 )
@@ -23,48 +24,58 @@ func runWizardToDiscovery(t *testing.T, tb *testBot) sentMessage {
 	var result sentMessage
 	waitFor(t, "scan result", func() bool {
 		var ok bool
-		result, ok = tb.api.find("Pick the device")
+		result, ok = tb.api.find("Tap your inverter")
 		if !ok {
-			result, ok = tb.api.find("No inverters found")
+			result, ok = tb.api.find("No inverter found")
 		}
 		return ok
 	})
 	return result
 }
 
-// runWizardToScan drives a fresh user through the wizard steps up to the
-// meter day, after which the network scan starts (state onb_discovery with
-// the "scanning…" placeholder sent); it does not wait for the scan result.
+// runWizardToScan drives a fresh user through the wizard to the inverter
+// question and answers that there is one: the network scan starts (state
+// onb_discovery with the "looking…" placeholder sent); it does not wait for
+// the scan result.
 func runWizardToScan(t *testing.T, tb *testBot) {
 	t.Helper()
+	ask := runWizardToInverter(t, tb)
+	tb.press(t, ask.messageID, cbOnbInv+"yes")
+	if tb.state(t) != string(stOnbDiscovery) {
+		t.Fatalf("state = %q, want onb_discovery", tb.state(t))
+	}
+	if _, ok := tb.api.find("Looking for the inverter in the home network"); !ok {
+		t.Fatal("scanning placeholder not sent")
+	}
+}
+
+// runWizardToInverter drives a fresh user through the language, the home
+// (a rent of 12 000,50 UAH due on the 5th, a reminder 3 days before) and the
+// meters (all, the last day of the month) to the inverter question, which
+// it returns.
+func runWizardToInverter(t *testing.T, tb *testBot) sentMessage {
+	t.Helper()
 	tb.text(t, "/start")
-	welcome := tb.expectLast(t, "choose your language")
-	if !welcome.hasButton(cbOnbLang + "uk") {
-		t.Fatalf("language picker missing: %v", welcome.inlineData())
+	welcome := tb.expectLast(t, "Choose your language")
+	if !welcome.hasButton(cbOnbLang+"uk") || !strings.Contains(welcome.text, "Step 1 of 4 · Language") {
+		t.Fatalf("language picker = %q %v", welcome.text, welcome.inlineData())
 	}
 	if tb.state(t) != string(stOnbLanguage) {
 		t.Fatalf("state = %q, want onb_language", tb.state(t))
 	}
 
 	tb.press(t, welcome.messageID, cbOnbLang+"en")
-	tb.expectLast(t, "Which city")
+	cur := tb.expectLast(t, "Step 2 of 4 · Home\n💱 In which currency do you pay for the home and the utilities?")
 	if u := tb.user(t); u.Language != domain.LangEN {
 		t.Fatalf("language not saved: %q", u.Language)
 	}
-
-	tb.text(t, "Kyiv")
-	tb.expectLast(t, "address in Kyiv")
-
-	tb.text(t, "Main street 1, apt 2")
+	tb.press(t, cur.messageID, cbOnbCur+"UAH")
 	ask := tb.expectLast(t, "Do you rent this home?")
-	if loc, err := tb.db.repos().Locations.Get(context.Background(), tb.user(t).ID); err != nil || loc.City != "Kyiv" {
-		t.Fatalf("location not saved: %v %v", loc, err)
-	}
-	if !ask.hasButton(cbOnbRent+"yes") || !ask.hasButton(cbOnbRent+"no") {
+	if !ask.hasButton(cbOnbRent+"yes") || !ask.hasButton(cbOnbRent+"no") || !ask.hasButton(cbOnbBack+string(stOnbRentAsk)) {
 		t.Fatalf("rent question buttons = %v", ask.inlineData())
 	}
 	tb.press(t, ask.messageID, cbOnbRent+"yes")
-	tb.expectLast(t, "monthly rent")
+	tb.expectLast(t, "How much is the rent a month, in UAH?")
 
 	// Validation error keeps the state and reports the reason.
 	tb.text(t, "abc")
@@ -74,28 +85,39 @@ func runWizardToScan(t *testing.T, tb *testBot) {
 	}
 
 	tb.text(t, "12 000,50")
-	cur := tb.expectLast(t, "which currency")
-	tb.press(t, cur.messageID, cbOnbCur+"UAH")
-	tb.expectLast(t, "day of the month is the rent due")
-
+	day := tb.expectLast(t, "Rent ₴12,000.50. On which day of the month is it due?")
+	for _, d := range []string{"1", "5", "25", "31"} {
+		if !day.hasButton(cbOnbRentDay + d) {
+			t.Fatalf("rent day buttons = %v", day.inlineData())
+		}
+	}
 	tb.text(t, "40")
 	tb.expectLast(t, "from 1 to 31")
-	tb.text(t, "5")
-	tb.expectLast(t, "How many days before")
-
+	tb.press(t, day.messageID, cbOnbRentDay+"5")
+	if all := tb.api.all(); !all[len(all)-2].edit || all[len(all)-2].text != "📅 Due on day 5 ✅" {
+		t.Errorf("rent day receipt = %+v", all[len(all)-2])
+	}
+	remind := tb.expectLast(t, "When should I remind you to pay?")
+	if got := tb.buttonText(t, remind, cbOnbRentRemind+"0"); got != "On the day" {
+		t.Errorf("same-day button = %q", got)
+	}
+	if got := tb.buttonText(t, remind, cbOnbRentRemind+"3"); got != "3 days before" {
+		t.Errorf("3-day button = %q", got)
+	}
 	tb.text(t, "3")
-	meters := tb.expectLast(t, "Which meters does your home have?")
+
+	meters := tb.expectLast(t, "Step 3 of 4 · Meters\n🔢 Which readings do you submit?")
 	for _, m := range domain.MeterTypes {
 		if !meters.hasButton(cbOnbMtr + string(m)) {
 			t.Fatalf("meter toggles = %v", meters.inlineData())
 		}
 	}
 	tb.press(t, meters.messageID, cbOnbMtr+"done")
-	meter := tb.expectLast(t, "meter readings")
-	if !meter.hasButton(cbOnbMeterLast) {
+	meter := tb.expectLast(t, "On which day of the month do you submit the readings?")
+	if !meter.hasButton(cbOnbMeterDay + "31") {
 		t.Fatalf("last-day button missing: %v", meter.inlineData())
 	}
-	tb.press(t, meter.messageID, cbOnbMeterLast)
+	tb.press(t, meter.messageID, cbOnbMeterDay+"31")
 
 	st, err := tb.db.repos().HomeSettings.Get(context.Background(), tb.user(t).ID)
 	if err != nil {
@@ -105,12 +127,18 @@ func runWizardToScan(t *testing.T, tb *testBot) {
 		st.MeterDay != 31 || st.NotifyHour != 9 || !st.RentEnabled || len(st.Meters) != len(domain.MeterTypes) {
 		t.Fatalf("settings = %+v", st)
 	}
-	if tb.state(t) != string(stOnbDiscovery) {
-		t.Fatalf("state = %q, want onb_discovery", tb.state(t))
+	if summary, ok := tb.api.find("✅ Noted:"); !ok || !strings.Contains(summary.text, "• 💰 Rent ₴12,000.50: due on day 5, a reminder 3 days before") ||
+		!strings.Contains(summary.text, "due on the last day of the month") {
+		t.Errorf("summary = %q", summary.text)
 	}
-	if _, ok := tb.api.find("Scanning the local network"); !ok {
-		t.Fatal("scanning placeholder not sent")
+	inv := tb.expectLast(t, "Step 4 of 4 · Inverter\n☀️ Do you have an inverter")
+	if tb.state(t) != string(stOnbInvAsk) || !inv.hasButton(cbOnbInv+"yes") || !inv.hasButton(cbOnbInv+"no") {
+		t.Fatalf("inverter question = %q %v", tb.state(t), inv.inlineData())
 	}
+	if tb.scanner.scans.Load() != 0 {
+		t.Error("the network is searched before the question")
+	}
+	return inv
 }
 
 // TestScanErrorPromptFollowsLanguage checks that the failure of the last
@@ -302,34 +330,54 @@ func TestOnboardingFullFlow(t *testing.T) {
 	if _, ok := tb.api.find("Inverter \"Deye SUN-6K-SG04LP1\" at 192.168.1.10:502 added"); !ok {
 		t.Fatalf("added confirmation missing; last = %q", tb.api.last().text)
 	}
-	if _, ok := tb.api.find("Rated power read from the device: 6000 W"); !ok {
+	if _, ok := tb.api.find("The power of the inverter: 6000 W"); !ok {
 		t.Error("rated power detection message missing")
 	}
-	thr := tb.expectLast(t, "battery level")
+	thr := tb.expectLast(t, "Step 4 of 4 · Inverter\n🔋 At which charge should I warn you")
 	if tb.state(t) != string(stOnbInvThreshold) {
 		t.Fatalf("state = %q, want onb_inv_threshold", tb.state(t))
 	}
-	tb.press(t, thr.messageID, cbOnbThrDefault)
-	alerts := tb.expectLast(t, "Which alerts")
-	if len(alerts.inlineData()) != len(domain.AllEvents)+1 {
-		t.Fatalf("alert keyboard has %d buttons", len(alerts.inlineData()))
+	if got := thr.inlineData(); len(got) != 4 || got[0] != cbOnbThr+"20" || got[3] != cbOnbThr+"50" {
+		t.Fatalf("threshold buttons = %v", got)
+	}
+	tb.press(t, thr.messageID, cbOnbThr+"40")
+	if got := tb.api.all(); got[len(got)-2].text != "🔋 I will warn you when the charge falls to 40% ✅" {
+		t.Errorf("threshold receipt = %q", got[len(got)-2].text)
+	}
+	// Every alert is on: kept with a tap, or picked in groups.
+	alerts := tb.expectLast(t, "Every alert is on")
+	if got := alerts.inlineData(); len(got) != 2 || got[0] != cbOnbAlert+"done" || got[1] != cbOnbAlert+"pick" {
+		t.Fatalf("alert question buttons = %v", got)
 	}
 	invs, _ := tb.db.repos().Inverters.ListByUser(context.Background(), tb.user(t).ID)
-	if len(invs) != 1 || invs[0].BatteryLowPct != 30 || invs[0].RatedPowerW != 6000 || invs[0].RatedPowerSource != domain.RatedPowerFromRegister || !invs[0].Enabled {
+	if len(invs) != 1 || invs[0].BatteryLowPct != 40 || invs[0].RatedPowerW != 6000 || invs[0].RatedPowerSource != domain.RatedPowerFromRegister || !invs[0].Enabled {
 		t.Fatalf("inverter row = %+v", invs)
 	}
 
-	// Toggle one alert: persisted and keyboard re-rendered.
-	tb.press(t, alerts.messageID, cbOnbAlert+string(domain.EventGridLost))
-	al, _ := tb.db.repos().Inverters.GetAlerts(context.Background(), invs[0].ID)
-	if al[domain.EventGridLost] {
-		t.Error("grid_lost should be toggled off")
+	tb.press(t, alerts.messageID, cbOnbAlert+"pick")
+	groups := tb.api.last()
+	if !groups.edit || len(groups.inlineData()) != len(alertGroups)+1 || !strings.Contains(groups.text, "tap a group") {
+		t.Fatalf("alert groups = %q %v", groups.text, groups.inlineData())
 	}
-	if len(tb.api.markups) == 0 {
-		t.Error("keyboard should have been re-rendered")
+	// A group switches together: persisted and the keyboard re-rendered.
+	tb.press(t, alerts.messageID, cbOnbAlertGroup+"power")
+	al, _ := tb.db.repos().Inverters.GetAlerts(context.Background(), invs[0].ID)
+	if al[domain.EventGridLost] || al[domain.EventGridRestored] || al[domain.EventOnBattery] || !al[domain.EventBatteryLow] {
+		t.Errorf("alerts after the power group = %v", al)
+	}
+	if got := tb.buttonText(t, tb.api.last(), cbOnbAlertGroup+"power"); got != "⬜ Power: out and back" {
+		t.Errorf("power group = %q", got)
+	}
+	// The one-alert toggle of an earlier version still works.
+	tb.press(t, alerts.messageID, cbOnbAlert+string(domain.EventBatteryLow))
+	if got := tb.buttonText(t, tb.api.last(), cbOnbAlertGroup+"battery"); !strings.HasPrefix(got, markPart+" ") {
+		t.Errorf("battery group after one toggle = %q", got)
 	}
 
 	tb.press(t, alerts.messageID, cbOnbAlert+"done")
+	if _, ok := tb.api.find("everybody of the home picks"); !ok {
+		t.Error("alerts receipt missing")
+	}
 	done := tb.expectLast(t, "Setup complete")
 	if _, ok := done.markup.(*models.ReplyKeyboardMarkup); !ok {
 		t.Errorf("done message should carry the main menu, got %T", done.markup)
@@ -353,13 +401,13 @@ func TestOnboardingFullFlow(t *testing.T) {
 func TestOnboardingResumeAndRefusedCommands(t *testing.T) {
 	tb := newTestBot(t)
 	tb.text(t, "hello there")
-	tb.expectLast(t, "choose your language")
+	tb.expectLast(t, "Choose your language")
 	// Any input while the wizard waits for a callback repeats the prompt.
 	tb.text(t, "en")
-	tb.expectLast(t, "choose your language")
+	tb.expectLast(t, "Choose your language")
 	welcome := tb.api.last()
 	tb.press(t, welcome.messageID, cbOnbLang+"uk")
-	tb.expectLast(t, "місті")
+	tb.expectLast(t, "Крок 2 з 4 · Житло\n💱 У якій валюті")
 	if tb.user(t).Language != domain.LangUK {
 		t.Fatal("language should be Ukrainian")
 	}
@@ -368,25 +416,72 @@ func TestOnboardingResumeAndRefusedCommands(t *testing.T) {
 	// current prompt is repeated (in the new language).
 	tb.text(t, "/status")
 	msgs := tb.api.all()
-	if len(msgs) < 2 || !strings.Contains(msgs[len(msgs)-2].text, "завершіть налаштування") || !strings.Contains(msgs[len(msgs)-1].text, "місті") {
+	if len(msgs) < 2 || !strings.Contains(msgs[len(msgs)-2].text, "завершимо налаштування") || !strings.Contains(msgs[len(msgs)-1].text, "У якій валюті") {
 		t.Fatalf("refused command should repeat the prompt, got %q / %q", msgs[len(msgs)-2].text, msgs[len(msgs)-1].text)
 	}
 	// Global callbacks are refused before onboarding.
 	tb.press(t, 1, cbSet+"menu")
-	if got := tb.api.answers[len(tb.api.answers)-1]; !strings.Contains(got, "завершіть") {
+	if got := tb.api.answers[len(tb.api.answers)-1]; !strings.Contains(got, "завершимо") {
 		t.Errorf("callback before onboarding answered %q", got)
 	}
 
 	// /cancel keeps the wizard state; /start resumes it.
 	tb.text(t, "/cancel")
 	tb.expectLast(t, "/start")
-	if tb.state(t) != string(stOnbCity) {
+	if tb.state(t) != string(stOnbRentCurrency) {
 		t.Fatalf("cancel must keep the wizard state, got %q", tb.state(t))
 	}
 	tb.text(t, "/start")
-	tb.expectLast(t, "місті")
+	tb.expectLast(t, "У якій валюті")
+	// Text where a button is the answer: said so, and asked again.
 	tb.text(t, "Львів")
-	tb.expectLast(t, "Львів")
+	if msgs := tb.api.all(); !strings.Contains(msgs[len(msgs)-2].text, "кнопкою під повідомленням") || !strings.Contains(msgs[len(msgs)-1].text, "У якій валюті") {
+		t.Errorf("text on a button step = %q / %q", msgs[len(msgs)-2].text, msgs[len(msgs)-1].text)
+	}
+}
+
+// TestOnboardingEarlierSessions: a wizard left by an earlier version at the
+// city or the address (no longer asked) goes on at the currency, and one
+// that asked for the currency after the rent goes on where it was.
+func TestOnboardingEarlierSessions(t *testing.T) {
+	tb := newTestBot(t)
+	ctx := context.Background()
+	tb.text(t, "/start")
+	tb.press(t, tb.api.last().messageID, cbOnbLang+"en")
+	uid := tb.user(t).ID
+
+	for _, st := range []fsm.State{stOnbCity, stOnbAddress} {
+		if err := tb.fsm.Start(ctx, uid, st, map[string]any{keyFlow: flowOnboarding, keyCity: "Kyiv"}); err != nil {
+			t.Fatal(err)
+		}
+		tb.text(t, "Main street 1")
+		tb.expectLast(t, "In which currency do you pay")
+		if tb.state(t) != string(stOnbRentCurrency) {
+			t.Fatalf("%s: state = %q", st, tb.state(t))
+		}
+	}
+	if err := tb.fsm.Start(ctx, uid, stOnbAddress, map[string]any{keyFlow: flowOnboarding}); err != nil {
+		t.Fatal(err)
+	}
+	tb.text(t, "/start")
+	if tb.expectLast(t, "In which currency do you pay"); tb.state(t) != string(stOnbRentCurrency) {
+		t.Fatalf("/start: state = %q", tb.state(t))
+	}
+
+	// Rented, the rent typed, the currency asked last: on to the rent day.
+	if err := tb.fsm.Start(ctx, uid, stOnbRentCurrency, map[string]any{keyFlow: flowOnboarding, keyRented: true, keyRentAmount: 500000}); err != nil {
+		t.Fatal(err)
+	}
+	tb.press(t, tb.api.last().messageID, cbOnbCur+"EUR")
+	tb.expectLast(t, "Rent €5,000. On which day")
+	// The rent question answered with no currency yet: the currency first.
+	if err := tb.fsm.Start(ctx, uid, stOnbRentAsk, map[string]any{keyFlow: flowOnboarding}); err != nil {
+		t.Fatal(err)
+	}
+	tb.press(t, tb.api.last().messageID, cbOnbRent+"no")
+	tb.expectLast(t, "In which currency do you pay")
+	tb.press(t, tb.api.last().messageID, cbOnbCur+"UAH")
+	tb.expectLast(t, "Which readings do you submit?")
 }
 
 func TestOnboardingManualSolarmanAndSkip(t *testing.T) {
@@ -395,26 +490,28 @@ func TestOnboardingManualSolarmanAndSkip(t *testing.T) {
 	tb.scanner.probeInfo = &domain.DeviceInfo{Serial: "ABC", Model: "Deye 5K", RatedPowerW: 0}
 
 	result := runWizardToDiscovery(t, tb)
-	if !strings.Contains(result.text, "No inverters found") {
+	if !strings.Contains(result.text, "No inverter found") {
 		t.Fatalf("expected empty result, got %q", result.text)
 	}
 	tb.press(t, result.messageID, cbOnbDev+"manual")
-	host := tb.expectLast(t, "IP address")
+	tb.expectLast(t, "Step 4 of 4 · Inverter\n✏️ Type the address of the inverter in the network")
 	tb.text(t, "not a host at all")
-	tb.expectLast(t, "valid address")
+	tb.expectLast(t, "does not look like an address")
 	tb.text(t, "192.168.1.77")
-	proto := tb.expectLast(t, "Which protocol does 192.168.1.77")
-	_ = host
+	proto := tb.expectLast(t, "How is 192.168.1.77 connected to the network?")
+	if got := tb.buttonText(t, proto, cbOnbProto+string(domain.ProtocolSolarmanV5)); got != "📶 Wi-Fi module (Solarman)" {
+		t.Errorf("Wi-Fi button = %q", got)
+	}
 	tb.press(t, proto.messageID, cbOnbProto+string(domain.ProtocolSolarmanV5))
-	tb.expectLast(t, "serial number of its Wi-Fi data logger")
+	tb.expectLast(t, "Type its serial number")
 	if tb.state(t) != string(stOnbInvSerial) {
 		t.Fatalf("state = %q", tb.state(t))
 	}
 	tb.text(t, "12ab")
-	tb.expectLast(t, "must be a number")
+	tb.expectLast(t, "digits only")
 	tb.text(t, "2712345678")
 	// Rated power unknown -> asked.
-	power := tb.expectLast(t, "rated (nominal) power")
+	power := tb.expectLast(t, "I could not learn the power")
 	if tb.state(t) != string(stOnbInvPower) {
 		t.Fatalf("state = %q, want onb_inv_power", tb.state(t))
 	}
@@ -425,7 +522,7 @@ func TestOnboardingManualSolarmanAndSkip(t *testing.T) {
 	tb.text(t, "100")
 	tb.expectLast(t, "500 to 200000")
 	tb.text(t, "6 kW")
-	tb.expectLast(t, "battery level")
+	tb.expectLast(t, "At which charge")
 	inv, _ := tb.db.repos().Inverters.Get(context.Background(), invs[0].ID)
 	if inv.RatedPowerW != 6000 || inv.RatedPowerSource != domain.RatedPowerFromUser {
 		t.Errorf("rated power = %d/%s", inv.RatedPowerW, inv.RatedPowerSource)
@@ -434,7 +531,10 @@ func TestOnboardingManualSolarmanAndSkip(t *testing.T) {
 	tb.text(t, "150")
 	tb.expectLast(t, "from 1 to 99")
 	tb.text(t, "25%")
-	alerts := tb.expectLast(t, "Which alerts")
+	if _, ok := tb.api.find("falls to 25% ✅"); !ok {
+		t.Error("typed threshold not acknowledged")
+	}
+	alerts := tb.expectLast(t, "Every alert is on")
 	tb.press(t, alerts.messageID, cbOnbAlert+"done")
 	tb.expectLast(t, "Setup complete")
 	if !tb.user(t).Onboarded {
@@ -450,16 +550,15 @@ func TestOnboardingSkipInverterAndStillScanning(t *testing.T) {
 	tb.text(t, "/start")
 	welcome := tb.api.last()
 	tb.press(t, welcome.messageID, cbOnbLang+"en")
-	tb.text(t, "Kyiv")
-	tb.text(t, "Street")
+	tb.press(t, tb.api.last().messageID, cbOnbCur+"EUR")
 	tb.press(t, tb.api.last().messageID, cbOnbRent+"yes")
 	tb.text(t, "100")
-	tb.press(t, tb.api.last().messageID, cbOnbCur+"EUR")
 	tb.text(t, "1")
 	tb.text(t, "0")
 	tb.press(t, tb.api.last().messageID, cbOnbMtr+"done")
 	tb.text(t, "28")
-	tb.expectLast(t, "Scanning")
+	tb.press(t, tb.api.last().messageID, cbOnbInv+"yes")
+	tb.expectLast(t, "Looking for the inverter")
 	// Input during the scan.
 	tb.text(t, "hurry up")
 	tb.expectLast(t, "still running")
@@ -467,11 +566,11 @@ func TestOnboardingSkipInverterAndStillScanning(t *testing.T) {
 	var result sentMessage
 	waitFor(t, "scan result", func() bool {
 		var ok bool
-		result, ok = tb.api.find("Pick the device")
+		result, ok = tb.api.find("Tap your inverter")
 		return ok
 	})
 	tb.press(t, result.messageID, cbOnbDev+"none")
-	if _, ok := tb.api.find("No inverter configured"); !ok {
+	if _, ok := tb.api.find("No inverter. It can be added later"); !ok {
 		t.Error("skip message missing")
 	}
 	tb.expectLast(t, "Setup complete")
@@ -480,6 +579,79 @@ func TestOnboardingSkipInverterAndStillScanning(t *testing.T) {
 	}
 	if tb.scanner.scans.Load() != 1 {
 		t.Errorf("scans = %d, want 1", tb.scanner.scans.Load())
+	}
+	st, _ := tb.db.repos().HomeSettings.Get(context.Background(), tb.user(t).ID)
+	if st.RentAmount != 10000 || st.RentDay != 1 || st.RentRemindDays != 0 || st.MeterDay != 28 || st.RentCurrency != domain.CurrencyEUR {
+		t.Errorf("typed answers = %+v", st)
+	}
+}
+
+// TestOnboardingBackAndNoInverter goes back and forth through the wizard
+// with its buttons, and says there is no inverter: no scan.
+func TestOnboardingBackAndNoInverter(t *testing.T) {
+	tb := newTestBot(t)
+	tb.text(t, "/start")
+	tb.press(t, tb.api.last().messageID, cbOnbLang+"en")
+	cur := tb.expectLast(t, "In which currency")
+	// Back from the currency is the language.
+	tb.press(t, cur.messageID, cbOnbBack+string(stOnbRentCurrency))
+	lang := tb.expectLast(t, "Choose your language")
+	if tb.state(t) != string(stOnbLanguage) {
+		t.Fatalf("state = %q", tb.state(t))
+	}
+	tb.press(t, lang.messageID, cbOnbLang+"en")
+	tb.press(t, tb.api.last().messageID, cbOnbCur+"UAH")
+	ask := tb.expectLast(t, "Do you rent this home?")
+	tb.press(t, ask.messageID, cbOnbBack+string(stOnbRentAsk))
+	tb.expectLast(t, "In which currency")
+	tb.press(t, tb.api.last().messageID, cbOnbCur+"UAH")
+	tb.press(t, tb.api.last().messageID, cbOnbRent+"yes")
+	amount := tb.expectLast(t, "How much is the rent")
+	tb.text(t, "12000")
+	day := tb.expectLast(t, "On which day of the month is it due?")
+	tb.press(t, day.messageID, cbOnbRentDay+"5")
+	remind := tb.expectLast(t, "When should I remind you")
+	// The Back of a question answered already does nothing.
+	n := len(tb.api.all())
+	tb.press(t, amount.messageID, cbOnbBack+string(stOnbRentAmount))
+	if got := tb.lastAnswer(); !strings.Contains(got, "pick one") || len(tb.api.all()) != n || tb.state(t) != string(stOnbRentRemind) {
+		t.Errorf("an old Back = %q, state %q", got, tb.state(t))
+	}
+	tb.press(t, remind.messageID, cbOnbBack+string(stOnbRentRemind))
+	day = tb.expectLast(t, "On which day of the month is it due?")
+	tb.press(t, day.messageID, cbOnbRentDay+"31")
+	if got := tb.api.all(); got[len(got)-2].text != "📅 Due on the last day of the month ✅" {
+		t.Errorf("last-day receipt = %q", got[len(got)-2].text)
+	}
+	tb.press(t, tb.api.last().messageID, cbOnbRentRemind+"0")
+	if got := tb.api.all(); got[len(got)-2].text != "⏰ A reminder on the day ✅" {
+		t.Errorf("same-day receipt = %q", got[len(got)-2].text)
+	}
+	meters := tb.expectLast(t, "Which readings do you submit?")
+	tb.press(t, meters.messageID, cbOnbBack+string(stOnbMeters))
+	tb.press(t, tb.expectLast(t, "When should I remind you").messageID, cbOnbRentRemind+"7")
+	tb.press(t, tb.expectLast(t, "Which readings").messageID, cbOnbMtr+"done")
+	tb.press(t, tb.expectLast(t, "submit the readings?").messageID, cbOnbMeterDay+"25")
+	if got := tb.api.all(); !strings.Contains(got[len(got)-2].text, "due on the last day of the month, a reminder 7 days before") ||
+		!strings.Contains(got[len(got)-2].text, "due on day 25, a reminder 3 days before") {
+		t.Errorf("summary = %q", got[len(got)-2].text)
+	}
+	inv := tb.expectLast(t, "Do you have an inverter")
+	// Back from the inverter is the day of the readings, the home kept.
+	tb.press(t, inv.messageID, cbOnbBack+string(stOnbInvAsk))
+	tb.press(t, tb.expectLast(t, "submit the readings?").messageID, cbOnbMeterDay+"25")
+	inv = tb.expectLast(t, "Do you have an inverter")
+	tb.press(t, inv.messageID, cbOnbInv+"no")
+	if got := tb.api.all(); got[len(got)-2].text != "☀️ No inverter. It can be added later: ⚙️ Settings → ☀️ Inverters." || !got[len(got)-2].edit {
+		t.Errorf("no inverter = %+v", got[len(got)-2])
+	}
+	tb.expectLast(t, "Setup complete")
+	if !tb.user(t).Onboarded || tb.state(t) != "" || tb.scanner.scans.Load() != 0 {
+		t.Errorf("onboarded %v, state %q, scans %d", tb.user(t).Onboarded, tb.state(t), tb.scanner.scans.Load())
+	}
+	st, _ := tb.db.repos().HomeSettings.Get(context.Background(), tb.user(t).ID)
+	if st.RentAmount != 1200000 || st.RentDay != 31 || st.RentRemindDays != 7 || st.MeterDay != 25 {
+		t.Errorf("settings = %+v", st)
 	}
 }
 
@@ -511,7 +683,7 @@ func TestResetRestartsWizard(t *testing.T) {
 	if _, ok := tb.api.find("All your data has been deleted"); !ok {
 		t.Error("reset confirmation missing")
 	}
-	tb.expectLast(t, "choose your language")
+	tb.expectLast(t, "Choose your language")
 	u := tb.user(t)
 	if u.Onboarded || u.ID == oldID {
 		t.Errorf("user after reset = %+v (old id %d)", u, oldID)
@@ -543,7 +715,7 @@ func TestStatusAndRescan(t *testing.T) {
 	var list sentMessage
 	waitFor(t, "rescan result", func() bool {
 		var ok bool
-		list, ok = tb.api.find("Pick the device")
+		list, ok = tb.api.find("Tap your inverter")
 		return ok
 	})
 	if tb.state(t) != string(stOnbDiscovery) {
@@ -553,9 +725,13 @@ func TestStatusAndRescan(t *testing.T) {
 	tb.text(t, "/status")
 	tb.expectLast(t, "finish the current step")
 	tb.press(t, list.messageID, cbOnbDev+"0")
-	thr := tb.expectLast(t, "battery level")
+	// Outside the wizard its steps are not counted.
+	thr := tb.expectLast(t, "At which charge")
+	if strings.Contains(thr.text, "Step 4 of 4") {
+		t.Errorf("rescan threshold = %q", thr.text)
+	}
 	tb.press(t, thr.messageID, cbOnbThrDefault)
-	alerts := tb.expectLast(t, "Which alerts")
+	alerts := tb.expectLast(t, "Every alert is on")
 	tb.press(t, alerts.messageID, cbOnbAlert+"done")
 	tb.expectLast(t, "is now monitored")
 	if tb.state(t) != "" {
@@ -572,7 +748,7 @@ func TestStatusAndRescan(t *testing.T) {
 		msgs := tb.api.all()
 		n := 0
 		for _, m := range msgs {
-			if strings.Contains(m.text, "Pick the device") {
+			if strings.Contains(m.text, "Tap your inverter") {
 				n++
 			}
 		}
@@ -722,7 +898,8 @@ func TestSettingsMenus(t *testing.T) {
 
 	// Location, in More: two-step input, back to More.
 	tb.press(t, menu.messageID, cbSet+"more")
-	more := tb.expectLast(t, "🧰 More\n\n🏠 Address: Kyiv, Main street 1")
+	// The wizard does not ask for it.
+	more := tb.expectLast(t, "🧰 More\n\n🏠 Address: not set")
 	for _, d := range []string{cbSet + "location", cbSet + "utilities", cbSet + "ocr", cbSet + "history", cbHelp + "about", cbSet + "reset", cbSet + "menu"} {
 		if !more.hasButton(d) {
 			t.Errorf("More lacks %s: %v", d, more.inlineData())
