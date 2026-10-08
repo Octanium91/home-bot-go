@@ -42,16 +42,17 @@ func TestStartDuringDialogueAbandonsIt(t *testing.T) {
 	}
 	// ...but /start abandons it and shows the menu again.
 	tb.text(t, "/start")
-	tb.expectLast(t, "Here is what I can do")
+	tb.expectLast(t, "Welcome back")
 	if _, ok := tb.api.find("Welcome back"); !ok {
 		t.Error("welcome back message missing")
 	}
 	if tb.state(t) != "" {
 		t.Errorf("/start should clear the dialogue, got %q", tb.state(t))
 	}
-	// Plain text afterwards is not swallowed by the abandoned input.
+	// Plain text afterwards is not swallowed by the abandoned input: a
+	// number points at the readings.
 	tb.text(t, "12345")
-	tb.expectLast(t, "Here is what I can do")
+	tb.expectLast(t, "That looks like a reading")
 	st, _ := tb.db.repos().HomeSettings.Get(context.Background(), tb.user(t).ID)
 	if st.RentAmount != 1200050 {
 		t.Errorf("rent amount changed to %d after the dialogue was abandoned", st.RentAmount)
@@ -100,7 +101,7 @@ func TestResetDeclinedResumesWizard(t *testing.T) {
 	tb.expectLast(t, "address in Kyiv")
 
 	tb.text(t, "/reset")
-	confirm := tb.expectLast(t, "Are you sure")
+	confirm := tb.expectLast(t, "Delete everything and start over")
 	if tb.state(t) != string(stResetConfirm) {
 		t.Fatalf("state = %q, want reset_confirm", tb.state(t))
 	}
@@ -119,8 +120,13 @@ func TestResetDeclinedResumesWizard(t *testing.T) {
 
 	// Confirming the reset removes the persistent reply keyboard.
 	tb.text(t, "/reset")
-	confirm = tb.expectLast(t, "Are you sure")
+	confirm = tb.expectLast(t, "Delete everything and start over")
 	tb.press(t, confirm.messageID, cbReset+"yes")
+	// Asked once more: the last step deletes.
+	if sure := tb.expectLast(t, "This is the last step"); !sure.hasButton(cbReset+"sure") || !sure.hasButton(cbReset+"no") {
+		t.Fatalf("second question = %v", sure.inlineData())
+	}
+	tb.press(t, confirm.messageID, cbReset+"sure")
 	done, ok := tb.api.find("All your data has been deleted")
 	if !ok {
 		t.Fatal("reset confirmation missing")
@@ -158,7 +164,7 @@ func TestResetDeclinedByCommandsKeepsWizard(t *testing.T) {
 
 	// /cancel pauses the wizard at the stashed step; /start resumes it.
 	tb.text(t, "/reset")
-	tb.expectLast(t, "Are you sure")
+	tb.expectLast(t, "Delete everything and start over")
 	tb.text(t, "/cancel")
 	tb.expectLast(t, "Setup paused")
 	if tb.state(t) != string(stOnbAddress) {
@@ -196,7 +202,7 @@ func TestResetDeclinedByCommandsKeepsWizard(t *testing.T) {
 	// A second /reset keeps the stash of the first; "No" resumes the step.
 	tb.text(t, "/reset")
 	tb.text(t, "/reset")
-	confirm := tb.expectLast(t, "Are you sure")
+	confirm := tb.expectLast(t, "Delete everything and start over")
 	tb.press(t, confirm.messageID, cbReset+"no")
 	expectAddressStep("second /reset + No")
 
@@ -274,7 +280,7 @@ func TestCallShortcuts(t *testing.T) {
 	if c.lang != domain.LangUK || c.chatID != 5 {
 		t.Errorf("newCall = lang %q chat %d", c.lang, c.chatID)
 	}
-	if got := c.t("core.cancel"); got != "Скасувати" {
+	if got := c.t("core.cancel"); got != "✖️ Скасувати" {
 		t.Errorf("c.t = %q", got)
 	}
 	if got := c.n("bot.scan.found", 5); got == "bot.scan.found" {

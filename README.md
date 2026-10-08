@@ -67,13 +67,23 @@ else is answered meanwhile).
 
 ## Commands
 
-The command menu of each person of the home follows their role and is
-published in their language (English, Ukrainian, Russian); anybody else sees
-`/start` only. The descriptions below are the English ones.
+Most of it is buttons: the menu at the bottom of the screen follows the
+role (the owner: 🏠 Home on the whole width, then 💸 Record payment ·
+🔢 Readings, 📊 Reports · 👥 People, ⚙️ Settings · ❓ Help; a helper the
+same without the people and the settings; a viewer 🏠 Home and ❓ Help).
+❓ Help explains the buttons of the role in a few lines, with ℹ️ About and
+the language a button away. Text the bot does not understand gets one line
+pointing at the menu, and a menu button pressed in the middle of a dialogue
+offers to drop it and go there. The "/" command menu is published in each
+person's language (English, Ukrainian, Russian) with the commands people
+use; `/current_month`, `/rescan`, `/reset` and `/about` answer when typed,
+and during the set-up it offers `/start`, `/language` and `/cancel` only.
+Anybody else sees `/start` only, and a stranger is told the bot is private
+in their Telegram language. The descriptions below are the English ones.
 
 | Command | Description |
 |---------|-------------|
-| `/start` | start / resume the setup wizard, or show the menu |
+| `/start` | the main menu (start or resume the setup wizard before that) |
 | `/status` | home status: internet, rent, the utilities of the previous month, meter readings and every inverter (grid, sun, battery, load, temperature), with a Refresh button |
 | `/pay` | record the rent (a rented home only), the utilities as one total, or a separate utility bill; a bill is for the month before its payment and in the household currency unless switched at the amount |
 | `/meters` | enter meter readings for the current month (or, one button away, the previous one); photos work here too |
@@ -83,10 +93,10 @@ published in their language (English, Ukrainian, Russian); anybody else sees
 | `/users` | the people of the home: invite somebody with a one-time link (administrator or observer, valid 1 hour, 1 day or 7 days), change a member's role, block or remove them, withdraw an unused link; also the 👥 button of the main menu (the owner's) and of `/settings` |
 | `/rescan` | rescan the network for inverters |
 | `/language` | change the interface language |
-| `/reset` | factory reset (with confirmation) |
+| `/reset` | factory reset (asked twice) |
 | `/cancel` | abort the current dialogue |
-| `/about` | the build that runs: its number, commit, date and who built it (a local or test build says so); also the ℹ️ button of the main menu |
-| `/help` | show the command overview |
+| `/about` | the build that runs: its number, commit, date and who built it (a local or test build says so); also the ℹ️ button of ❓ Help |
+| `/help` | how to use the bot: the buttons of your menu explained (also ❓ Help) |
 
 The bot is private and serves one home. Its first user is the superuser:
 everything, the settings and the people of the home included. The others

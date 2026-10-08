@@ -32,12 +32,23 @@ const (
 	cmdHelp         = "help"
 )
 
-// commandList is every command registered with Telegram; each has a
+// commandList is every command the bot answers; each has a
 // "bot.cmd.<name>" description in the catalogues.
 var commandList = []string{
 	cmdStart, cmdStatus, cmdPay, cmdMeters, cmdCurrentMonth, cmdReport,
 	cmdSettings, cmdUsers, cmdRescan, cmdLanguage, cmdReset, cmdCancel, cmdAbout, cmdHelp,
 }
+
+// publishedCommands are the commands of the "/" menu of Telegram, the ones
+// a person uses; the rest (/current_month, /rescan, /reset, /about) are
+// buttons of the menus and still answer when typed.
+var publishedCommands = []string{
+	cmdStart, cmdStatus, cmdPay, cmdMeters, cmdReport, cmdUsers, cmdSettings, cmdLanguage, cmdHelp, cmdCancel,
+}
+
+// wizardCommands are the commands of the "/" menu while the set-up runs:
+// the others would only say to finish it first.
+var wizardCommands = []string{cmdStart, cmdLanguage, cmdCancel}
 
 // Callback data prefixes owned by the Telegram layer (the shared ones live in
 // package domain). Every payload stays well under Telegram's 64-byte limit.
@@ -122,7 +133,7 @@ func (b *Bot) handleCommand(ctx context.Context, c *call) {
 	}
 	if active && cmd != cmdCancel && cmd != cmdReset {
 		if cmd != cmdStart {
-			b.replyT(ctx, c, "bot.dialog_active")
+			b.dialogBusy(ctx, c, cmd)
 			return
 		}
 		// Users press /start to "reset the conversation": drop the dialogue.
@@ -134,10 +145,9 @@ func (b *Bot) handleCommand(ctx context.Context, c *call) {
 
 	switch cmd {
 	case cmdStart:
-		b.replyT(ctx, c, "bot.welcome_back")
-		b.sendMenu(ctx, c)
+		b.replyMenu(ctx, c, b.t(c.lang, "bot.welcome_back"))
 	case cmdHelp:
-		b.sendMenu(ctx, c)
+		b.cmdHelp(ctx, c)
 	case cmdAbout:
 		b.cmdAbout(ctx, c)
 	case cmdCancel:
@@ -163,8 +173,7 @@ func (b *Bot) handleCommand(ctx context.Context, c *call) {
 	case cmdReset:
 		b.cmdReset(ctx, c)
 	default:
-		b.replyT(ctx, c, "bot.unknown_command")
-		b.sendMenu(ctx, c)
+		b.replyMenu(ctx, c, b.t(c.lang, "bot.unknown_command"))
 	}
 }
 
@@ -240,7 +249,11 @@ func (b *Bot) cbLanguage(ctx context.Context, c *call, code string) {
 	b.answer(ctx, c, "", false)
 	// The command menu of this chat follows the chosen language regardless
 	// of the Telegram client locale.
-	b.setChatCommands(ctx, c.chatID, lang, c.actor.Role)
+	if c.actor.Onboarded {
+		b.setChatCommands(ctx, c.chatID, lang, c.actor.Role)
+	} else {
+		b.setWizardCommands(ctx, c.chatID, lang)
+	}
 	if !c.actor.Onboarded {
 		b.edit(ctx, c, b.t(lang, "bot.lang.changed"), nil)
 		// Continue the wizard in the new language.
@@ -286,8 +299,17 @@ func (b *Bot) dropChatCommands(ctx context.Context, chatID int64) {
 
 // setChatCommands publishes the commands of role to one chat, in lang.
 func (b *Bot) setChatCommands(ctx context.Context, chatID int64, lang domain.Language, role domain.Role) {
-	cmds := make([]models.BotCommand, 0, len(commandList))
-	for _, cmd := range commandsFor(role) {
+	b.publishCommands(ctx, chatID, lang, commandsFor(role))
+}
+
+// setWizardCommands publishes the commands of the set-up to one chat.
+func (b *Bot) setWizardCommands(ctx context.Context, chatID int64, lang domain.Language) {
+	b.publishCommands(ctx, chatID, lang, wizardCommands)
+}
+
+func (b *Bot) publishCommands(ctx context.Context, chatID int64, lang domain.Language, list []string) {
+	cmds := make([]models.BotCommand, 0, len(list))
+	for _, cmd := range list {
 		cmds = append(cmds, models.BotCommand{Command: cmd, Description: b.t(lang, "bot.cmd."+cmd)})
 	}
 	if _, err := b.api.SetMyCommands(ctx, &bot.SetMyCommandsParams{
@@ -352,9 +374,10 @@ func (b *Bot) cmdReset(ctx context.Context, c *call) {
 	if names := b.memberNames(ctx, c); names != "" {
 		text += "\n\n" + b.t(c.lang, "bot.reset.members", map[string]any{"Names": names})
 	}
+	// The safe answer first, the one that deletes named in full.
 	b.reply(ctx, c, text, keyboard(
-		[]models.InlineKeyboardButton{btn(b.t(c.lang, "bot.reset.btn_yes"), cbReset+"yes")},
-		[]models.InlineKeyboardButton{btn(b.t(c.lang, "core.cancel"), cbReset+"no")},
+		row(btn(b.t(c.lang, "bot.reset.btn_keep"), cbReset+"no")),
+		row(btn(b.t(c.lang, "bot.reset.btn_yes"), cbReset+"yes")),
 	))
 }
 
@@ -367,9 +390,19 @@ func (b *Bot) resetConfirm(ctx context.Context, c *call, s *fsm.Session, ev fsm.
 		b.replyT(ctx, c, "core.invalid_choice")
 		return s.State, nil
 	}
-	if strings.TrimPrefix(ev.Data, cbReset) != "yes" {
+	answer := strings.TrimPrefix(ev.Data, cbReset)
+	if answer == "yes" {
+		// Once more, the last step.
 		b.answer(ctx, c, "", false)
-		b.edit(ctx, c, b.t(c.lang, "core.cancelled"), nil)
+		b.edit(ctx, c, b.t(c.lang, "bot.reset.sure"), keyboard(
+			row(btn(b.t(c.lang, "bot.reset.btn_keep"), cbReset+"no")),
+			row(btn(b.t(c.lang, "bot.reset.btn_sure"), cbReset+"sure")),
+		))
+		return s.State, nil
+	}
+	if answer != "sure" {
+		b.answer(ctx, c, "", false)
+		b.edit(ctx, c, b.t(c.lang, "bot.reset.kept"), nil)
 		if step, data, ok := wizardStep(s); ok {
 			// Resume the wizard where /reset interrupted it.
 			s.Data = data

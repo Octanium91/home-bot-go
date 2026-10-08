@@ -3,7 +3,6 @@ package telegram
 import (
 	"context"
 	"errors"
-	"fmt"
 	"runtime/debug"
 	"strings"
 
@@ -343,7 +342,12 @@ func (b *Bot) refuse(ctx context.Context, in input, err error) {
 		id = "core.error_generic"
 		b.log.Error("telegram: let a user in", "telegram_id", in.from.ID, "err", err)
 	}
-	text := b.t(domain.LangEN, id)
+	// The bot does not know them: their Telegram language, English else.
+	lang := domain.LangEN
+	if l, ok := domain.ParseLanguage(in.from.LanguageCode); ok {
+		lang = l
+	}
+	text := b.t(lang, id)
 	if in.kind == inputCallback {
 		// Answer the query or the client keeps the button's spinner running.
 		b.answerCallback(ctx, in.callbackID, text, true)
@@ -415,7 +419,7 @@ func (b *Bot) route(ctx context.Context, c *call) {
 	case inputPhoto:
 		b.handlePhoto(ctx, c)
 	default:
-		b.sendMenu(ctx, c)
+		b.fallback(ctx, c)
 	}
 }
 
@@ -490,7 +494,11 @@ func (b *Bot) reportError(ctx context.Context, c *call, err error) {
 	} else {
 		b.log.Error("telegram: handler error", "user", c.home.ID, "err", err)
 	}
-	b.answer(ctx, c, msg, false)
+	// One channel: a pop-up for a button, a message for typed input.
+	if c.in.kind == inputCallback {
+		b.answer(ctx, c, msg, true)
+		return
+	}
 	b.reply(ctx, c, msg, nil)
 }
 
@@ -515,24 +523,3 @@ func (b *Bot) handleGlobalCallback(ctx context.Context, c *call) bool {
 }
 
 // sendMenu answers free text outside a dialogue with the command overview
-// and (re)attaches the reply-keyboard main menu.
-func (b *Bot) sendMenu(ctx context.Context, c *call) {
-	if _, err := b.sendMarkup(ctx, c.chatID, b.helpText(c.lang, c.actor.Role), b.mainMenu(c.lang, c.actor.Role)); err != nil {
-		b.log.Warn("telegram: send menu failed", "chat", c.chatID, "err", err)
-	}
-}
-
-// helpText renders the overview of the commands of role.
-func (b *Bot) helpText(lang domain.Language, role domain.Role) string {
-	var sb strings.Builder
-	sb.WriteString(b.t(lang, "bot.help.title"))
-	sb.WriteString("\n\n")
-	for _, cmd := range commandsFor(role) {
-		fmt.Fprintf(&sb, "/%s — %s\n", cmd, b.t(lang, "bot.cmd."+cmd))
-	}
-	if role.Records() {
-		sb.WriteString("\n")
-		sb.WriteString(b.t(lang, "bot.help.photo"))
-	}
-	return strings.TrimRight(sb.String(), "\n")
-}

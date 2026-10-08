@@ -494,12 +494,12 @@ func TestResetRestartsWizard(t *testing.T) {
 	oldID := tb.user(t).ID
 
 	tb.text(t, "/reset")
-	confirm := tb.expectLast(t, "Are you sure")
+	confirm := tb.expectLast(t, "Delete everything and start over")
 	if !confirm.hasButton(cbReset+"yes") || !confirm.hasButton(cbReset+"no") {
 		t.Fatalf("confirm buttons = %v", confirm.inlineData())
 	}
 	tb.press(t, confirm.messageID, cbReset+"no")
-	tb.expectLast(t, "Cancelled")
+	tb.expectLast(t, "Nothing was deleted")
 	if !tb.user(t).Onboarded || tb.state(t) != "" {
 		t.Fatal("declining must keep the account")
 	}
@@ -507,6 +507,7 @@ func TestResetRestartsWizard(t *testing.T) {
 	tb.text(t, "/reset")
 	confirm = tb.api.last()
 	tb.press(t, confirm.messageID, cbReset+"yes")
+	tb.press(t, confirm.messageID, cbReset+"sure")
 	if _, ok := tb.api.find("All your data has been deleted"); !ok {
 		t.Error("reset confirmation missing")
 	}

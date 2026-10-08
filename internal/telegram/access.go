@@ -56,10 +56,10 @@ func allows(role domain.Role, p permission) bool {
 // may reports whether the actor of the call may do what p asks for.
 func (c *call) may(p permission) bool { return allows(c.actor.Role, p) }
 
-// commandsFor lists the commands of role, in commandList order.
+// commandsFor lists the published commands of role, in their order.
 func commandsFor(role domain.Role) []string {
-	out := make([]string, 0, len(commandList))
-	for _, cmd := range commandList {
+	out := make([]string, 0, len(publishedCommands))
+	for _, cmd := range publishedCommands {
 		if allows(role, commandPerms[cmd]) {
 			out = append(out, cmd)
 		}
@@ -88,7 +88,7 @@ func roleIcon(r domain.Role) string {
 	case domain.RoleSuperuser:
 		return "👑"
 	case domain.RoleAdmin:
-		return "🛠"
+		return "🧾"
 	}
 	return "👁"
 }

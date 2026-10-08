@@ -152,7 +152,12 @@ func (w *wizard) next(ctx context.Context, c *call, s *fsm.Session, state fsm.St
 
 // repeat answers an unexpected input by repeating the current prompt.
 func (w *wizard) repeat(ctx context.Context, c *call, s *fsm.Session) (fsm.State, error) {
-	w.answer(ctx, c, w.t(c.lang, "core.invalid_choice"), false)
+	if c.in.kind == inputCallback {
+		w.answer(ctx, c, w.t(c.lang, "core.invalid_choice"), false)
+	} else {
+		// Text where the step wants a button: say so, then ask again.
+		w.replyT(ctx, c, "core.use_buttons")
+	}
 	w.prompt(ctx, c, s, s.State)
 	return s.State, nil
 }
@@ -171,7 +176,7 @@ func (w *wizard) stLanguage(ctx context.Context, c *call, s *fsm.Session, ev fsm
 		return s.State, err
 	}
 	c.lang = lang
-	w.setChatCommands(ctx, c.chatID, lang, c.actor.Role)
+	w.setWizardCommands(ctx, c.chatID, lang)
 	w.answer(ctx, c, "", false)
 	w.edit(ctx, c, w.t(lang, "bot.onb.lang_set"), nil)
 	return w.next(ctx, c, s, stOnbCity)
@@ -458,6 +463,7 @@ func (b *Bot) finishOnboarding(ctx context.Context, c *call) error {
 		b.log.Warn("telegram: monitor reload after onboarding", "user", c.home.ID, "err", err)
 	}
 	b.log.Info("telegram: onboarding completed", "user", c.home.ID)
+	b.setChatCommands(ctx, c.chatID, c.lang, c.actor.Role)
 	if _, err := b.sendMarkup(ctx, c.chatID, b.t(c.lang, "bot.onb.done"), b.mainMenu(c.lang, c.actor.Role)); err != nil {
 		b.log.Warn("telegram: send onboarding done", "chat", c.chatID, "err", err)
 	}

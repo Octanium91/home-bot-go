@@ -73,6 +73,13 @@ type Config struct {
 	DefaultTimezone string
 	// LogLevel is debug|info|warn|error.
 	LogLevel string
+
+	// MenuSent is the main menu the people were sent last, the keys of its
+	// buttons by role, and MenuLabels a digest of its labels in every
+	// language: a build whose menu differs sends everybody the new one
+	// (Telegram keeps a reply keyboard until the bot sends another).
+	MenuSent   map[string][]string
+	MenuLabels string
 }
 
 // Defaults returns the configuration of a bot nobody has set up yet (no
@@ -146,6 +153,13 @@ func (c Config) Validate() error {
 func (c Config) clone() Config {
 	c.ScanSubnets = slices.Clone(c.ScanSubnets)
 	c.ScanPorts = slices.Clone(c.ScanPorts)
+	if c.MenuSent != nil {
+		menu := make(map[string][]string, len(c.MenuSent))
+		for role, keys := range c.MenuSent {
+			menu[role] = slices.Clone(keys)
+		}
+		c.MenuSent = menu
+	}
 	return c
 }
 
@@ -279,6 +293,9 @@ type file struct {
 	InverterProlongedDuration string   `json:"inverter_prolonged_duration,omitempty"`
 	DefaultTimezone           string   `json:"default_timezone,omitempty"`
 	LogLevel                  string   `json:"log_level,omitempty"`
+
+	MenuSent   map[string][]string `json:"menu_sent,omitempty"`
+	MenuLabels string              `json:"menu_labels,omitempty"`
 }
 
 func toFile(c Config) file {
@@ -288,6 +305,7 @@ func toFile(c Config) file {
 		ScanTimeout: c.ScanTimeout.String(), ScanConcurrency: c.ScanConcurrency,
 		InverterPollInterval: c.InverterPollInterval.String(), InverterProlongedDuration: c.InverterProlongedDuration.String(),
 		DefaultTimezone: c.DefaultTimezone, LogLevel: c.LogLevel,
+		MenuSent: c.MenuSent, MenuLabels: c.MenuLabels,
 	}
 }
 
@@ -323,6 +341,7 @@ func fromFile(f file) (Config, error) {
 	if f.LogLevel != "" {
 		c.LogLevel = strings.ToLower(f.LogLevel)
 	}
+	c.MenuSent, c.MenuLabels = f.MenuSent, f.MenuLabels
 	if err := errors.Join(errs...); err != nil {
 		return c, err
 	}

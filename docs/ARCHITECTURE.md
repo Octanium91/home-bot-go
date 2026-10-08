@@ -493,6 +493,7 @@ container (the `botdata` volume; `-settings` elsewhere):
 | `inverter_prolonged_duration` | `2m` | 🛠 Bot → 🌡 |
 | `default_timezone` | `Europe/Kyiv` | 🛠 Bot → 🕐 |
 | `log_level` | `info` | 🛠 Bot → 📝 |
+| `menu_sent`, `menu_labels` | noted by the bot | — (the main menu sent last: a build whose menu differs sends every active person the new reply keyboard once, naming the new buttons; Telegram keeps a keyboard until the bot sends another) |
 
 A missing file is a bot nobody has set up; a file that does not parse or
 holds a wrong value (a duration without a unit, a port out of range, an
@@ -671,7 +672,7 @@ buttons are refused), and the notifications kept while Telegram was
 unreachable are delivered only to the active people of a home, the
 reminders only to those who still record.
 
-**Roles** (`domain.Role`):
+**Roles** (`domain.Role`; people see them as owner / helper / viewer):
 
 | Role | Can | Cannot |
 |------|-----|--------|
@@ -685,7 +686,16 @@ the chat's command list show only what the role may use, and the status
 hides the money and the settings buttons accordingly. The menu of a chat
 without one of its own is `/start` only: a stranger can do nothing else,
 and a member who is blocked or removed loses the chat's menu and gets that
-one.
+one. The "/" menu of a member lists the commands people use
+(`publishedCommands`; `/current_month`, `/rescan`, `/reset`, `/about` are
+menu buttons and still answer when typed), `/start`, `/language` and
+`/cancel` while the set-up runs. Navigation (`nav.go`): ❓ Help explains the
+buttons of the role (`helpScreen`, with About and the language), text the
+bot does not understand gets `bot.fallback` with the menu (a number:
+`bot.fallback_number`), a command or menu button in the middle of a
+dialogue answers `bot.dialog_active` with `dlg:go:<command>`, which drops
+the dialogue and runs the command. `/reset` asks twice, the safe button
+first. A stranger's refusal is in their Telegram language.
 
 **Invitations.** `/users` (the 👥 button of the owner's main menu and of
 `/settings`) → ➕ → the role → how long the link works (1 hour,

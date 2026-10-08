@@ -19,7 +19,8 @@ const (
 	markOn = "✅"
 	// journalMark marks the alerts a solar station journals only.
 	journalMark = "📓"
-	markOff     = "❌"
+	// markOff is a box, not ❌: a cross reads as an error or a deletion.
+	markOff = "⬜"
 )
 
 // row builds one keyboard row.
@@ -44,7 +45,7 @@ func onOff(on bool) string {
 	return markOff
 }
 
-// toggleButton renders "✅ label" / "❌ label" with the given callback data.
+// toggleButton renders "✅ label" / "⬜ label" with the given callback data.
 func toggleButton(on bool, label, data string) models.InlineKeyboardButton {
 	return btn(onOff(on)+" "+label, data)
 }
@@ -114,50 +115,87 @@ func (b *Bot) alertsKeyboard(lang domain.Language, alerts map[domain.EventType]b
 // --- reply keyboard main menu ------------------------------------------------
 
 // menuEntry maps a main-menu label ("bot.menu.<key>") to the command it
-// triggers. The order is the layout order of the keyboard.
+// triggers. The order is the layout order of the keyboard; a wide entry
+// takes a row of its own, the others go two per row.
 type menuEntry struct {
-	key string
-	cmd string
+	key  string
+	cmd  string
+	wide bool
 }
 
-// menuEntries is the main menu; the reply keyboard shows two per row.
+// menuEntries is the main menu. The home comes first, on the whole width;
+// the owner's menu is
+//
+//	[🏠 Дом]
+//	[💸 Записать оплату] [🔢 Показания]
+//	[📊 Отчёты]          [👥 Люди]
+//	[⚙️ Настройки]       [❓ Помощь]
+//
+// and every role sees the entries its commands allow (an observer: the
+// home and the help).
 var menuEntries = []menuEntry{
-	{"status", cmdStatus},
-	{"pay", cmdPay},
-	{"meters", cmdMeters},
-	{"reports", cmdReport},
-	{"settings", cmdSettings},
-	{"users", cmdUsers},
-	{"about", cmdAbout},
+	{key: "status", cmd: cmdStatus, wide: true},
+	{key: "pay", cmd: cmdPay},
+	{key: "meters", cmd: cmdMeters},
+	{key: "reports", cmd: cmdReport},
+	{key: "users", cmd: cmdUsers},
+	{key: "settings", cmd: cmdSettings},
+	{key: "help", cmd: cmdHelp},
+}
+
+// legacyMenuLabels are the labels of earlier builds that keyboards kept by
+// Telegram may still send (menu_refresh.go sends the new ones): they still
+// work.
+var legacyMenuLabels = map[string]string{
+	"⚡ status": cmdStatus, "⚡ стан": cmdStatus, "⚡ состояние": cmdStatus,
+	"💸 pay": cmdPay, "💸 оплата": cmdPay,
+	"🔢 meters": cmdMeters, "🔢 лічильники": cmdMeters, "🔢 счётчики": cmdMeters,
+	"ℹ️ about": cmdAbout, "ℹ️ про бота": cmdAbout, "ℹ️ о боте": cmdAbout,
 }
 
 // mainMenu builds the persistent reply keyboard of role with localized
-// labels: the entries whose commands the role may use.
+// labels: the entries whose commands the role may use, with a hint in the
+// input field.
 func (b *Bot) mainMenu(lang domain.Language, role domain.Role) *models.ReplyKeyboardMarkup {
 	var rows [][]models.KeyboardButton
 	var cur []models.KeyboardButton
-	for _, e := range menuEntries {
-		if !allows(role, commandPerms[e.cmd]) {
-			continue
-		}
-		cur = append(cur, models.KeyboardButton{Text: b.t(lang, "bot.menu."+e.key)})
-		if len(cur) == 2 {
+	flush := func() {
+		if len(cur) > 0 {
 			rows = append(rows, cur)
 			cur = nil
 		}
 	}
-	if len(cur) > 0 {
-		rows = append(rows, cur)
+	for _, e := range menuEntries {
+		if !allows(role, commandPerms[e.cmd]) {
+			continue
+		}
+		label := models.KeyboardButton{Text: b.t(lang, "bot.menu."+e.key)}
+		if e.wide {
+			flush()
+			rows = append(rows, []models.KeyboardButton{label})
+			continue
+		}
+		cur = append(cur, label)
+		if len(cur) == 2 {
+			flush()
+		}
+	}
+	flush()
+	placeholder := "bot.menu.placeholder_view"
+	if role.Records() {
+		placeholder = "bot.menu.placeholder"
 	}
 	return &models.ReplyKeyboardMarkup{
-		Keyboard:       rows,
-		ResizeKeyboard: true,
-		IsPersistent:   true,
+		Keyboard:              rows,
+		ResizeKeyboard:        true,
+		IsPersistent:          true,
+		InputFieldPlaceholder: b.t(lang, placeholder),
 	}
 }
 
 // menuCommand maps the text of a pressed main-menu button (in any supported
-// language) to its command. ok is false for ordinary text.
+// language, an earlier build's label too) to its command. ok is false for
+// ordinary text.
 func (b *Bot) menuCommand(text string) (cmd string, ok bool) {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -170,7 +208,19 @@ func (b *Bot) menuCommand(text string) (cmd string, ok bool) {
 			}
 		}
 	}
-	return "", false
+	cmd, ok = legacyMenuLabels[strings.ToLower(text)]
+	return cmd, ok
+}
+
+// menuLabel is the label of the menu entry of cmd ("" when the menu has
+// none).
+func (b *Bot) menuLabel(lang domain.Language, cmd string) string {
+	for _, e := range menuEntries {
+		if e.cmd == cmd {
+			return b.t(lang, "bot.menu."+e.key)
+		}
+	}
+	return ""
 }
 
 // removeKeyboard hides the reply keyboard (used after /reset).

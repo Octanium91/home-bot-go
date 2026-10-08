@@ -101,20 +101,20 @@ func (tb *testBot) join(t *testing.T, p person, token string) *domain.User {
 }
 
 // TestPrivateBot: nobody gets in without an invitation, and is told so in
-// English whatever their language; a link that does not work says so.
+// their Telegram language; a link that does not work says so.
 func TestPrivateBot(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
 	tb.send(t, ivan, "/start")
-	if m := tb.lastTo(t, ivan.id); !strings.HasPrefix(m.text, "🔒 This bot is private") {
+	if m := tb.lastTo(t, ivan.id); !strings.HasPrefix(m.text, "🔒 Це особистий бот") {
 		t.Errorf("stranger = %q", m.text)
 	}
 	tb.send(t, ivan, "/start not-a-token")
-	if m := tb.lastTo(t, ivan.id); !strings.Contains(m.text, "This invitation link does not work") {
+	if m := tb.lastTo(t, ivan.id); !strings.Contains(m.text, "Це посилання-запрошення не діє") {
 		t.Errorf("wrong link = %q", m.text)
 	}
 	tb.tap(t, ivan, 1, cbSet+"menu")
-	if got := tb.lastAnswer(); !strings.Contains(got, "This bot is private") {
+	if got := tb.lastAnswer(); !strings.Contains(got, "Це особистий бот") {
 		t.Errorf("button of a stranger = %q", got)
 	}
 	if _, err := tb.deps.Repos.Users.GetByTelegramID(context.Background(), ivan.id); err == nil {
@@ -139,24 +139,24 @@ func TestInvitationJoinsTheHome(t *testing.T) {
 		t.Fatalf("member = %+v", member)
 	}
 	welcome := tb.lastTo(t, ivan.id)
-	if !strings.Contains(welcome.text, "Ласкаво просимо в дім! Ваша роль: адміністратор") ||
-		strings.Contains(welcome.text, "/settings") || !strings.Contains(welcome.text, "/pay") {
+	if !strings.Contains(welcome.text, "Ласкаво просимо! Вас запросив(ла)") ||
+		!strings.Contains(welcome.text, "Ви записуєте оплати") || strings.Contains(welcome.text, "/settings") {
 		t.Errorf("welcome =\n%s", welcome.text)
 	}
 	if kb, ok := welcome.markup.(*models.ReplyKeyboardMarkup); !ok || strings.Contains(fmt.Sprint(kb.Keyboard), "Налаштування") {
 		t.Errorf("menu of an administrator = %+v", welcome.markup)
 	}
-	if m := tb.lastTo(t, tgChat); m.text != "👋 New in the home: Ivan (administrator)." {
+	if m := tb.lastTo(t, tgChat); m.text != "👋 New in the home: Ivan (helper)." {
 		t.Errorf("superuser told = %q", m.text)
 	}
 
 	tb.send(t, olga, "/start "+token)
-	if m := tb.lastTo(t, olga.id); !strings.Contains(m.text, "This invitation link does not work") {
+	if m := tb.lastTo(t, olga.id); !strings.Contains(m.text, "invitation link does not work") {
 		t.Errorf("a used link = %q", m.text)
 	}
 	tb.text(t, "/users")
 	list := tb.expectLast(t, "👑")
-	if !strings.Contains(list.text, "🛠 Ivan — administrator") || !list.hasButton(cbUsers+fmt.Sprintf("m:%d", member.ID)) {
+	if !strings.Contains(list.text, "🧾 Ivan — helper") || !list.hasButton(cbUsers+fmt.Sprintf("m:%d", member.ID)) {
 		t.Errorf("people = %q %v", list.text, list.inlineData())
 	}
 }
@@ -178,7 +178,7 @@ func TestObserverReadsOnly(t *testing.T) {
 	}
 	for _, cmd := range []string{"/pay", "/meters", "/current_month", "/report", "/settings", "/users", "/reset", "/rescan"} {
 		tb.send(t, olga, cmd)
-		if m := tb.lastTo(t, olga.id); !strings.Contains(m.text, "Not available for your role (observer)") {
+		if m := tb.lastTo(t, olga.id); !strings.Contains(m.text, "Not available for your role (viewer)") {
 			t.Errorf("%s = %q", cmd, m.text)
 		}
 	}
@@ -205,7 +205,7 @@ func TestObserverReadsOnly(t *testing.T) {
 		t.Error("an observer's photo must not be stored")
 	}
 	tb.send(t, olga, "/help")
-	if m := tb.lastTo(t, olga.id); strings.Contains(m.text, "/pay") || !strings.Contains(m.text, "/status") || strings.Contains(m.text, "photos of the meters") {
+	if m := tb.lastTo(t, olga.id); strings.Contains(m.text, "Record payment") || !strings.Contains(m.text, "🏠 Home") || !strings.Contains(m.text, "inverter alerts") {
 		t.Errorf("observer help =\n%s", m.text)
 	}
 }
@@ -219,7 +219,7 @@ func TestAdministratorRecords(t *testing.T) {
 	owner := tb.user(t)
 
 	tb.send(t, olga, "/settings")
-	if m := tb.lastTo(t, olga.id); !strings.Contains(m.text, "Not available for your role (administrator)") {
+	if m := tb.lastTo(t, olga.id); !strings.Contains(m.text, "Not available for your role (helper)") {
 		t.Errorf("settings of an administrator = %q", m.text)
 	}
 	tb.send(t, olga, "/pay")
@@ -266,7 +266,7 @@ func TestSuperuserManagesMembers(t *testing.T) {
 	menu := tb.expectLast(t, "People of the home")
 	tb.press(t, menu.messageID, cbUsers+"m:"+id)
 	card := tb.expectLast(t, "Ivan")
-	if !strings.Contains(card.text, "Role: administrator") || !card.hasButton(cbUsers+"role:"+id+":observer") {
+	if !strings.Contains(card.text, "Role: helper") || !card.hasButton(cbUsers+"role:"+id+":observer") {
 		t.Fatalf("card = %q %v", card.text, card.inlineData())
 	}
 	tb.press(t, menu.messageID, cbUsers+"role:"+id+":observer")
@@ -289,7 +289,7 @@ func TestSuperuserManagesMembers(t *testing.T) {
 		t.Errorf("a blocked member keeps the menu %v", cmds)
 	}
 	tb.send(t, ivan, "/status")
-	if m := tb.lastTo(t, ivan.id); !strings.HasPrefix(m.text, "🔒 This bot is private") {
+	if m := tb.lastTo(t, ivan.id); !strings.HasPrefix(m.text, "🔒 Це особистий бот") {
 		t.Errorf("a blocked member = %q", m.text)
 	}
 	tb.press(t, menu.messageID, cbUsers+"unblock:"+id)
@@ -311,7 +311,7 @@ func TestSuperuserManagesMembers(t *testing.T) {
 		t.Errorf("a removed member keeps the menu %v", cmds)
 	}
 	tb.send(t, ivan, "/status")
-	if m := tb.lastTo(t, ivan.id); !strings.HasPrefix(m.text, "🔒 This bot is private") {
+	if m := tb.lastTo(t, ivan.id); !strings.HasPrefix(m.text, "🔒 Це особистий бот") {
 		t.Errorf("a removed member = %q", m.text)
 	}
 	tb.text(t, "/current_month")
@@ -342,13 +342,13 @@ func TestWithdrawnInvitation(t *testing.T) {
 	}
 	tb.press(t, menu.messageID, cbUsers+"links")
 	links := tb.expectLast(t, "Unused invitation links")
-	if !strings.Contains(links.text, "1. observer, valid until") {
+	if !strings.Contains(links.text, "1. viewer, valid until") {
 		t.Errorf("links = %q", links.text)
 	}
 	tb.press(t, menu.messageID, cbUsers+"revoke:1")
 	tb.expectLast(t, "There are none.")
 	tb.send(t, olga, "/start "+token)
-	if m := tb.lastTo(t, olga.id); !strings.Contains(m.text, "This invitation link does not work") {
+	if m := tb.lastTo(t, olga.id); !strings.Contains(m.text, "invitation link does not work") {
 		t.Errorf("a withdrawn link = %q", m.text)
 	}
 }
@@ -367,7 +367,7 @@ func TestDemotedMemberLosesTheDialogue(t *testing.T) {
 		t.Fatal(err)
 	}
 	tb.send(t, olga, "320")
-	if m := tb.lastTo(t, olga.id); !strings.Contains(m.text, "Not available for your role (observer)") {
+	if m := tb.lastTo(t, olga.id); !strings.Contains(m.text, "Not available for your role (viewer)") {
 		t.Errorf("step after the demotion = %q", m.text)
 	}
 	if len(tb.payments(t)) != 0 {
@@ -417,6 +417,7 @@ func TestResetTellsTheMembers(t *testing.T) {
 	tb.text(t, "/reset")
 	confirm := tb.expectLast(t, "The people of the home lose their access too: Ivan.")
 	tb.press(t, confirm.messageID, cbReset+"yes")
+	tb.press(t, confirm.messageID, cbReset+"sure")
 	if m := tb.lastTo(t, ivan.id); !strings.Contains(m.text, "Вас більше немає в домі") {
 		t.Errorf("the member after the reset = %q", m.text)
 	}
@@ -424,7 +425,7 @@ func TestResetTellsTheMembers(t *testing.T) {
 		t.Errorf("the member keeps the menu %v", cmds)
 	}
 	tb.send(t, ivan, "/status")
-	if m := tb.lastTo(t, ivan.id); !strings.HasPrefix(m.text, "🔒 This bot is private") {
+	if m := tb.lastTo(t, ivan.id); !strings.HasPrefix(m.text, "🔒 Це особистий бот") {
 		t.Errorf("the member after the reset = %q", m.text)
 	}
 }

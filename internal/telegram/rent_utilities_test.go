@@ -90,7 +90,7 @@ func TestOnboardingOwnedHome(t *testing.T) {
 	for _, m := range domain.MeterTypes {
 		tb.press(t, meters.messageID, cbOnbMtr+string(m))
 	}
-	if got := tb.buttonText(t, meters, cbOnbMtr+"gas"); got != "❌ 🔥 Gas" {
+	if got := tb.buttonText(t, meters, cbOnbMtr+"gas"); got != "⬜ 🔥 Gas" {
 		t.Errorf("gas toggle after the press = %q", got)
 	}
 	tb.press(t, meters.messageID, cbOnbMtr+"done")
@@ -159,7 +159,7 @@ func TestOnboardingMeterPicks(t *testing.T) {
 	}
 	tb.text(t, "hello")
 	again := tb.expectLast(t, "Which meters does your home have?")
-	if got := tb.buttonText(t, again, cbOnbMtr+"heating"); got != "❌ 🌡 Heating" {
+	if got := tb.buttonText(t, again, cbOnbMtr+"heating"); got != "⬜ 🌡 Heating" {
 		t.Errorf("repeated prompt lost the picks: heating = %q", got)
 	}
 	tb.press(t, again.messageID, cbOnbMtr+"done")
@@ -335,7 +335,7 @@ func TestUtilitiesSwitch(t *testing.T) {
 	tb.text(t, "/settings")
 	menu := tb.expectLast(t, "🧾 Utilities in the home status: ✅")
 	tb.press(t, menu.messageID, cbSet+"utilities")
-	tb.expectLast(t, "🧾 Utilities in the home status: ❌")
+	tb.expectLast(t, "🧾 Utilities in the home status: ⬜")
 	tb.text(t, "/status")
 	if got := tb.api.last().text; strings.Contains(got, "Utilities") {
 		t.Errorf("status without the utilities:\n%s", got)

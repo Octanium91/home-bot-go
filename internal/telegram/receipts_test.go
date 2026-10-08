@@ -610,7 +610,9 @@ func TestPhotoReceiptEditWhileReadingAgain(t *testing.T) {
 	note := tb.api.last()
 	tb.press(t, card.messageID, photoData("gemini", p.ID))
 	tb.press(t, note.messageID, cbPay+"note:skip")
-	tb.expectLast(t, "being read again")
+	if got := tb.lastAnswer(); !strings.Contains(got, "being read again") {
+		t.Errorf("answer = %q", got)
+	}
 	if tb.state(t) != string(stBillNote) || len(tb.payments(t)) != 0 {
 		t.Fatalf("state %q, %d payments", tb.state(t), len(tb.payments(t)))
 	}

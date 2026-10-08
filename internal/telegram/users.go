@@ -353,8 +353,8 @@ func (b *Bot) welcomeMember(ctx context.Context, c *call) {
 	role := c.actor.Role
 	b.setChatCommands(ctx, c.chatID, c.lang, role)
 	text := b.t(c.lang, "bot.members.welcome", map[string]any{
-		"Role": b.roleName(c.lang, role), "Hint": b.t(c.lang, "bot.members.role_hint."+string(role)),
-	}) + "\n\n" + b.helpText(c.lang, role)
+		"Owner": c.home.DisplayName(), "YouCan": b.t(c.lang, "bot.members.you_can."+string(role)),
+	})
 	if _, err := b.sendMarkup(ctx, c.chatID, text, b.mainMenu(c.lang, role)); err != nil {
 		b.log.Warn("telegram: welcome a member", "member", c.actor.ID, "err", err)
 	}

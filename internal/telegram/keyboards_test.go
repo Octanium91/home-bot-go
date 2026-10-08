@@ -98,7 +98,7 @@ func TestPickers(t *testing.T) {
 	if len(proto.InlineKeyboard) != 3 || proto.InlineKeyboard[1][0].CallbackData != "pr:solarman_v5" || proto.InlineKeyboard[2][0].CallbackData != "back" {
 		t.Errorf("protocol keyboard = %+v", proto.InlineKeyboard)
 	}
-	if c := tb.cancelRow(domain.LangEN, "set:cancel"); c[0].Text != "Cancel" {
+	if c := tb.cancelRow(domain.LangEN, "set:cancel"); c[0].Text != "✖️ Cancel" {
 		t.Errorf("cancel row = %+v", c)
 	}
 }

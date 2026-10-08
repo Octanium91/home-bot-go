@@ -155,7 +155,7 @@ func TestRentReminderButtons(t *testing.T) {
 
 	// Malformed payloads are refused politely.
 	tb.press(t, reminder.messageID, domain.CBRentPaid+"garbage")
-	if got := tb.lastAnswer(); !strings.Contains(got, "pick one of the options") {
+	if got := tb.lastAnswer(); !strings.Contains(got, "pick one") {
 		t.Errorf("garbage answer = %q", got)
 	}
 }

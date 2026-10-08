@@ -97,6 +97,8 @@ func (b *Bot) registerCallbacks() {
 	b.callbacks.add(cbUsers, b.cbUsers, permConfigure, false)
 	b.callbacks.add(cbReport, b.cbReport, permRecord, false)
 	b.callbacks.add(cbHomePrefix, b.cbHome, permAll, false)
+	b.callbacks.add(cbHelp, b.cbHelpButton, permAll, false)
+	b.callbacks.add(cbDialog, b.cbDialogSwitch, permAll, false)
 
 	// Registration point for the finance handlers (pay:, mtr:, ocr:, ...).
 	b.registerFinanceCallbacks()
