@@ -65,7 +65,7 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 | `dialog_states` | persisted FSM session (`state`, `data JSONB`) — the "onboarding params" while the wizard runs |
 | `payments` | rent payments and utility bills; `period` = first day of covered month; `created_by` who recorded it |
 | `meter_readings` | one row per meter per period; `submitted_at` set on confirmation (`submitted_by` who confirmed); `created_by` who recorded it |
-| `photos` | every photo sent to the bot with its downloaded copy, the queue of the background reader (`status`, `retry_at`, `attempts`), the value or the receipt (`receipt JSONB`) read and by whom, whether its card still has to reach the user (`card_pending`), its album (`group_id`, `lead_id`: the photo whose card carries the album's receipt), the reading recorded from it (§6); the copy goes once the photo is recorded, and with the journal after `history_months` |
+| `photos` | every photo sent to the bot with its downloaded copy, the queue of the background reader (`status`, `retry_at`, `attempts`), the value or the receipt (`receipt JSONB`) read and by whom, whether its card still has to reach the user (`card_pending`), its album (`group_id`, `lead_id`: the photo whose card carries the album's receipt), the reading recorded from it, when its card waiting for a check was last brought back (`nudged_at`, `nudges`, migration 00012) (§6); the copy goes once the photo is recorded, and with the journal after `history_months` |
 | `reminder_log` | idempotency ledger `(user, kind, period, stage)` for the scheduler |
 | `inverters` | host/port/protocol/logger serial, rated power (+ source), thresholds, enabled, `mode` (`auto` / `backup` / `solar`, §4.4) |
 | `inverter_alerts` | `(inverter_id, event) → enabled` toggles |
@@ -413,6 +413,23 @@ meter, which meters the home has, that the images are one album. A photo
 that waited longer than `slowCard` (15 s) gets its card as a new reply,
 which notifies, and its progress message is deleted; a quicker one has the
 progress message edited into the card.
+
+**While it waits** (`photo_wait.go`). A photo sent while others wait says
+how many are ahead of it (`Photos.Ahead`: queued or being read, sent
+before it, its own album apart), and the worker brings these progress
+messages up to date whenever it takes the next photo (`refreshWaiting`,
+from the notes kept in memory: after a restart a message keeps its last
+count until the card replaces it): the count goes down, then "reading".
+When a reader cannot read the photo and the next one takes over
+(`ocr.ReadChainNotify`), the progress message says it is read again.
+
+**Not forgotten.** A card left without its check (`review` or `manual`,
+untouched for `nudgeAfter`, 3 h, but for less than a week) comes back as a
+new reply to the photo, which notifies, with a line saying since when it
+waits; the old card is deleted (or, older than Telegram lets a bot delete,
+points at the new one). Once a day at most, in the daytime of the home
+(from its reminder hour, not at night), three times (`nudges`), never while
+its value prompt is open; the idle worker looks every 10 minutes.
 
 **Checked by the user.** The progress message becomes the photo's card,
 its buttons carry the photo id (`pho:<action>:<id>[:<arg>]`), so any number

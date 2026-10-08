@@ -167,6 +167,18 @@ type PhotoRepository interface {
 	// Delete removes a photo of the user, and the photos of its album that
 	// follow it (LeadID).
 	Delete(ctx context.Context, userID, id int64) error
+	// Ahead counts the photos queued or being read before the photo with
+	// id beforeID (every one when it is 0), the album groupID of the user
+	// apart.
+	Ahead(ctx context.Context, userID int64, groupID string, beforeID int64) (int, error)
+	// Waiting returns up to limit photos whose card waits for the person
+	// (PhotoReview or PhotoManual, the card delivered, not a page that
+	// follows another), last touched between from and to and brought back
+	// fewer than maxNudges times, oldest first.
+	Waiting(ctx context.Context, from, to time.Time, maxNudges, limit int) ([]*Photo, error)
+	// Nudged records that the card of the photo was brought back at at
+	// (Nudges one more), without touching anything else.
+	Nudged(ctx context.Context, id int64, at time.Time) error
 }
 
 // ReminderLogRepository is the idempotency ledger of the scheduler.

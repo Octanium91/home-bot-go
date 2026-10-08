@@ -46,9 +46,13 @@ func TestReadChain(t *testing.T) {
 		down := &fakeReader{name: ReaderOllama, err: fmt.Errorf("dial: %w", ErrUnavailable)}
 		empty := &fakeReader{name: "second", ext: &Extraction{Kind: KindUnknown, Text: "blurry"}}
 		ok := &fakeReader{name: ReaderGemini, ext: &Extraction{Kind: KindMeter, Reading: f(7)}}
-		res := ReadChain(context.Background(), []Reader{down, empty, ok}, Request{})
+		var next []string
+		res := ReadChainNotify(context.Background(), []Reader{down, empty, ok}, Request{}, func(r string) { next = append(next, r) })
 		if res.Reader != ReaderGemini || res.Model != "gemini-model" || strings.Join(res.Tried, ",") != "ollama,second,gemini" {
 			t.Fatalf("result = %+v", res)
+		}
+		if strings.Join(next, ",") != "second,gemini" {
+			t.Errorf("told of the readers taking over: %v", next)
 		}
 		if len(res.Failures) != 2 || !errors.Is(res.Failures[0].Err, ErrUnavailable) || !errors.Is(res.Failures[1].Err, ErrNothingRead) {
 			t.Errorf("failures = %+v", res.Failures)

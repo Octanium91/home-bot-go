@@ -230,6 +230,47 @@ func (r *memPhotos) Delete(_ context.Context, userID, id int64) error {
 	return nil
 }
 
+func (r *memPhotos) Ahead(_ context.Context, userID int64, groupID string, beforeID int64) (int, error) {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	n := 0
+	for _, p := range r.db.photos {
+		if (p.Status == domain.PhotoQueued || p.Status == domain.PhotoReading) && (beforeID == 0 || p.ID < beforeID) &&
+			(groupID == "" || p.UserID != userID || p.GroupID != groupID) {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (r *memPhotos) Waiting(_ context.Context, from, to time.Time, maxNudges, limit int) ([]*domain.Photo, error) {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	var out []*domain.Photo
+	for _, p := range r.db.photos {
+		if (p.Status == domain.PhotoReview || p.Status == domain.PhotoManual) && !p.CardPending && p.ReplyID != 0 &&
+			p.LeadID == 0 && p.UpdatedAt.After(from) && p.UpdatedAt.Before(to) && p.Nudges < maxNudges {
+			out = append(out, photoRow(p))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (r *memPhotos) Nudged(_ context.Context, id int64, at time.Time) error {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	p, ok := r.db.photos[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	p.NudgedAt, p.Nudges = at, p.Nudges+1
+	return nil
+}
+
 // storedPhoto returns the stored photo with id.
 func (tb *testBot) storedPhoto(t *testing.T, id int64) *domain.Photo {
 	t.Helper()

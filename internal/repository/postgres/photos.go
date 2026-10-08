@@ -21,7 +21,7 @@ type Photos struct {
 const photoColumns = `id, user_id, chat_id, message_id, reply_id, file_id, file_unique_id, caption, group_id,
        purpose, period, status, meter_type, meter_chosen, value, kind, read_by, model, confidence,
        readers, tried, failures, receipt, attempts, retry_at, card_pending, reading_id, lead_id,
-       COALESCE(sent_by, 0), created_at, updated_at`
+       COALESCE(sent_by, 0), nudged_at, nudges, created_at, updated_at`
 
 const (
 	sqlPhotoInsert = `
@@ -85,6 +85,22 @@ UPDATE photos SET retry_at = $3 WHERE user_id = $1 AND group_id = $2 AND group_i
 	// The photos of the album that follow the deleted one go with it
 	// (lead_id ON DELETE CASCADE).
 	sqlPhotoDelete = `DELETE FROM photos WHERE user_id = $1 AND id = $2`
+
+	sqlPhotoAhead = `
+SELECT count(*)
+  FROM photos
+ WHERE status IN ('queued', 'reading') AND ($3::bigint = 0 OR id < $3)
+   AND NOT (user_id = $1 AND group_id = $2 AND group_id <> '')`
+
+	sqlPhotoWaiting = `
+SELECT ` + photoColumns + `
+  FROM photos
+ WHERE status IN ('review', 'manual') AND NOT card_pending AND reply_id <> 0 AND lead_id IS NULL
+   AND updated_at > $1 AND updated_at < $2 AND nudges < $3
+ ORDER BY id
+ LIMIT $4`
+
+	sqlPhotoNudged = `UPDATE photos SET nudged_at = $2, nudges = nudges + 1 WHERE id = $1`
 )
 
 // scanPhoto reads one photos row in photoColumns order.
@@ -94,14 +110,14 @@ func scanPhoto(r rowScanner) (*domain.Photo, error) {
 		period                  time.Time
 		meter                   string
 		readingID, leadID       *int64
-		retryAt                 *time.Time
+		retryAt, nudgedAt       *time.Time
 		receipt                 []byte
 		readers, tried, failure []string
 	)
 	err := r.Scan(&p.ID, &p.UserID, &p.ChatID, &p.MessageID, &p.ReplyID, &p.FileID, &p.FileUniqueID, &p.Caption, &p.GroupID,
 		&p.Purpose, &period, &p.Status, &meter, &p.MeterChosen, &p.Value, &p.Kind, &p.ReadBy, &p.Model, &p.Confidence,
 		&readers, &tried, &failure, &receipt, &p.Attempts, &retryAt, &p.CardPending, &readingID, &leadID,
-		&p.SentBy, &p.CreatedAt, &p.UpdatedAt)
+		&p.SentBy, &nudgedAt, &p.Nudges, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -116,6 +132,9 @@ func scanPhoto(r rowScanner) (*domain.Photo, error) {
 	}
 	if retryAt != nil {
 		p.RetryAt = *retryAt
+	}
+	if nudgedAt != nil {
+		p.NudgedAt = *nudgedAt
 	}
 	if len(receipt) > 0 && string(receipt) != "null" {
 		p.Receipt = new(domain.Receipt)
@@ -269,6 +288,25 @@ func (r *Photos) Hold(ctx context.Context, userID int64, groupID string, until t
 // Delete implements domain.PhotoRepository.
 func (r *Photos) Delete(ctx context.Context, userID, id int64) error {
 	return execAffecting(ctx, r.pool, "delete photo", sqlPhotoDelete, userID, id)
+}
+
+// Ahead implements domain.PhotoRepository.
+func (r *Photos) Ahead(ctx context.Context, userID int64, groupID string, beforeID int64) (int, error) {
+	var n int
+	if err := r.pool.QueryRow(ctx, sqlPhotoAhead, userID, groupID, beforeID).Scan(&n); err != nil {
+		return 0, wrapErr("count the photos ahead", err)
+	}
+	return n, nil
+}
+
+// Waiting implements domain.PhotoRepository.
+func (r *Photos) Waiting(ctx context.Context, from, to time.Time, maxNudges, limit int) ([]*domain.Photo, error) {
+	return queryAll(ctx, r.pool, "photos waiting for a check", scanPhoto, sqlPhotoWaiting, from, to, maxNudges, limitOrDefault(limit, 20))
+}
+
+// Nudged implements domain.PhotoRepository.
+func (r *Photos) Nudged(ctx context.Context, id int64, at time.Time) error {
+	return execAffecting(ctx, r.pool, "record a nudge", sqlPhotoNudged, id, at)
 }
 
 // nonNilStrings returns s, or an empty slice for nil, so TEXT[] NOT NULL

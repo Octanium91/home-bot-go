@@ -180,6 +180,10 @@ type Bot struct {
 	inputs map[fsm.State]textInput
 	// photoWake wakes the photo worker up when a photo was queued.
 	photoWake chan struct{}
+	// waiting are the progress messages that show a photo in the queue, by
+	// photo id (photo_wait.go).
+	waitingMu sync.Mutex
+	waiting   map[int64]waitingNote
 	// userLocks (int64 -> *sync.Mutex) serialises the stateless callbacks
 	// that check-then-write on behalf of one user (recordRentPaid, the
 	// photo cards). Global

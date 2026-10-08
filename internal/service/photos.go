@@ -143,6 +143,34 @@ func (s *Photos) Hold(ctx context.Context, userID int64, groupID string, until t
 	return nil
 }
 
+// Ahead counts the photos queued or being read before the photo with id
+// beforeID (every one when it is 0), the album groupID of the user apart.
+func (s *Photos) Ahead(ctx context.Context, userID int64, groupID string, beforeID int64) (int, error) {
+	n, err := s.repos.Photos.Ahead(ctx, userID, groupID, beforeID)
+	if err != nil {
+		return 0, fmt.Errorf("count the photos ahead: %w", err)
+	}
+	return n, nil
+}
+
+// Waiting returns up to limit photos whose card waits for its check, last
+// touched between from and to, brought back fewer than maxNudges times.
+func (s *Photos) Waiting(ctx context.Context, from, to time.Time, maxNudges, limit int) ([]*domain.Photo, error) {
+	ps, err := s.repos.Photos.Waiting(ctx, from, to, maxNudges, limit)
+	if err != nil {
+		return nil, fmt.Errorf("load the photos waiting for a check: %w", err)
+	}
+	return ps, nil
+}
+
+// Nudged records that the card of the photo was brought back at at.
+func (s *Photos) Nudged(ctx context.Context, id int64, at time.Time) error {
+	if err := s.repos.Photos.Nudged(ctx, id, at); err != nil {
+		return fmt.Errorf("record the nudge of photo %d: %w", id, err)
+	}
+	return nil
+}
+
 // Next takes the oldest queued photo that is due for reading
 // (domain.ErrNotFound when none is).
 func (s *Photos) Next(ctx context.Context) (*domain.Photo, error) {

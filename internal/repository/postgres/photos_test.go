@@ -130,6 +130,38 @@ func TestPhotos(t *testing.T) {
 		t.Errorf("transition = %v, status %q", moved, got.Status)
 	}
 
+	// The queue ahead of a photo: the photos queued or being read before it.
+	ahead, err := photos.Ahead(ctx, u.ID, "", 0)
+	mustNoErr(t, "ahead of a new photo", err)
+	if ahead != 2 { // the second and the other home's photo
+		t.Errorf("ahead of a new photo = %d", ahead)
+	}
+	if ahead, _ := photos.Ahead(ctx, u.ID, "", second.ID); ahead != 0 {
+		t.Errorf("ahead of the second = %d", ahead)
+	}
+
+	// A card waiting for its check, untouched for a while, is brought back
+	// a few times; bringing it back touches nothing else.
+	now := time.Now()
+	waiting, err := photos.Waiting(ctx, now.Add(-time.Hour), now.Add(time.Minute), 1, 10)
+	mustNoErr(t, "waiting", err)
+	if len(waiting) != 1 || waiting[0].ID != first.ID || waiting[0].Nudges != 0 || !waiting[0].NudgedAt.IsZero() {
+		t.Fatalf("waiting = %+v", waiting)
+	}
+	if w, _ := photos.Waiting(ctx, now.Add(-time.Hour), now.Add(-time.Hour/2), 1, 10); len(w) != 0 {
+		t.Errorf("a card touched just now waits = %+v", w)
+	}
+	mustNoErr(t, "nudged", photos.Nudged(ctx, first.ID, now))
+	got, err = photos.Get(ctx, u.ID, first.ID)
+	mustNoErr(t, "get nudged", err)
+	if got.Nudges != 1 || got.NudgedAt.IsZero() || !got.UpdatedAt.Equal(waiting[0].UpdatedAt) {
+		t.Errorf("nudged = %d at %v, updated %v (was %v)", got.Nudges, got.NudgedAt, got.UpdatedAt, waiting[0].UpdatedAt)
+	}
+	if w, _ := photos.Waiting(ctx, now.Add(-time.Hour), now.Add(time.Minute), 1, 10); len(w) != 0 {
+		t.Errorf("waiting after its last nudge = %+v", w)
+	}
+	mustErrIs(t, "nudge a missing photo", photos.Nudged(ctx, 999999, now), domain.ErrNotFound)
+
 	// Only queued photos that are due are served: the second one, then the
 	// other user's.
 	claimed, err = photos.Claim(ctx)

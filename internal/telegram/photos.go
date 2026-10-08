@@ -194,11 +194,12 @@ func (b *Bot) readTimeout(readers []ocr.Reader) time.Duration {
 	return total
 }
 
-// readWith asks the readers in turn within their timeouts.
-func (b *Bot) readWith(ctx context.Context, readers []ocr.Reader, req ocr.Request) ocr.Result {
+// readWith asks the readers in turn within their timeouts; fallback (when
+// not nil) runs when a reader takes over from one that could not read.
+func (b *Bot) readWith(ctx context.Context, readers []ocr.Reader, req ocr.Request, fallback func(string)) ocr.Result {
 	rctx, cancel := context.WithTimeout(ctx, b.readTimeout(readers))
 	defer cancel()
-	return ocr.ReadChain(rctx, readers, req)
+	return ocr.ReadChainNotify(rctx, readers, req, fallback)
 }
 
 // --- storing -------------------------------------------------------------------
@@ -274,14 +275,26 @@ func (b *Bot) savePhoto(ctx context.Context, c *call, settings *domain.HomeSetti
 		b.saveLatePage(ctx, c, p, lead)
 		return
 	}
+	// The progress message says how many photos are ahead in the queue.
+	var (
+		ahead    int
+		progress string
+	)
 	if holder != nil {
-		if err := b.editOnly(ctx, holder.ChatID, holder.ReplyID, b.albumProgress(c.lang, settings, queued+1), nil); err != nil {
+		ahead = b.queueAhead(ctx, holder)
+		progress = b.waitingText(c.lang, settings, holder, ahead, queued+1)
+		if err := b.editOnly(ctx, holder.ChatID, holder.ReplyID, progress, nil); err != nil {
 			b.log.Debug("telegram: count a photo into its album", "chat", c.chatID, "err", err)
 		}
-	} else if msg, err := b.sendReply(ctx, c.chatID, c.in.messageID, b.photoProgress(c.lang, settings, p), nil); err != nil {
-		b.log.Warn("telegram: send photo progress", "chat", c.chatID, "err", err)
+		b.noteWaiting(holder, progress, ahead > 0)
 	} else {
-		p.ReplyID = msg.ID
+		ahead = b.queueAhead(ctx, p)
+		progress = b.waitingText(c.lang, settings, p, ahead, 0)
+		if msg, err := b.sendReply(ctx, c.chatID, c.in.messageID, progress, nil); err != nil {
+			b.log.Warn("telegram: send photo progress", "chat", c.chatID, "err", err)
+		} else {
+			p.ReplyID = msg.ID
+		}
 	}
 	if p.GroupID != "" {
 		// Stamped after the progress message: a slow round trip must not eat
@@ -302,6 +315,9 @@ func (b *Bot) savePhoto(ctx context.Context, c *call, settings *domain.HomeSetti
 			b.log.Warn("telegram: hold the album of a photo", "user", c.home.ID, "err", err)
 		}
 		time.AfterFunc(albumSettle+500*time.Millisecond, b.wakePhotos)
+	}
+	if holder == nil && p.ReplyID != 0 {
+		b.noteWaiting(p, progress, ahead > 0)
 	}
 	b.log.Info("telegram: photo stored", "user", c.home.ID, "photo", p.ID, "purpose", purpose, "period", period.String(), "album", p.GroupID != "")
 	b.wakePhotos()
@@ -356,6 +372,7 @@ func (b *Bot) wakePhotos() {
 func (b *Bot) runPhotos(ctx context.Context) {
 	b.requeuePhotos(ctx, b.now(), "telegram: photos queued again after a restart")
 	lastRequeue := b.now()
+	var lastNudge time.Time
 	for {
 		if b.now().Sub(lastRequeue) >= requeueEvery {
 			b.requeuePhotos(ctx, b.now().Add(-staleReading), "telegram: abandoned photos queued again")
@@ -370,6 +387,10 @@ func (b *Bot) runPhotos(ctx context.Context) {
 		}
 		if !processed && !retry {
 			b.deliverPendingCards(ctx)
+			if b.now().Sub(lastNudge) >= nudgeEvery {
+				b.nudgeCards(ctx)
+				lastNudge = b.now()
+			}
 		}
 		wait := photoIdleCheck
 		if retry {
@@ -417,9 +438,11 @@ func (b *Bot) nextPhoto(ctx context.Context) (processed, retry bool) {
 	}
 	if p.GroupID != "" {
 		if unit := b.claimAlbum(ctx, p); len(unit) > 1 {
+			b.refreshWaiting(ctx)
 			return true, b.readAlbum(ctx, unit)
 		}
 	}
+	b.refreshWaiting(ctx)
 	return true, b.readPhoto(ctx, p)
 }
 
@@ -491,7 +514,8 @@ func (b *Bot) readOne(ctx context.Context, user *domain.User, settings *domain.H
 	start := time.Now()
 	var res ocr.Result
 	if readers := b.photoReaders(settings, p.Readers); len(readers) > 0 {
-		res = b.readWith(ctx, readers, ocr.Request{Images: [][]byte{img}, Meter: p.MeterPhoto(), Meters: settings.Meters})
+		res = b.readWith(ctx, readers, ocr.Request{Images: [][]byte{img}, Meter: p.MeterPhoto(), Meters: settings.Meters},
+			b.fallbackProgress(ctx, lang, p))
 		if ctx.Err() != nil {
 			return true
 		}
@@ -532,7 +556,8 @@ func (b *Bot) readAlbum(ctx context.Context, unit []*domain.Photo) (retry bool) 
 	if len(ps) > 1 && !slices.ContainsFunc(ps, (*domain.Photo).MeterPhoto) {
 		if readers := b.photoReaders(settings, albumReaders(ps)); len(readers) > 0 {
 			start := time.Now()
-			res := b.readWith(ctx, readers, ocr.Request{Images: images, Meters: settings.Meters})
+			res := b.readWith(ctx, readers, ocr.Request{Images: images, Meters: settings.Meters},
+				b.fallbackProgress(ctx, lang, albumLead(ps, nil)))
 			if ctx.Err() != nil {
 				return true
 			}

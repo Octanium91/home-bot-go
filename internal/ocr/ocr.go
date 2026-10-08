@@ -113,11 +113,20 @@ type Result struct {
 // hands the photo to the next one. Every reader applies its own timeout;
 // ctx bounds the whole chain.
 func ReadChain(ctx context.Context, readers []Reader, req Request) Result {
+	return ReadChainNotify(ctx, readers, req, nil)
+}
+
+// ReadChainNotify is ReadChain calling next (when not nil) with the name of
+// every reader that takes over from one that failed or read nothing.
+func ReadChainNotify(ctx context.Context, readers []Reader, req Request, next func(reader string)) Result {
 	var res Result
-	for _, r := range readers {
+	for i, r := range readers {
 		if ctx.Err() != nil {
 			res.Failures = append(res.Failures, Failure{Reader: r.Name(), Err: ctx.Err()})
 			break
+		}
+		if i > 0 && next != nil {
+			next(r.Name())
 		}
 		res.Tried = append(res.Tried, r.Name())
 		ext, err := r.Read(ctx, req)

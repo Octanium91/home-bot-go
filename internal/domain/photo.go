@@ -102,7 +102,11 @@ type Photo struct {
 	LeadID int64
 	// SentBy is the user who sent the photo (its card is in their chat);
 	// UserID is the home it belongs to.
-	SentBy    int64
+	SentBy int64
+	// NudgedAt is when the card, waiting for its check, was last brought
+	// back to the person (zero: never); Nudges how many times.
+	NudgedAt  time.Time
+	Nudges    int
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }

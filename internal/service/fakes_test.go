@@ -229,6 +229,25 @@ func (f *fakePhotos) Transition(_ context.Context, id int64, to domain.PhotoStat
 	return false, nil
 }
 
+func (f *fakePhotos) Ahead(_ context.Context, userID int64, groupID string, beforeID int64) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, p := range f.byID {
+		if (p.Status == domain.PhotoQueued || p.Status == domain.PhotoReading) && (beforeID == 0 || p.ID < beforeID) &&
+			(groupID == "" || p.UserID != userID || p.GroupID != groupID) {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (f *fakePhotos) Waiting(context.Context, time.Time, time.Time, int, int) ([]*domain.Photo, error) {
+	return nil, nil
+}
+
+func (f *fakePhotos) Nudged(context.Context, int64, time.Time) error { return nil }
+
 func (f *fakePhotos) PendingCards(_ context.Context, limit int) ([]*domain.Photo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
