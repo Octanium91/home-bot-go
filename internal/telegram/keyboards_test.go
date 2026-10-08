@@ -136,3 +136,42 @@ func TestMainMenuRoundTrip(t *testing.T) {
 		t.Error("removeKeyboard should remove")
 	}
 }
+
+// TestPeopleButton: the people of the home are a button away for whoever
+// manages them, in the main menu and in /settings, and nobody else sees it.
+func TestPeopleButton(t *testing.T) {
+	tb := newTestBot(t)
+	labels := func(role domain.Role) string {
+		var out []string
+		for _, r := range tb.mainMenu(domain.LangRU, role).Keyboard {
+			for _, b := range r {
+				out = append(out, b.Text)
+			}
+		}
+		return strings.Join(out, " | ")
+	}
+	if got := labels(domain.RoleSuperuser); !strings.Contains(got, "👥 Люди") {
+		t.Errorf("superuser menu = %s", got)
+	}
+	for _, role := range []domain.Role{domain.RoleAdmin, domain.RoleObserver} {
+		if got := labels(role); strings.Contains(got, "👥") {
+			t.Errorf("%s menu = %s", role, got)
+		}
+	}
+
+	onboardWithoutInverter(t, tb)
+	tb.text(t, "👥 People")
+	people := tb.expectLast(t, "👥 People of the home")
+	if !people.hasButton(cbUsers + "inv") {
+		t.Errorf("people buttons = %v", people.inlineData())
+	}
+	tb.text(t, "/settings")
+	settings := tb.api.last()
+	if !settings.hasButton(cbUsers + "list") {
+		t.Fatalf("settings buttons = %v", settings.inlineData())
+	}
+	tb.press(t, settings.messageID, cbUsers+"list")
+	if got := tb.api.last(); got.text != people.text {
+		t.Errorf("from the settings = %q, want the people list %q", got.text, people.text)
+	}
+}

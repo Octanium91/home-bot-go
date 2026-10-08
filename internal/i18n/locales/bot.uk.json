@@ -20,6 +20,7 @@
   "bot.menu.reports": "📊 Звіти",
   "bot.menu.settings": "⚙️ Налаштування",
 
+  "bot.menu.users": "👥 Люди",
   "bot.menu.about": "ℹ️ Про бота",
   "bot.about.title": "ℹ️ Про бота",
   "bot.about.release": "📦 Збірка {{.Number}}",
@@ -232,6 +233,7 @@
   "bot.settings.btn_history": "🗂 Історія подій",
   "bot.settings.btn_ocr": "📷 Розпізнавання фото",
   "bot.settings.btn_utilities": "🧾 Комуналка в «Стані дому»",
+  "bot.settings.btn_users": "👥 Люди дому",
   "bot.settings.btn_bot": "🛠 Бот",
   "bot.settings.btn_close": "Закрити",
   "bot.settings.saved": "✅ Збережено.",

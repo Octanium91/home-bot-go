@@ -76,6 +76,7 @@ func (b *Bot) settingsMenu(ctx context.Context, c *call) (string, *models.Inline
 		row(btn(b.t(lang, "bot.settings.btn_ocr"), cbSet+"ocr")),
 		row(toggleButton(st.UtilitiesEnabled, b.t(lang, "bot.settings.btn_utilities"), cbSet+"utilities")),
 	}
+	rows = append(rows, row(btn(b.t(lang, "bot.settings.btn_users"), cbUsers+"list")))
 	if b.deps.Settings != nil {
 		rows = append(rows, row(btn(b.t(lang, "bot.settings.btn_bot"), cbSet+"bot")))
 	}

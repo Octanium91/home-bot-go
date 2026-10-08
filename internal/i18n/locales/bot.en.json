@@ -20,6 +20,7 @@
   "bot.menu.reports": "📊 Reports",
   "bot.menu.settings": "⚙️ Settings",
 
+  "bot.menu.users": "👥 People",
   "bot.menu.about": "ℹ️ About",
   "bot.about.title": "ℹ️ About the bot",
   "bot.about.release": "📦 Build {{.Number}}",
@@ -230,6 +231,7 @@
   "bot.settings.btn_history": "🗂 Event history",
   "bot.settings.btn_ocr": "📷 Photo recognition",
   "bot.settings.btn_utilities": "🧾 Utilities in the home status",
+  "bot.settings.btn_users": "👥 People of the home",
   "bot.settings.btn_bot": "🛠 Bot",
   "bot.settings.btn_close": "Close",
   "bot.settings.saved": "✅ Saved.",

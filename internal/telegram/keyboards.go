@@ -127,6 +127,7 @@ var menuEntries = []menuEntry{
 	{"meters", cmdMeters},
 	{"reports", cmdReport},
 	{"settings", cmdSettings},
+	{"users", cmdUsers},
 	{"about", cmdAbout},
 }
 

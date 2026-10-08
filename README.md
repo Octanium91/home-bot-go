@@ -80,7 +80,7 @@ published in their language (English, Ukrainian, Russian); anybody else sees
 | `/current_month` | expenses for the current month; a payment entered by mistake can be deleted there |
 | `/report [3\|6\|12]` | aggregated report for the last N months (default 3) |
 | `/settings` | change language, time zone, location, rent (or none: an own home), the utilities line of the home status, the meters of the home and their day, photo recognition (Ollama / Gemini), notify hour, inverters (operating mode: backup supply, solar station or auto), alerts, event history retention |
-| `/users` | the people of the home: invite somebody with a one-time link (administrator or observer, valid 1 hour, 1 day or 7 days), change a member's role, block or remove them, withdraw an unused link |
+| `/users` | the people of the home: invite somebody with a one-time link (administrator or observer, valid 1 hour, 1 day or 7 days), change a member's role, block or remove them, withdraw an unused link; also the 👥 button of the main menu (the owner's) and of `/settings` |
 | `/rescan` | rescan the network for inverters |
 | `/language` | change the interface language |
 | `/reset` | factory reset (with confirmation) |

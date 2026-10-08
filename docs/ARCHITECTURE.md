@@ -687,7 +687,8 @@ without one of its own is `/start` only: a stranger can do nothing else,
 and a member who is blocked or removed loses the chat's menu and gets that
 one.
 
-**Invitations.** `/users` → ➕ → the role → how long the link works (1 hour,
+**Invitations.** `/users` (the 👥 button of the owner's main menu and of
+`/settings`) → ➕ → the role → how long the link works (1 hour,
 1 day, 7 days) → `https://t.me/<bot>?start=<token>`: 24 random bytes,
 only their SHA-256 is stored (`invites`). `Invites.Redeem` marks a token
 used in one statement, so a link lets one person in; an unused one can be
