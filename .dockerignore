@@ -1,7 +1,8 @@
 .git
 .idea
 .vscode
-.env
+# .env and its copies (secrets).
+.env*
 bin
 out
 docs
@@ -9,3 +10,6 @@ docs
 # Database files of a deployment that bind-mounts the data next to the
 # compose file (unreadable for the build, owned by the postgres user).
 pgdata
+# The settings of the bot when bind-mounted next to the compose file
+# (owned by the bot's user, unreadable for the build).
+botdata
