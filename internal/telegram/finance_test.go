@@ -76,6 +76,40 @@ func TestParseDate(t *testing.T) {
 // of domain.ParseAmount: a single "," or "." is the decimal separator, so
 // thousands separators and mixed separators are refused rather than
 // recorded 1000x smaller, and a third decimal is refused rather than cut.
+// TestReadingNumber writes meter values the way each language writes
+// numbers, with the unit of the meter.
+func TestReadingNumber(t *testing.T) {
+	tb := newTestBot(t)
+	for _, tc := range []struct {
+		lang domain.Language
+		v    float64
+		want string
+	}{
+		{domain.LangEN, 12345.6, "12,345.6"},
+		{domain.LangRU, 12345.6, "12\u00a0345,6"},
+		{domain.LangUK, 1234567, "1\u00a0234\u00a0567"},
+		{domain.LangEN, 999, "999"},
+		{domain.LangEN, 0.125, "0.125"},
+		{domain.LangRU, -1500, "-1\u00a0500"},
+	} {
+		if got := readingNumber(tc.lang, tc.v); got != tc.want {
+			t.Errorf("readingNumber(%s, %v) = %q, want %q", tc.lang, tc.v, got, tc.want)
+		}
+	}
+	if got := tb.readingValue(domain.LangRU, domain.MeterElectricity, 12345); got != "12\u00a0345\u00a0кВт·ч" {
+		t.Errorf("electricity = %q", got)
+	}
+	if got := tb.readingValue(domain.LangUK, domain.MeterColdWater, 5.5); got != "5,5\u00a0м³" {
+		t.Errorf("water = %q", got)
+	}
+	if got := tb.readingValue(domain.LangEN, domain.MeterHeating, 42); got != "42" {
+		t.Errorf("heating has no unit: %q", got)
+	}
+	if got := tb.deltaValue(domain.LangEN, domain.MeterGas, 12.5); got != "+12.5\u00a0m³" {
+		t.Errorf("delta = %q", got)
+	}
+}
+
 func TestParseAmountCurrency(t *testing.T) {
 	cases := []struct {
 		in     string
@@ -520,7 +554,6 @@ func TestFinanceTemplatesRender(t *testing.T) {
 		"finance.bill_amount_set":           {"Amount": "a"},
 		"finance.bill_date_prompt":          {"Amount": "a"},
 		"finance.bill_date_set":             {"Date": "d"},
-		"finance.bill_saved":                {"Category": "c", "Amount": "a", "Date": "d", "Period": "p"},
 		"finance.bill_saved_note":           {"Note": "n"},
 		"finance.meters_title":              {"Period": "p"},
 		"finance.meters_line_done":          {"Meter": "m", "Value": "v"},
@@ -574,16 +607,22 @@ func TestFinanceTemplatesRender(t *testing.T) {
 		"finance.ocr_item_line":             {"Item": "i", "Amount": "a"},
 		"finance.ocr_items_mismatch":        {"Sum": "s", "Total": "t"},
 		"finance.bills_saved_items":         {"Period": "p", "Total": "t", "Date": "d", "Items": "i"},
-		"finance.btn_period":                {"Period": "p"},
+		"finance.btn_period":                {"Month": "m"},
+		"finance.btn_photo_period":          {"Month": "m"},
+		"finance.btn_for_month":             {"Month": "m"},
+		"finance.btn_receipt_currency":      {"Currency": "UAH"},
+		"finance.meter_current":             {"Value": "v"},
+		"finance.meter_lower_confirm":       {"Value": "v", "Prev": "p"},
+		"finance.meters_deadline":           {"Date": "d"},
+		"finance.meters_partial":            {"Done": 1, "Total": 2},
 		"finance.photo_rereading":           {"Reader": "r"},
 		"finance.photo_done":                {"Period": "p"},
 		"finance.photo_review":              {"Meter": "m", "Value": "v", "Period": "p"},
 		"finance.photo_review_nometer":      {"Value": "v", "Period": "p"},
 		"finance.photo_prev":                {"Value": "v", "Period": "p", "Delta": "+1"},
 		"finance.photo_existing":            {"Value": "v", "Period": "p"},
-		"finance.photo_read_by":             {"Reader": "r", "Model": "m"},
 		"finance.photo_manual":              {"Period": "p"},
-		"finance.photo_enter":               {"Meter": "m"},
+		"finance.photo_enter":               {"Meter": "m", "Period": "p"},
 		"finance.photo_fail_line":           {"Reader": "r", "Reason": "x"},
 		"finance.photo_missing":             {"Period": "p", "Meters": "m"},
 	}

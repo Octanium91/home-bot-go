@@ -91,7 +91,9 @@ func TestFallback(t *testing.T) {
 		t.Errorf("no menu with the answer: %T", m.markup)
 	}
 	tb.text(t, "12 345,6")
-	tb.expectLast(t, "That looks like a reading")
+	if m := tb.expectLast(t, "Looks like a meter reading. Record it?"); !m.hasButton(cbMtr + "start:2026-03") {
+		t.Errorf("number buttons = %v", m.inlineData())
+	}
 	tb.text(t, "/nonsense")
 	tb.expectLast(t, "I do not know that command")
 }

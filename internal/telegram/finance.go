@@ -294,7 +294,7 @@ func money(lang domain.Language, minor int64, cur domain.Currency) string {
 }
 
 // amountSpaces strips the characters humans use to group thousands.
-var amountSpaces = strings.NewReplacer(" ", "", " ", "", " ", "")
+var amountSpaces = strings.NewReplacer(" ", "", "\u00a0", "", " ", "")
 
 // parseAmount parses a money amount typed by a human into minor units. It
 // is domain.ParseAmount preceded by the ambiguity checks the prompts rely
@@ -334,6 +334,60 @@ func formatReading(v float64) string {
 func formatDelta(v float64) string {
 	s := formatReading(v)
 	if v > 0 {
+		return "+" + s
+	}
+	return s
+}
+
+// readingNumber renders a meter value the way lang writes numbers: "12 345,6"
+// in uk/ru (a no-break space between thousands), "12,345.6" in en.
+func readingNumber(lang domain.Language, v float64) string {
+	s := formatReading(v)
+	sign := ""
+	if strings.HasPrefix(s, "-") {
+		sign, s = "-", s[1:]
+	}
+	whole, frac, _ := strings.Cut(s, ".")
+	group, point := "\u00a0", ","
+	if lang == domain.LangEN {
+		group, point = ",", "."
+	}
+	var sb strings.Builder
+	for i, d := range whole {
+		if i > 0 && (len(whole)-i)%3 == 0 {
+			sb.WriteString(group)
+		}
+		sb.WriteRune(d)
+	}
+	if frac != "" {
+		sb.WriteString(point + frac)
+	}
+	return sign + sb.String()
+}
+
+// meterUnits names the unit of a meter's readings (core.unit.*); heating has
+// none: its meters count in different units.
+var meterUnits = map[domain.MeterType]string{
+	domain.MeterElectricity: "core.unit.kwh",
+	domain.MeterGas:         "core.unit.m3",
+	domain.MeterColdWater:   "core.unit.m3",
+	domain.MeterHotWater:    "core.unit.m3",
+}
+
+// readingValue is a reading of meter m with its unit ("12 345 кВт·ч").
+func (b *Bot) readingValue(lang domain.Language, m domain.MeterType, v float64) string {
+	s := readingNumber(lang, v)
+	if unit, ok := meterUnits[m]; ok {
+		s += "\u00a0" + b.t(lang, unit)
+	}
+	return s
+}
+
+// deltaValue is a consumption of meter m with its sign and unit
+// ("+345 кВт·ч").
+func (b *Bot) deltaValue(lang domain.Language, m domain.MeterType, d float64) string {
+	s := b.readingValue(lang, m, d)
+	if d > 0 {
 		return "+" + s
 	}
 	return s

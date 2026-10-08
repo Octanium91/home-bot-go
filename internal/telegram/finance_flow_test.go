@@ -201,16 +201,21 @@ func TestMeterReminderButtons(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
 
-	// "Enter readings" opens the dialogue for the reminder's period.
+	// "Enter readings" opens the checklist of the reminder's month in a
+	// message of its own: the reminder keeps its deadline.
+	n := len(tb.api.all())
 	tb.press(t, 1, domain.CBMeterEnter+"2026-02")
 	if tb.state(t) != string(stMeterPick) {
 		t.Fatalf("state = %q, want meter_input_pick", tb.state(t))
 	}
 	over := tb.expectLast(t, "Meter readings for February 2026")
-	if !over.hasButton(cbMtr+"pick:electricity") || !over.hasButton(cbMtr+"done") || !over.hasButton(cbMtr+"cancel") {
+	if over.edit || len(tb.api.all()) != n+1 {
+		t.Errorf("the checklist should come as a new message: %+v", over)
+	}
+	if !over.hasButton(cbMtr+"pick:electricity") || !over.hasButton(cbMtr+"done") || over.hasButton(cbMtr+"cancel") {
 		t.Errorf("overview buttons = %v", over.inlineData())
 	}
-	tb.press(t, over.messageID, cbMtr+"cancel")
+	tb.text(t, "/cancel")
 	tb.expectLast(t, "Cancelled")
 	if tb.state(t) != "" {
 		t.Fatalf("state after cancel = %q", tb.state(t))
@@ -226,18 +231,15 @@ func TestMeterReminderButtons(t *testing.T) {
 	tb.press(t, offer.messageID, cbMtr+"start:2026-04:submit")
 	over = tb.expectLast(t, "Meter readings for April 2026")
 	tb.press(t, over.messageID, cbMtr+"pick:water_cold")
-	tb.expectLast(t, "Enter the Cold water reading for April 2026")
+	tb.expectLast(t, "✏️ 💧 Cold water · April")
 	tb.text(t, "250")
-	more := tb.expectLast(t, "Add another meter")
-	if !more.hasButton(cbMtr + "pick:water_cold") {
-		t.Errorf("overview after record = %v", more.inlineData())
-	}
-	if _, ok := tb.api.find("✅ Cold water for April 2026: 250"); !ok {
-		t.Error("recorded confirmation missing")
+	more := tb.expectLast(t, "✅ 💧 Cold water for April: 250")
+	if !more.hasButton(cbMtr+"pick:water_cold") || !strings.Contains(more.text, "✅ 💧 Cold water: 250") {
+		t.Errorf("checklist after the record = %q %v", more.text, more.inlineData())
 	}
 	tb.press(t, more.messageID, cbMtr+"done")
-	done := tb.expectLast(t, "Readings for April 2026 were submitted")
-	if done.markup != nil || !strings.Contains(done.text, "• Cold water: 250") {
+	done := tb.expectLast(t, "📨 Readings for April submitted. No more reminders.")
+	if done.markup != nil || !strings.Contains(done.text, "💧 Cold water: 250") || !strings.Contains(done.text, "1 of 5 recorded") {
 		t.Errorf("auto-submit summary = %+v", done)
 	}
 	if tb.state(t) != "" {
@@ -606,12 +608,12 @@ func TestMetersFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tb.text(t, "🔢 Meters")
+	tb.text(t, "🔢 Readings")
 	if tb.state(t) != string(stMeterPick) {
 		t.Fatalf("state = %q, want meter_input_pick", tb.state(t))
 	}
-	over := tb.expectLast(t, "Meter readings for March 2026")
-	if !strings.Contains(over.text, "Electricity: not entered") || !strings.Contains(over.text, "Pick a meter") {
+	over := tb.expectLast(t, "Meter readings for March 2026\nTo submit by Mar 31\n\n▫️ ⚡ Electricity: not yet")
+	if !strings.Contains(over.text, "Tap a meter to type its reading, or send its photo.") {
 		t.Errorf("overview = %q", over.text)
 	}
 	for _, m := range domain.MeterTypes {
@@ -619,20 +621,26 @@ func TestMetersFlow(t *testing.T) {
 			t.Errorf("missing button for %s: %v", m, over.inlineData())
 		}
 	}
-	// Plain text at the pick step repeats the overview.
+	if got := tb.buttonText(t, over, cbMtr+"pick:electricity"); got != "⚡ Electricity" {
+		t.Errorf("meter button = %q", got)
+	}
+	if got := tb.buttonText(t, over, cbMtr+"period:2026-02"); got != "📅 Enter for February" {
+		t.Errorf("month button = %q", got)
+	}
+	// Plain text at the pick step says to tap a meter first.
 	tb.text(t, "123")
-	tb.expectLast(t, "Meter readings for March 2026")
+	tb.expectLast(t, "👆 Tap a meter first, then type the number.")
 
 	tb.press(t, over.messageID, cbMtr+"pick:electricity")
 	if tb.state(t) != string(stMeterValue) {
 		t.Fatalf("state = %q, want meter_input_value", tb.state(t))
 	}
-	prompt := tb.expectLast(t, "Enter the Electricity reading for March 2026")
-	if !strings.Contains(prompt.text, "Previous reading: 1000 (February 2026)") {
+	prompt := tb.expectLast(t, "✏️ ⚡ Electricity · March\nType the reading")
+	if !strings.Contains(prompt.text, "Previous reading (February): 1,000") {
 		t.Errorf("prompt = %q", prompt.text)
 	}
-	if !prompt.hasButton(cbMtr+"back") || !prompt.hasButton(cbMtr+"cancel") || prompt.hasButton(cbMtr+"keep") {
-		t.Errorf("prompt buttons = %v", prompt.inlineData())
+	if !prompt.hasButton(cbMtr+"back") || prompt.hasButton(cbMtr+"cancel") || !prompt.edit || prompt.messageID != over.messageID {
+		t.Errorf("prompt = %+v", prompt)
 	}
 	tb.text(t, "abc")
 	tb.expectLast(t, "valid meter value")
@@ -642,46 +650,59 @@ func TestMetersFlow(t *testing.T) {
 		t.Fatalf("validation must keep the state, got %q", tb.state(t))
 	}
 
-	// Lower than the previous reading: warned but stored.
+	// Lower than the previous reading: asked first, nothing recorded yet,
+	// and the prompt answered loses its buttons.
+	before, marks := len(tb.readings(t)), len(tb.api.markups)
 	tb.text(t, "900")
-	rec, ok := tb.api.find("✅ Electricity for March 2026: 900")
-	if !ok || !strings.Contains(rec.text, "lower than the previous reading (1000)") {
-		t.Errorf("lower-value confirmation = %+v", rec)
+	ask := tb.expectLast(t, "⚠️ 900")
+	if !strings.Contains(ask.text, "lower than the previous reading (1,000") || !ask.hasButton(cbMtr+"lowok") || !ask.hasButton(cbMtr+"retype") {
+		t.Fatalf("lower question = %q %v", ask.text, ask.inlineData())
 	}
-	more := tb.expectLast(t, "Add another meter")
-	if !strings.Contains(more.text, "✅ Electricity: 900") {
-		t.Errorf("overview after record = %q", more.text)
+	if len(tb.readings(t)) != before {
+		t.Fatal("a lower value was recorded before the answer")
+	}
+	if m := tb.api.markups[marks:]; len(m) != 1 || m[0].messageID != over.messageID || len(m[0].inlineData()) != 0 {
+		t.Errorf("the prompt keeps its buttons: %+v", m)
+	}
+	// "Type again" asks again in place of the question.
+	tb.press(t, ask.messageID, cbMtr+"retype")
+	tb.expectLast(t, "✏️ ⚡ Electricity · March")
+	tb.text(t, "900")
+	ask = tb.expectLast(t, "lower than the previous reading")
+	tb.press(t, ask.messageID, cbMtr+"lowok")
+	rec := tb.expectLast(t, "✅ ⚡ Electricity for March: 900")
+	if !strings.Contains(rec.text, "Lower than the previous reading (1,000") || !strings.Contains(rec.text, "✅ ⚡ Electricity: 900") ||
+		!rec.edit || rec.messageID != ask.messageID {
+		t.Errorf("recorded = %+v", rec)
 	}
 	if tb.state(t) != string(stMeterPick) {
 		t.Fatalf("state = %q, want meter_input_pick", tb.state(t))
 	}
 
-	// Re-entering the same meter replaces the value in the overview.
-	tb.press(t, more.messageID, cbMtr+"pick:electricity")
+	// Re-entering the same meter shows the value on record and replaces it.
+	tb.press(t, rec.messageID, cbMtr+"pick:electricity")
+	tb.expectLast(t, "Recorded now: 900")
 	tb.text(t, "1 120,5")
-	if rec, ok := tb.api.find("✅ Electricity for March 2026: 1120.5"); !ok || !strings.Contains(rec.text, "Consumption since the previous reading: +120.5") {
-		t.Errorf("consumption confirmation = %+v", rec)
-	}
-	more = tb.expectLast(t, "Add another meter")
-	if !strings.Contains(more.text, "✅ Electricity: 1120.5") {
-		t.Errorf("overview = %q", more.text)
+	more := tb.expectLast(t, "✅ ⚡ Electricity for March: 1,120.5")
+	if !strings.Contains(more.text, "Used: +120.5") || !strings.Contains(more.text, "✅ ⚡ Electricity: 1,120.5") || more.edit {
+		t.Errorf("checklist after the record = %+v", more)
 	}
 
-	// Back from a value prompt returns to the overview without recording.
+	// Back from a value prompt returns to the checklist without recording.
 	tb.press(t, more.messageID, cbMtr+"pick:gas")
-	tb.expectLast(t, "No previous reading on record")
-	tb.press(t, tb.api.last().messageID, cbMtr+"back")
+	tb.expectLast(t, "This is the first reading of this meter.")
+	tb.press(t, more.messageID, cbMtr+"back")
 	tb.expectLast(t, "Meter readings for March 2026")
 	if tb.state(t) != string(stMeterPick) {
 		t.Fatalf("state after back = %q", tb.state(t))
 	}
-	tb.press(t, tb.api.last().messageID, cbMtr+"pick:gas")
+	tb.press(t, more.messageID, cbMtr+"pick:gas")
 	tb.text(t, "77")
 
-	// Finish: summary with the submit button, dialogue over.
+	// Done with meters missing: the summary says how many are in.
 	tb.press(t, tb.api.last().messageID, cbMtr+"done")
-	sum := tb.expectLast(t, "Readings for March 2026:")
-	for _, want := range []string{"• Electricity: 1120.5 (+120.5)", "• Gas: 77", "confirm it below"} {
+	sum := tb.expectLast(t, "🔢 Readings for March 2026:")
+	for _, want := range []string{"⚡ Electricity: 1,120.5", "(+120.5", "🔥 Gas: 77", "2 of 5 recorded", "does not send them anywhere"} {
 		if !strings.Contains(sum.text, want) {
 			t.Errorf("summary missing %q: %q", want, sum.text)
 		}
@@ -699,7 +720,7 @@ func TestMetersFlow(t *testing.T) {
 
 	// Confirm submission from the summary.
 	tb.pressOn(t, sum, domain.CBMeterSubmit+"2026-03")
-	done := tb.expectLast(t, "Readings for March 2026 were submitted to the provider")
+	done := tb.expectLast(t, "📨 Readings for March submitted")
 	if !done.edit || done.markup != nil || !strings.HasPrefix(done.text, "🔢 Readings for March 2026:") {
 		t.Errorf("submitted edit = %+v", done)
 	}
@@ -713,15 +734,27 @@ func TestMetersFlow(t *testing.T) {
 		t.Error("February must not be touched")
 	}
 
-	// Finish with nothing entered ends quietly.
-	tb.text(t, "/meters")
-	tb.press(t, tb.api.last().messageID, cbMtr+"cancel")
+	// Done with nothing entered ends quietly.
 	tb.press(t, 999, cbMtr+"start:2026-06")
 	over = tb.expectLast(t, "Meter readings for June 2026")
 	tb.press(t, over.messageID, cbMtr+"done")
 	tb.expectLast(t, "No readings were entered")
 	if tb.state(t) != "" {
 		t.Errorf("state = %q", tb.state(t))
+	}
+
+	// Once every meter of the home has a reading, the summary comes by
+	// itself.
+	tb.setSettings(t, func(s *domain.HomeSettings) { s.Meters = []domain.MeterType{domain.MeterGas} })
+	tb.press(t, 998, cbMtr+"start:2026-04")
+	tb.press(t, 998, cbMtr+"pick:gas")
+	tb.text(t, "80")
+	auto := tb.expectLast(t, "✅ 🔥 Gas for April: 80")
+	if !strings.Contains(auto.text, "🔢 Readings for April 2026:") || !auto.hasButton(domain.CBMeterSubmit+"2026-04") || strings.Contains(auto.text, "recorded. The rest") {
+		t.Errorf("the last meter = %q %v", auto.text, auto.inlineData())
+	}
+	if tb.state(t) != "" {
+		t.Errorf("state after the last meter = %q", tb.state(t))
 	}
 }
 
@@ -902,7 +935,7 @@ func TestPhotoWithoutOCR(t *testing.T) {
 	}
 	tb.readPhotos()
 	card := tb.cardOf(t, progress)
-	for _, want := range []string{"📷 Photo for March 2026 saved.", "Could not read the value", "too large", "Pick the meter in the photo"} {
+	for _, want := range []string{"📷 Could not read the numbers automatically.", "💡 Shoot closer", "too large", "Which meter is in the photo?"} {
 		if !strings.Contains(card.text, want) {
 			t.Errorf("card lacks %q: %q", want, card.text)
 		}

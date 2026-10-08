@@ -31,6 +31,8 @@
   "category.internet": "🌐 Интернет",
   "category.other": "📦 Другое",
   "category.utilities": "🧾 Коммуналка (одной суммой)",
+  "core.unit.kwh": "кВт·ч",
+  "core.unit.m3": "м³",
   "meter.electricity": "Электроэнергия",
   "meter.gas": "Газ",
   "meter.water_cold": "Холодная вода",

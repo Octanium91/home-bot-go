@@ -141,12 +141,15 @@ func (b *Bot) billDatePrompt(c *call, s *fsm.Session) (string, *models.InlineKey
 }
 
 // billNotePrompt asks for an optional note.
-func (b *Bot) billNotePrompt(c *call, _ *fsm.Session) (string, *models.InlineKeyboardMarkup) {
+func (b *Bot) billNotePrompt(c *call, s *fsm.Session) (string, *models.InlineKeyboardMarkup) {
 	lang := c.lang
-	return b.t(lang, "finance.bill_note_prompt"), keyboard(
-		row(btn(b.t(lang, "core.skip"), cbPay+"note:skip")),
-		b.cancelRow(lang, cbPay+"cancel"),
-	)
+	var rows [][]models.InlineKeyboardButton
+	if note := s.String(keyBillNote); s.Bool(keyBillPrefilled) && note != "" {
+		// The caption of the receipt's photo.
+		rows = append(rows, row(btn(b.t(lang, "finance.btn_keep", map[string]any{"Value": truncateRunes(note, 30)}), cbPay+"keep")))
+	}
+	rows = append(rows, row(btn(b.t(lang, "core.skip"), cbPay+"note:skip")), b.cancelRow(lang, cbPay+"cancel"))
+	return b.t(lang, "finance.bill_note_prompt"), keyboard(rows...)
 }
 
 // startBill begins the bill dialogue from a command or global callback (no
@@ -343,6 +346,8 @@ func (b *Bot) stBillDate(ctx context.Context, c *call, s *fsm.Session, ev fsm.Ev
 // stBillNote stores the optional note and saves the bill.
 func (b *Bot) stBillNote(ctx context.Context, c *call, s *fsm.Session, ev fsm.Event) (fsm.State, error) {
 	switch {
+	case keepPressed(s, ev):
+		// The note stays as it came (the caption of the photo).
 	case ev.Kind == fsm.EventCallback && ev.Data == cbPay+"note:skip":
 		s.Set(keyBillNote, "")
 	case ev.Kind == fsm.EventText:
@@ -429,17 +434,10 @@ func (b *Bot) saveBillOfPhoto(ctx context.Context, c *call, id int64, bill servi
 	return text, nil
 }
 
-// billSavedText renders the confirmation of a stored bill.
+// billSavedText confirms a bill recorded by the dialogue the way its card
+// shows it.
 func (b *Bot) billSavedText(c *call, pay *domain.Payment) string {
-	text := b.t(c.lang, "finance.bill_saved", map[string]any{
-		"Category": b.categoryName(c.lang, pay.Category),
-		"Amount":   pay.Money().Format(c.lang),
-		"Date":     b.formatDate(c.lang, pay.PaidAt.In(c.home.Location())),
-		"Period":   b.periodName(c.lang, pay.Period),
-	})
-	if pay.Note != "" {
-		text += "\n" + b.t(c.lang, "finance.bill_saved_note", map[string]any{"Note": pay.Note})
-	}
+	text, _ := b.paymentCard(c, pay, false)
 	return text
 }
 
@@ -463,7 +461,7 @@ func (b *Bot) billPeriodPrompt(c *call, s *fsm.Session) (string, *models.InlineK
 	byDate := b.billPeriod(c, s)
 	var periods []models.InlineKeyboardButton
 	for _, q := range b.billPeriodChoices(c, s) {
-		periods = append(periods, b.periodButton(lang, q, cbPay+"per:"+q.String()))
+		periods = append(periods, b.periodButton(lang, "finance.btn_for_month", q, cbPay+"per:"+q.String()))
 	}
 	d, _ := parseISODate(s.String(keyBillDate), c.home.Location())
 	text := b.t(lang, "finance.bill_period_prompt", map[string]any{

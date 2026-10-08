@@ -75,6 +75,9 @@ const (
 	// albumSettle is how long the photos of an album wait after the latest
 	// of them arrived before they are read: the rest may be on its way.
 	albumSettle = 3 * time.Second
+	// slowCard is how long a photo may wait for its card before the card
+	// comes as a new message rather than an edit of the progress one.
+	slowCard = 15 * time.Second
 	// maxDownloadAttempts bounds the downloads of a photo that fail while
 	// Telegram answers otherwise; the user is then asked for the value.
 	maxDownloadAttempts = 6
@@ -162,15 +165,12 @@ func (b *Bot) readerReady(s *domain.HomeSettings, name string) bool {
 	return len(b.photoReaders(s, []string{name})) > 0
 }
 
-// readerTitle is the display name of a reader.
-func readerTitle(name string) string {
+// readerName is the name of a reader people understand: the home server,
+// Google (finance.reader.*).
+func (b *Bot) readerName(lang domain.Language, name string) string {
 	switch name {
-	case ocr.ReaderOllama:
-		return "Ollama"
-	case ocr.ReaderGemini:
-		return "Gemini"
-	case "telegram":
-		return "Telegram"
+	case ocr.ReaderOllama, ocr.ReaderGemini, "telegram":
+		return b.t(lang, "finance.reader."+name)
 	}
 	return name
 }
@@ -312,7 +312,8 @@ func (b *Bot) savePhoto(ctx context.Context, c *call, settings *domain.HomeSetti
 // user is told that reading the receipt again takes it in.
 func (b *Bot) saveLatePage(ctx context.Context, c *call, p, lead *domain.Photo) {
 	p.Status, p.LeadID = domain.PhotoDone, lead.ID
-	if msg, err := b.sendReply(ctx, c.chatID, c.in.messageID, b.t(c.lang, "finance.album_late"), nil); err != nil {
+	again := keyboard(row(btn(b.t(c.lang, "finance.btn_album_reread"), cbPhoto+"retry:"+strconv.FormatInt(lead.ID, 10))))
+	if msg, err := b.sendReply(ctx, c.chatID, c.in.messageID, b.t(c.lang, "finance.album_late"), again); err != nil {
 		b.log.Warn("telegram: tell about a late page of an album", "chat", c.chatID, "err", err)
 	} else {
 		p.ReplyID = msg.ID
@@ -714,7 +715,7 @@ func (b *Bot) finishRead(ctx context.Context, user *domain.User, settings *domai
 	b.deps.Photos.RecordRead(ctx, p, time.Since(start))
 	b.log.Info("telegram: photo read", "photo", p.ID, "status", p.Status, "kind", p.Kind, "reader", p.ReadBy,
 		"meter", p.Meter, "failures", strings.Join(p.Failures, ","), "elapsed", time.Since(start).Round(time.Millisecond))
-	b.showCard(ctx, user, settings, lang, p)
+	b.showReadCard(ctx, user, settings, lang, p)
 }
 
 // finishAlbum stores an album read as one receipt rc: the photo with the
@@ -743,7 +744,7 @@ func (b *Bot) finishAlbum(ctx context.Context, user *domain.User, settings *doma
 	b.deps.Photos.RecordRead(ctx, lead, time.Since(start))
 	b.log.Info("telegram: album read as one receipt", "photo", lead.ID, "photos", len(ps), "reader", lead.ReadBy,
 		"failures", strings.Join(lead.Failures, ","), "elapsed", time.Since(start).Round(time.Millisecond))
-	b.showCard(ctx, user, settings, lang, lead)
+	b.showReadCard(ctx, user, settings, lang, lead)
 }
 
 // albumLead is the photo of an album that carries its receipt rc: the one
@@ -861,6 +862,25 @@ func (b *Bot) showCard(ctx context.Context, user *domain.User, settings *domain.
 	b.putPhotoCard(ctx, p, text, kb)
 }
 
+// showReadCard shows the card of a photo just read: in place of its
+// progress message, or, when the photo waited long (slowCard), as a new
+// reply that notifies (an edit does not) with the progress message removed.
+func (b *Bot) showReadCard(ctx context.Context, user *domain.User, settings *domain.HomeSettings, lang domain.Language, p *domain.Photo) {
+	if p.ReplyID == 0 || p.CreatedAt.IsZero() || b.now().Sub(p.CreatedAt) < slowCard {
+		b.showCard(ctx, user, settings, lang, p)
+		return
+	}
+	text, kb := b.photoCard(ctx, lang, user, settings, p)
+	msg, err := b.sendReply(ctx, p.ChatID, p.MessageID, text, kb)
+	if err != nil {
+		b.putPhotoCard(ctx, p, text, kb)
+		return
+	}
+	progress := p.ReplyID
+	b.setPhotoCard(ctx, p, msg.ID)
+	b.deleteMessage(ctx, p.ChatID, progress)
+}
+
 // putPhotoCard shows text in place of the progress message of p (a new
 // reply when there is none or the edit fails) and records which message
 // carries the card. A card that cannot reach Telegram stays pending and is
@@ -950,15 +970,14 @@ func (b *Bot) deliverCard(ctx context.Context, p *domain.Photo) {
 
 // --- cards ---------------------------------------------------------------------
 
-// photoProgress is the text shown while the photo waits for the readers;
-// a photo read again names the reader that starts.
+// photoProgress is the text shown while the photo waits for the readers.
 func (b *Bot) photoProgress(lang domain.Language, s *domain.HomeSettings, p *domain.Photo) string {
 	readers := b.photoReaders(s, p.Readers)
 	switch {
 	case len(readers) == 0:
 		return b.t(lang, "finance.photo_saved")
 	case len(p.Readers) > 0 || len(p.Tried) > 0:
-		return b.t(lang, "finance.photo_rereading", map[string]any{"Reader": readerTitle(readers[0].Name())})
+		return b.t(lang, "finance.photo_rereading")
 	default:
 		return b.t(lang, "finance.photo_reading")
 	}
@@ -990,7 +1009,7 @@ func (b *Bot) photoCard(ctx context.Context, lang domain.Language, user *domain.
 		return b.t(lang, "finance.receipt_done"), nil
 	case p.Meter != "" && p.Value != nil:
 		return b.t(lang, "finance.meter_recorded", map[string]any{
-			"Meter": b.meterName(lang, p.Meter), "Value": formatReading(*p.Value), "Period": b.periodName(lang, p.Period),
+			"Meter": b.meterLabel(lang, p.Meter), "Value": b.readingValue(lang, p.Meter, *p.Value), "Period": b.monthName(lang, p.Period),
 		}), nil
 	default:
 		return b.t(lang, "finance.photo_done", map[string]any{"Period": b.periodName(lang, p.Period)}), nil
@@ -999,93 +1018,139 @@ func (b *Bot) photoCard(ctx context.Context, lang domain.Language, user *domain.
 
 // reviewCard shows the value read from a meter photo for the user's check:
 // the previous reading and the consumption, a warning when the value is
-// lower than before or the period already has one, who read it.
+// lower than before or the month has one already; one main button records
+// it, then the fixes, the month and another read, and the photo is dropped
+// on a row of its own.
 func (b *Bot) reviewCard(ctx context.Context, lang domain.Language, user *domain.User, s *domain.HomeSettings, p *domain.Photo) (string, *models.InlineKeyboardMarkup) {
 	value := *p.Value
-	period := b.periodName(lang, p.Period)
-	var sb strings.Builder
+	month := b.monthName(lang, p.Period)
+	var lines []string
+	replace := false
 	if p.Meter == "" {
-		sb.WriteString(b.t(lang, "finance.photo_review_nometer", map[string]any{"Value": formatReading(value), "Period": period}))
+		lines = append(lines, b.t(lang, "finance.photo_review_nometer", map[string]any{"Value": readingNumber(lang, value), "Period": month}))
 	} else {
-		sb.WriteString(b.t(lang, "finance.photo_review", map[string]any{
-			"Meter": b.meterLabel(lang, p.Meter), "Value": formatReading(value), "Period": period,
+		lines = append(lines, b.t(lang, "finance.photo_review", map[string]any{
+			"Meter": b.meterLabel(lang, p.Meter), "Value": b.readingValue(lang, p.Meter, value), "Period": month,
 		}))
 		if prev, err := b.deps.Meters.PreviousBefore(ctx, user.ID, p.Meter, p.Period); err == nil {
-			sb.WriteString("\n" + b.t(lang, "finance.photo_prev", map[string]any{
-				"Value": formatReading(prev.Value), "Period": b.periodName(lang, prev.Period), "Delta": formatDelta(value - prev.Value),
+			lines = append(lines, b.t(lang, "finance.photo_prev", map[string]any{
+				"Value": b.readingValue(lang, p.Meter, prev.Value), "Period": b.monthName(lang, prev.Period),
+				"Delta": b.deltaValue(lang, p.Meter, value-prev.Value),
 			}))
 			if value < prev.Value {
-				sb.WriteString("\n" + b.t(lang, "finance.photo_lower"))
+				lines = append(lines, b.t(lang, "finance.photo_lower"))
 			}
 		}
 		if rs, err := b.deps.Meters.Readings(ctx, user.ID, p.Period); err == nil {
 			if r, ok := latestByMeter(rs)[p.Meter]; ok {
-				sb.WriteString("\n" + b.t(lang, "finance.photo_existing", map[string]any{"Value": formatReading(r.Value), "Period": period}))
+				replace = true
+				lines = append(lines, b.t(lang, "finance.photo_existing", map[string]any{"Value": b.readingValue(lang, p.Meter, r.Value), "Period": month}))
 			}
 		}
 	}
 	if p.Confidence > 0 && p.Confidence < 0.5 {
-		sb.WriteString("\n" + b.t(lang, "finance.ocr_low_confidence"))
+		lines = append(lines, b.t(lang, "finance.ocr_low_confidence"))
 	}
-	if p.ReadBy != "" {
-		sb.WriteString("\n" + b.t(lang, "finance.photo_read_by", map[string]any{"Reader": readerTitle(p.ReadBy), "Model": p.Model}))
-	}
-	if notes := b.failureLines(lang, p.Failures); notes != "" {
-		sb.WriteString("\n" + notes)
+	if notes := b.failureNotes(lang, user, p); notes != "" {
+		lines = append(lines, notes)
 	}
 	id := strconv.FormatInt(p.ID, 10)
 	var rows [][]models.InlineKeyboardButton
 	if p.Meter == "" {
 		rows = append(rows, b.photoMeterRows(lang, s, p)...)
 	} else {
-		sb.WriteString("\n\n" + b.t(lang, "finance.photo_check"))
+		ok := "finance.btn_photo_ok"
+		if replace {
+			ok = "finance.btn_photo_replace"
+		}
+		lines = append(lines, "", b.t(lang, "finance.photo_check"))
 		rows = append(rows,
-			row(btn(b.t(lang, "finance.btn_photo_ok"), cbPhoto+"ok:"+id), btn(b.t(lang, "finance.btn_photo_fix"), cbPhoto+"fix:"+id)),
-			row(btn(b.t(lang, "finance.btn_photo_meter"), cbPhoto+"meters:"+id)))
+			row(btn(b.t(lang, ok), cbPhoto+"ok:"+id)),
+			row(btn(b.t(lang, "finance.btn_photo_fix"), cbPhoto+"fix:"+id), btn(b.t(lang, "finance.btn_photo_meter"), cbPhoto+"meters:"+id)))
 	}
-	rows = append(rows, b.photoPeriodRow(lang, user, p))
-	if p.ReadBy != ocr.ReaderGemini && b.readerReady(s, ocr.ReaderGemini) {
-		rows = append(rows, row(btn(b.t(lang, "finance.btn_photo_gemini"), cbPhoto+"gemini:"+id)))
-	}
-	rows = append(rows, row(btn(b.t(lang, "finance.btn_photo_delete"), cbPhoto+"del:"+id)))
-	return sb.String(), keyboard(rows...)
+	rows = append(rows, b.photoMoreRows(lang, user, s, p)...)
+	return strings.Join(lines, "\n"), keyboard(rows...)
 }
 
-// manualCard asks for the value of a photo nobody read: the reasons, the
-// meter to pick, and another try when a reader is set up.
+// manualCard asks for the value of a photo nobody read: a tip for the next
+// photo, why it failed (for the owner, who can do something about it), the
+// meter to pick or the value to type, the month and another read.
 func (b *Bot) manualCard(lang domain.Language, user *domain.User, s *domain.HomeSettings, p *domain.Photo) (string, *models.InlineKeyboardMarkup) {
-	var sb strings.Builder
-	sb.WriteString(b.t(lang, "finance.photo_manual", map[string]any{"Period": b.periodName(lang, p.Period)}))
+	lines := []string{b.t(lang, "finance.photo_manual")}
 	readers := b.photoReaders(s, nil)
-	switch notes := b.failureLines(lang, p.Failures); {
+	for _, f := range p.Failures {
+		if _, reason, _ := strings.Cut(f, ":"); reason == "nothing" || reason == "too_large" {
+			lines = append(lines, b.t(lang, "finance.photo_tip"))
+			break
+		}
+	}
+	switch notes := b.failureNotes(lang, user, p); {
 	case notes != "":
-		sb.WriteString("\n" + b.t(lang, "finance.photo_failed") + "\n" + notes)
+		lines = append(lines, notes)
 	case len(readers) == 0:
-		sb.WriteString("\n" + b.t(lang, "finance.photo_no_readers"))
+		lines = append(lines, b.t(lang, "finance.photo_no_readers"))
 	}
 	id := strconv.FormatInt(p.ID, 10)
 	var rows [][]models.InlineKeyboardButton
 	if p.Meter == "" {
-		sb.WriteString("\n\n" + b.t(lang, "finance.photo_pick_meter"))
+		lines = append(lines, "", b.t(lang, "finance.photo_pick_meter"))
 		rows = append(rows, b.photoMeterRows(lang, s, p)...)
 	} else {
-		sb.WriteString("\n\n" + b.t(lang, "finance.photo_enter", map[string]any{"Meter": b.meterLabel(lang, p.Meter)}))
-		rows = append(rows, row(btn(b.t(lang, "finance.btn_photo_enter"), cbPhoto+"fix:"+id),
-			btn(b.t(lang, "finance.btn_photo_meter"), cbPhoto+"meters:"+id)))
+		lines = append(lines, "", b.t(lang, "finance.photo_enter", map[string]any{
+			"Meter": b.meterLabel(lang, p.Meter), "Period": b.monthName(lang, p.Period),
+		}))
+		rows = append(rows, row(btn(b.t(lang, "finance.btn_photo_enter"), cbPhoto+"fix:"+id)),
+			row(btn(b.t(lang, "finance.btn_photo_meter"), cbPhoto+"meters:"+id)))
 	}
 	if p.Purpose == domain.PhotoAuto {
-		sb.WriteString("\n" + b.t(lang, "finance.photo_receipt_hint"))
+		lines = append(lines, b.t(lang, "finance.photo_receipt_hint"))
 	}
-	rows = append(rows, b.photoPeriodRow(lang, user, p))
-	var again []models.InlineKeyboardButton
-	if len(readers) > 0 {
-		again = append(again, btn(b.t(lang, "finance.btn_photo_retry"), cbPhoto+"retry:"+id))
+	rows = append(rows, b.photoMoreRows(lang, user, s, p)...)
+	return strings.Join(lines, "\n"), keyboard(rows...)
+}
+
+// photoMoreRows are the last rows of a card: the other month and another
+// read, then dropping the photo.
+func (b *Bot) photoMoreRows(lang domain.Language, user *domain.User, s *domain.HomeSettings, p *domain.Photo) [][]models.InlineKeyboardButton {
+	id := strconv.FormatInt(p.ID, 10)
+	more := b.photoPeriodRow(lang, user, p)
+	if again, ok := b.rereadButton(lang, s, p); ok {
+		more = append(more, again)
 	}
-	if len(readers) > 1 && b.readerReady(s, ocr.ReaderGemini) {
-		again = append(again, btn(b.t(lang, "finance.btn_photo_gemini"), cbPhoto+"gemini:"+id))
+	var rows [][]models.InlineKeyboardButton
+	if len(more) > 2 {
+		rows = append(rows, more[:len(more)-1], more[len(more)-1:])
+	} else if len(more) > 0 {
+		rows = append(rows, more)
 	}
-	rows = append(rows, again, row(btn(b.t(lang, "finance.btn_photo_delete"), cbPhoto+"del:"+id)))
-	return sb.String(), keyboard(rows...)
+	return append(rows, row(btn(b.t(lang, "finance.btn_photo_delete"), cbPhoto+"del:"+id)))
+}
+
+// rereadButton reads the photo again: Gemini, for a second opinion, after
+// the home server read it; every reader otherwise. None without a reader.
+func (b *Bot) rereadButton(lang domain.Language, s *domain.HomeSettings, p *domain.Photo) (models.InlineKeyboardButton, bool) {
+	id := strconv.FormatInt(p.ID, 10)
+	label := b.t(lang, "finance.btn_photo_reread")
+	switch {
+	case p.ReadBy == ocr.ReaderOllama && b.readerReady(s, ocr.ReaderGemini):
+		return btn(label, cbPhoto+"gemini:"+id), true
+	case len(b.photoReaders(s, nil)) > 0:
+		return btn(label, cbPhoto+"retry:"+id), true
+	}
+	return models.InlineKeyboardButton{}, false
+}
+
+// failureNotes says why the readers failed, for the owner of the home only
+// (a reader is theirs to set up); others are not told about servers.
+func (b *Bot) failureNotes(lang domain.Language, user *domain.User, p *domain.Photo) string {
+	if p.SentBy != 0 && p.SentBy != user.ID {
+		return ""
+	}
+	notes := b.failureLines(lang, p.Failures)
+	if notes == "" {
+		return ""
+	}
+	return b.t(lang, "finance.photo_failed") + "\n" + notes
 }
 
 // failureLines renders the reasons why the readers failed, one per line.
@@ -1094,7 +1159,7 @@ func (b *Bot) failureLines(lang domain.Language, failures []string) string {
 	for _, f := range failures {
 		name, reason, _ := strings.Cut(f, ":")
 		lines = append(lines, b.t(lang, "finance.photo_fail_line", map[string]any{
-			"Reader": readerTitle(name), "Reason": b.t(lang, "finance.photo_fail."+reason),
+			"Reader": b.readerName(lang, name), "Reason": b.t(lang, "finance.photo_fail."+reason),
 		}))
 	}
 	return strings.Join(lines, "\n")
@@ -1139,7 +1204,7 @@ func (b *Bot) photoPeriodRow(lang domain.Language, user *domain.User, p *domain.
 	id := strconv.FormatInt(p.ID, 10)
 	var out []models.InlineKeyboardButton
 	for _, q := range periodsBesides(cur, own) {
-		out = append(out, b.periodButton(lang, q, cbPhoto+"p:"+id+":"+q.String()))
+		out = append(out, b.periodButton(lang, "finance.btn_photo_period", q, cbPhoto+"p:"+id+":"+q.String()))
 	}
 	return out
 }
@@ -1270,7 +1335,7 @@ func (b *Bot) photoAction(ctx context.Context, c *call, action string, id int64,
 		if !b.storePhoto(ctx, p) {
 			return nil, errors.New("telegram: save the month of the photo")
 		}
-		b.answer(ctx, c, b.periodName(lang, q), false)
+		b.answer(ctx, c, b.t(lang, "finance.fix_month_toast", map[string]any{"Month": b.monthName(lang, q)}), false)
 		show()
 	case "gemini", "retry":
 		var only []string
@@ -1287,6 +1352,17 @@ func (b *Bot) photoAction(ctx context.Context, c *call, action string, id int64,
 		b.answer(ctx, c, "", false)
 		show()
 		b.wakePhotos()
+	case "cur":
+		cur := domain.Currency(arg)
+		if !receipt || !cur.Valid() {
+			return invalidChoice()
+		}
+		p.Receipt.Currency, p.Receipt.Foreign = cur, ""
+		if !b.storePhoto(ctx, p) {
+			return nil, errors.New("telegram: save the currency of the receipt")
+		}
+		b.answer(ctx, c, "", false)
+		show()
 	case "rs", "ri":
 		if !receipt {
 			return invalidChoice()
@@ -1304,6 +1380,9 @@ func (b *Bot) photoAction(ctx context.Context, c *call, action string, id int64,
 		b.log.Info("telegram: photo deleted", "user", c.home.ID, "photo", p.ID)
 		b.answer(ctx, c, "", false)
 		b.edit(ctx, c, b.t(lang, "finance.photo_deleted"), nil)
+		if p.ReplyID != 0 && p.ReplyID != c.in.messageID {
+			_ = b.editOnly(ctx, p.ChatID, p.ReplyID, b.t(lang, "finance.photo_deleted"), nil)
+		}
 	case "back":
 		b.answer(ctx, c, "", false)
 		show()
@@ -1345,9 +1424,10 @@ func (b *Bot) requeueRead(ctx context.Context, p *domain.Photo, only []string) e
 
 // confirmPhoto records the reading of p with value and finishes its card;
 // typed tells that the value came from the photo_value prompt (the card is
-// then edited by id and the confirmation answers the typed value). Once
-// every meter of the home has a reading for the month, the summary with
-// the submission button follows.
+// then edited by id and the confirmation answers the typed value). The
+// confirmation says which meters of the home still miss a reading for the
+// month, with a button that enters them; once none is missing, the summary
+// with the submission button is part of it.
 func (b *Bot) confirmPhoto(ctx context.Context, c *call, s *domain.HomeSettings, p *domain.Photo, value float64, typed bool) error {
 	lang := c.lang
 	prev, err := b.deps.Meters.PreviousBefore(ctx, c.home.ID, p.Meter, p.Period)
@@ -1375,6 +1455,7 @@ func (b *Bot) confirmPhoto(ctx context.Context, c *call, s *domain.HomeSettings,
 	b.log.Info("telegram: meter reading recorded from a photo", "user", c.home.ID, "photo", p.ID,
 		"meter", r.Meter, "period", r.Period.String(), "value", r.Value, "source", r.Source)
 	text := b.readingText(lang, r, prev)
+	card := text
 	readings, err := b.deps.Meters.Readings(ctx, c.home.ID, p.Period)
 	if err != nil {
 		return err
@@ -1386,29 +1467,30 @@ func (b *Bot) confirmPhoto(ctx context.Context, c *call, s *domain.HomeSettings,
 			missing = append(missing, b.meterLabel(lang, m))
 		}
 	}
-	if len(missing) > 0 {
+	var kb *models.InlineKeyboardMarkup
+	switch submitted, err := b.deps.Meters.IsSubmitted(ctx, c.home.ID, p.Period); {
+	case err != nil:
+		return err
+	case len(missing) > 0:
 		text += "\n" + b.t(lang, "finance.photo_missing", map[string]any{
-			"Period": b.periodName(lang, p.Period), "Meters": strings.Join(missing, ", "),
+			"Period": b.monthName(lang, p.Period), "Meters": strings.Join(missing, ", "),
 		})
+		kb = keyboard(row(btn(b.t(lang, "finance.btn_meters_rest"), cbMtr+"start:"+p.Period.String())))
+	case !submitted:
+		summary, err := b.meterSummary(ctx, c, p.Period, readings)
+		if err != nil {
+			return err
+		}
+		text += "\n\n" + summary + "\n\n" + b.t(lang, "finance.meters_confirm_hint")
+		kb = b.submitKeyboard(lang, p.Period)
 	}
 	b.answer(ctx, c, b.t(lang, "finance.saved_toast"), false)
 	if typed {
-		b.putPhotoCard(ctx, p, text, nil)
-		b.reply(ctx, c, text, nil)
+		b.putPhotoCard(ctx, p, card, nil)
+		b.reply(ctx, c, text, kb)
 	} else {
-		b.edit(ctx, c, text, nil)
+		b.edit(ctx, c, text, kb)
 	}
-	if len(missing) > 0 {
-		return nil
-	}
-	if submitted, err := b.deps.Meters.IsSubmitted(ctx, c.home.ID, p.Period); err != nil || submitted {
-		return err
-	}
-	summary, err := b.meterSummary(ctx, c, p.Period, readings)
-	if err != nil {
-		return err
-	}
-	b.reply(ctx, c, summary+"\n\n"+b.t(lang, "finance.meters_confirm_hint"), b.submitKeyboard(lang, p.Period))
 	return nil
 }
 
@@ -1441,29 +1523,35 @@ func (b *Bot) startPhotoValue(ctx context.Context, c *call, p *domain.Photo) {
 			return
 		}
 	}
-	if err := b.fsm.Start(ctx, c.actor.ID, stPhotoValue, data); err != nil {
-		b.reportError(ctx, c, err)
-		return
-	}
 	b.answer(ctx, c, "", false)
 	lang := c.lang
-	var sb strings.Builder
-	sb.WriteString(b.t(lang, "finance.meter_value_prompt", map[string]any{
-		"Meter": b.meterName(lang, p.Meter), "Period": b.periodName(lang, p.Period),
-	}))
+	lines := []string{b.t(lang, "finance.meter_value_prompt", map[string]any{
+		"Meter": b.meterLabel(lang, p.Meter), "Period": b.monthName(lang, p.Period),
+	})}
 	if p.Value != nil {
-		sb.WriteString("\n" + b.t(lang, "finance.meter_prefill", map[string]any{"Value": formatReading(*p.Value)}))
+		lines = append(lines, b.t(lang, "finance.meter_prefill", map[string]any{"Value": b.readingValue(lang, p.Meter, *p.Value)}))
 	}
 	prev, err := b.deps.Meters.PreviousBefore(ctx, c.home.ID, p.Meter, p.Period)
 	switch {
 	case err == nil:
-		sb.WriteString("\n" + b.t(lang, "finance.meter_prev", map[string]any{
-			"Value": formatReading(prev.Value), "Period": b.periodName(lang, prev.Period),
+		lines = append(lines, b.t(lang, "finance.meter_prev", map[string]any{
+			"Value": b.readingValue(lang, p.Meter, prev.Value), "Period": b.monthName(lang, prev.Period),
 		}))
 	case errors.Is(err, domain.ErrNotFound):
-		sb.WriteString("\n" + b.t(lang, "finance.meter_no_prev"))
+		lines = append(lines, b.t(lang, "finance.meter_no_prev"))
 	}
-	b.reply(ctx, c, sb.String(), keyboard(b.cancelRow(lang, cbPhoto+"stop:"+strconv.FormatInt(p.ID, 10))))
+	id, err := b.sendTextID(ctx, c.chatID, strings.Join(lines, "\n"), keyboard(b.cancelRow(lang, cbPhoto+"stop:"+strconv.FormatInt(p.ID, 10))))
+	if err != nil {
+		b.log.Warn("telegram: send the value prompt of a photo", "chat", c.chatID, "err", err)
+	} else {
+		data[keyPromptMsg] = id
+	}
+	if err := b.fsm.Start(ctx, c.actor.ID, stPhotoValue, data); err != nil {
+		b.reportError(ctx, c, err)
+		if id != 0 {
+			b.setKeyboard(ctx, c.chatID, id, nil)
+		}
+	}
 }
 
 // stPhotoValue records the value typed for a photo (photos sent meanwhile
@@ -1507,6 +1595,7 @@ func (b *Bot) stPhotoValue(ctx context.Context, c *call, s *fsm.Session, ev fsm.
 	if err != nil {
 		return s.State, err
 	}
+	b.clearPrompt(ctx, c, s)
 	if err := b.confirmPhoto(ctx, c, settings, p, v, true); err != nil {
 		return s.State, err
 	}
@@ -1521,7 +1610,7 @@ func (b *Bot) leavePhotoValue(ctx context.Context, c *call, s *fsm.Session) (fsm
 		return next, nil
 	}
 	s.Data = data
-	text, kb, err := b.meterOverview(ctx, c, s, true)
+	text, kb, err := b.meterOverview(ctx, c, s, "")
 	if err != nil {
 		b.log.Warn("telegram: show the meter overview again", "user", c.home.ID, "err", err)
 		return next, nil
@@ -1573,7 +1662,7 @@ func (b *Bot) stopPhotoValue(ctx context.Context, c *call, id int64) {
 	b.edit(ctx, c, b.t(c.lang, "core.cancelled"), nil)
 	if next != fsm.StateIdle {
 		s := &fsm.Session{UserID: c.home.ID, State: next, Data: data}
-		if text, kb, err := b.meterOverview(ctx, c, s, false); err == nil {
+		if text, kb, err := b.meterOverview(ctx, c, s, ""); err == nil {
 			b.reply(ctx, c, text, kb)
 		}
 	}

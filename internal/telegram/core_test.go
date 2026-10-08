@@ -52,7 +52,7 @@ func TestStartDuringDialogueAbandonsIt(t *testing.T) {
 	// Plain text afterwards is not swallowed by the abandoned input: a
 	// number points at the readings.
 	tb.text(t, "12345")
-	tb.expectLast(t, "That looks like a reading")
+	tb.expectLast(t, "Looks like a meter reading")
 	st, _ := tb.db.repos().HomeSettings.Get(context.Background(), tb.user(t).ID)
 	if st.RentAmount != 1200050 {
 		t.Errorf("rent amount changed to %d after the dialogue was abandoned", st.RentAmount)

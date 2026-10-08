@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -32,23 +33,18 @@ func TestPhotoReceiptSave(t *testing.T) {
 	onboardWithoutInverter(t, tb)
 	readers := setupOCR(t, tb, receiptExt(), nil)
 
-	card := sendPhotoAndWait(t, tb, "file-42", "March bill", "Receipt recognised")
+	card := sendPhotoAndWait(t, tb, "file-42", "March bill", "🧾 Bill:")
 	p := tb.lastPhoto(t)
-	want := "🧾 Receipt recognised:\n" +
-		"Amount: ₴850.50\n" +
-		"Category: ⚡ Electricity\n" +
-		"Period: February 2026\n" +
-		"Date: Mar 5, 2026\n" +
-		"🤖 Ollama (vision-test)\n" +
+	want := "🧾 Bill: ⚡ Electricity, ₴850.50\n" +
+		"For February · paid Mar 5\n" +
 		"\n" +
-		"Save it as a utility bill?"
+		"Is it right?"
 	if card.text != want {
 		t.Errorf("card =\n%s\nwant\n%s", card.text, want)
 	}
-	for _, d := range []string{photoData("rs", p.ID), photoData("re", p.ID), photoData("del", p.ID), photoData("p", p.ID, "2026-03")} {
-		if !card.hasButton(d) {
-			t.Errorf("card lacks %s: %v", d, card.inlineData())
-		}
+	// Save first, the fixes, another read, then dropping it on its own row.
+	if got := strings.Join(card.inlineData(), " "); got != "pho:rs:1 pho:re:1 pho:p:1:2026-03 pho:retry:1 pho:del:1" {
+		t.Errorf("card buttons = %s", got)
 	}
 	if card.hasButton(photoData("ri", p.ID)) || card.hasButton(photoData("ok", p.ID)) {
 		t.Errorf("a plain receipt is saved as one bill: %v", card.inlineData())
@@ -65,11 +61,11 @@ func TestPhotoReceiptSave(t *testing.T) {
 
 	tb.press(t, card.messageID, photoData("rs", p.ID))
 	saved := tb.cardOf(t, card)
-	if !strings.HasPrefix(saved.text, "✅ Bill saved: ⚡ Electricity, ₴850.50, paid on Mar 5, 2026 (period: February 2026).") ||
-		!strings.Contains(saved.text, "Note: March bill") || saved.markup != nil {
+	pays := tb.payments(t)
+	if saved.text != "✅ Recorded: ⚡ Electricity, ₴850.50\nThe bill for February · paid Mar 5\n📝 Note: March bill" ||
+		len(pays) != 1 || !saved.hasButton(cbPay+"undo:"+strconv.FormatInt(pays[0].ID, 10)) {
 		t.Errorf("saved card = %q %v", saved.text, saved.inlineData())
 	}
-	pays := tb.payments(t)
 	if len(pays) != 1 || pays[0].Source != domain.SourceOCR || pays[0].Amount != 85050 || pays[0].Category != "electricity" ||
 		pays[0].Note != "March bill" || pays[0].Period != period(time.February) || pays[0].PaidAt.Day() != 5 {
 		t.Fatalf("payments = %+v", pays)
@@ -89,14 +85,14 @@ func TestPhotoReceiptsAtOnce(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
 	readers := setupOCR(t, tb, &ocr.Extraction{Kind: ocr.KindReceipt, Amount: f64(10), Currency: "UAH", Category: "gas", Date: "2026-03-05"}, nil)
-	first := sendPhotoAndWait(t, tb, "file-a", "", "Amount: ₴10")
+	first := sendPhotoAndWait(t, tb, "file-a", "", "🧾 Bill: 🔥 Gas, ₴10")
 	firstID := tb.lastPhoto(t).ID
 	readers.ollama.set(&ocr.Extraction{Kind: ocr.KindReceipt, Amount: f64(20), Currency: "UAH", Category: "electricity", Date: "2026-03-06"}, nil)
-	second := sendPhotoAndWait(t, tb, "file-b", "", "Amount: ₴20")
+	second := sendPhotoAndWait(t, tb, "file-b", "", "🧾 Bill: ⚡ Electricity, ₴20")
 	secondID := tb.lastPhoto(t).ID
 
 	tb.press(t, second.messageID, photoData("rs", secondID))
-	if c := tb.cardOf(t, second); !strings.HasPrefix(c.text, "✅ Bill saved: ⚡ Electricity, ₴20, paid on Mar 6, 2026") {
+	if c := tb.cardOf(t, second); !strings.HasPrefix(c.text, "✅ Recorded: ⚡ Electricity, ₴20\nThe bill for February · paid Mar 6") {
 		t.Fatalf("second card = %q", c.text)
 	}
 	var wg sync.WaitGroup
@@ -138,12 +134,15 @@ func TestPhotoReceiptForeignCurrency(t *testing.T) {
 		Category: "electricity", Confidence: 0.9,
 	}, nil)
 
-	card := sendPhotoAndWait(t, tb, "file-usd", "", "Receipt recognised")
+	card := sendPhotoAndWait(t, tb, "file-usd", "", "🧾 Bill:")
 	p := tb.lastPhoto(t)
-	for _, want := range []string{"Amount: ₴850.50", "Period: January 2026", "household currency is USD", "saved in UAH"} {
+	for _, want := range []string{"Bill: ⚡ Electricity, ₴850.50", "For January", "💱 Read in UAH, while you usually pay in USD."} {
 		if !strings.Contains(card.text, want) {
 			t.Errorf("card lacks %q: %q", want, card.text)
 		}
+	}
+	if got := tb.buttonText(t, card, photoData("cur", p.ID, "USD")); got != "💱 It is USD" {
+		t.Errorf("currency button = %q", got)
 	}
 
 	tb.press(t, card.messageID, photoData("re", p.ID))
@@ -165,8 +164,8 @@ func TestPhotoReceiptForeignCurrency(t *testing.T) {
 	date := tb.expectLast(t, "When was $22.50 paid")
 	tb.press(t, date.messageID, cbPay+"keep")
 	tb.press(t, tb.api.last().messageID, cbPay+"note:skip")
-	tb.expectLast(t, "Bill saved: ⚡ Electricity, $22.50, paid on Mar 5, 2026 (period: January 2026)")
-	if c := tb.cardOf(t, card); !strings.HasPrefix(c.text, "✅ Bill saved: ⚡ Electricity, $22.50") || c.markup != nil {
+	tb.expectLast(t, "✅ Recorded: ⚡ Electricity, $22.50\nThe bill for January · paid Mar 5")
+	if c := tb.cardOf(t, card); !strings.HasPrefix(c.text, "✅ Recorded: ⚡ Electricity, $22.50") || c.markup != nil {
 		t.Errorf("card after the dialogue = %q %v", c.text, c.inlineData())
 	}
 	tb.press(t, card.messageID, photoData("rs", p.ID))
@@ -174,14 +173,27 @@ func TestPhotoReceiptForeignCurrency(t *testing.T) {
 		t.Errorf("Save after the dialogue = %q", got)
 	}
 
-	card = sendPhotoAndWait(t, tb, "file-uah", "", "Receipt recognised")
+	card = sendPhotoAndWait(t, tb, "file-uah", "", "🧾 Bill:")
 	tb.press(t, card.messageID, photoData("rs", tb.lastPhoto(t).ID))
-	if c := tb.cardOf(t, card); !strings.HasPrefix(c.text, "✅ Bill saved: ⚡ Electricity, ₴850.50, paid on Mar 5, 2026 (period: January 2026)") {
+	if c := tb.cardOf(t, card); !strings.HasPrefix(c.text, "✅ Recorded: ⚡ Electricity, ₴850.50\nThe bill for January · paid Mar 5") {
 		t.Errorf("saved card = %q", c.text)
 	}
+	// "It is USD": the receipt takes the household currency.
+	card = sendPhotoAndWait(t, tb, "file-cur", "", "🧾 Bill:")
+	p = tb.lastPhoto(t)
+	tb.press(t, card.messageID, photoData("cur", p.ID, "USD"))
+	if c := tb.cardOf(t, card); !strings.Contains(c.text, "Bill: ⚡ Electricity, $850.50") || strings.Contains(c.text, "💱") || c.hasButton(photoData("cur", p.ID, "USD")) {
+		t.Errorf("card in the household currency = %q %v", c.text, c.inlineData())
+	}
+	tb.press(t, card.messageID, photoData("cur", p.ID, "XYZ"))
+	if got := tb.lastAnswer(); !strings.Contains(got, "pick one") {
+		t.Errorf("an unknown currency = %q", got)
+	}
+	tb.press(t, card.messageID, photoData("rs", p.ID))
 	pays := tb.payments(t)
-	if len(pays) != 2 || pays[0].Currency != domain.CurrencyUSD || pays[0].Amount != 2250 || pays[0].Source != domain.SourceOCR ||
-		pays[1].Currency != domain.CurrencyUAH || pays[1].Amount != 85050 || pays[1].Period != period(time.January) {
+	if len(pays) != 3 || pays[0].Currency != domain.CurrencyUSD || pays[0].Amount != 2250 || pays[0].Source != domain.SourceOCR ||
+		pays[1].Currency != domain.CurrencyUAH || pays[1].Amount != 85050 || pays[1].Period != period(time.January) ||
+		pays[2].Currency != domain.CurrencyUSD || pays[2].Amount != 85050 {
 		t.Fatalf("payments = %+v", pays)
 	}
 }
@@ -196,8 +208,8 @@ func TestPhotoReceiptEdit(t *testing.T) {
 		Kind: ocr.KindReceipt, Amount: f64(99), Currency: "PLN", Date: "2026-03-05", Category: "weird", Confidence: 0.3,
 	}, nil)
 
-	card := sendPhotoAndWait(t, tb, "file-7", "", "Receipt recognised")
-	for _, want := range []string{"Amount: ₴99", "Category: 📦 Other", "not sure", "The receipt is in PLN", "taken as UAH"} {
+	card := sendPhotoAndWait(t, tb, "file-7", "No. 7", "🧾 Bill:")
+	for _, want := range []string{"Bill: 📦 Other, ₴99", "Not read for sure", "The receipt is in PLN", "taken as UAH"} {
 		if !strings.Contains(card.text, want) {
 			t.Errorf("card lacks %q: %q", want, card.text)
 		}
@@ -224,10 +236,14 @@ func TestPhotoReceiptEdit(t *testing.T) {
 	tb.text(t, "120")
 	date := tb.expectLast(t, "When was ₴120 paid")
 	tb.press(t, date.messageID, cbPay+"keep")
-	tb.press(t, tb.api.last().messageID, cbPay+"note:skip")
-	tb.expectLast(t, "Bill saved: 📦 Other, ₴120, paid on Mar 5, 2026")
+	note := tb.expectLast(t, "Add a note")
+	if got := tb.buttonText(t, note, cbPay+"keep"); got != "✔️ Keep: No. 7" {
+		t.Errorf("the caption is offered as the note: %q", got)
+	}
+	tb.press(t, note.messageID, cbPay+"keep")
+	tb.expectLast(t, "✅ Recorded: 📦 Other, ₴120\nThe bill for February · paid Mar 5\n📝 Note: No. 7")
 	pays := tb.payments(t)
-	if len(pays) != 1 || pays[0].Source != domain.SourceOCR || pays[0].Amount != 12000 || pays[0].Category != "other" || pays[0].PaidAt.Day() != 5 {
+	if len(pays) != 1 || pays[0].Source != domain.SourceOCR || pays[0].Amount != 12000 || pays[0].Category != "other" || pays[0].PaidAt.Day() != 5 || pays[0].Note != "No. 7" {
 		t.Fatalf("payments = %+v", pays)
 	}
 	if p := tb.storedPhoto(t, p.ID); p.Status != domain.PhotoDone {
@@ -241,7 +257,7 @@ func TestPhotoReceiptEditWaitsForDialogue(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
 	setupOCR(t, tb, &ocr.Extraction{Kind: ocr.KindReceipt, Amount: f64(50), Currency: "UAH", Date: "2019-03-05", Category: "water"}, nil)
-	card := sendPhotoAndWait(t, tb, "file-old", "", "Date: Mar 10, 2026")
+	card := sendPhotoAndWait(t, tb, "file-old", "", "paid Mar 10")
 	p := tb.lastPhoto(t)
 
 	tb.text(t, "/settings")
@@ -265,18 +281,15 @@ func TestPhotoUtilityBillItems(t *testing.T) {
 	onboardWithoutInverter(t, tb)
 	readers := setupOCR(t, tb, utilityBill(1042.5), nil)
 
-	card := sendPhotoAndWait(t, tb, "file-bill", "", "Bill recognised")
-	want := "🧾 Bill recognised:\n" +
+	card := sendPhotoAndWait(t, tb, "file-bill", "", "🧾 Bill for")
+	want := "🧾 Bill for ₴1,042.50\n" +
 		"• ⚡ Electricity (Електроенергія): ₴512.40\n" +
 		"• 💧 Water (Водопостачання): ₴230.10\n" +
 		"• 🔥 Gas (Газ): ₴180\n" +
 		"• 📦 Other (Вивіз сміття): ₴120\n" +
-		"Total: ₴1,042.50\n" +
-		"Period: February 2026\n" +
-		"Date: Mar 10, 2026\n" +
-		"🤖 Ollama (vision-test)\n" +
+		"For February · paid Mar 10\n" +
 		"\n" +
-		"Save it per service?"
+		"Is it right? Save it per service or as one sum?"
 	if card.text != want {
 		t.Errorf("card =\n%s\nwant\n%s", card.text, want)
 	}
@@ -288,7 +301,7 @@ func TestPhotoUtilityBillItems(t *testing.T) {
 	}
 	tb.press(t, card.messageID, photoData("ri", p.ID))
 	done := tb.cardOf(t, card)
-	if !strings.HasPrefix(done.text, "✅ Saved per service for February 2026 (paid on Mar 10, 2026), ₴1,042.50 in all:") ||
+	if !strings.HasPrefix(done.text, "✅ Recorded per service: ₴1,042.50\n") || !strings.HasSuffix(done.text, "\nFor February · paid Mar 10") ||
 		!strings.Contains(done.text, "• 📦 Other (Вивіз сміття): ₴120") {
 		t.Errorf("confirmation = %q", done.text)
 	}
@@ -314,12 +327,12 @@ func TestPhotoUtilityBillItems(t *testing.T) {
 	// The same bill as one total; a total that does not match the services
 	// is pointed out.
 	readers.ollama.set(utilityBill(1100), nil)
-	card = sendPhotoAndWait(t, tb, "file-bill2", "", "Bill recognised")
+	card = sendPhotoAndWait(t, tb, "file-bill2", "", "🧾 Bill for")
 	if !strings.Contains(card.text, "The services add up to ₴1,042.50, not ₴1,100") {
 		t.Errorf("mismatch not shown: %q", card.text)
 	}
 	tb.press(t, card.messageID, photoData("rs", tb.lastPhoto(t).ID))
-	if c := tb.cardOf(t, card); !strings.HasPrefix(c.text, "✅ Bill saved: 🧾 Utilities (one sum), ₴1,100") {
+	if c := tb.cardOf(t, card); !strings.HasPrefix(c.text, "✅ Recorded: 🧾 Utilities (one sum), ₴1,100") {
 		t.Errorf("saved card = %q", c.text)
 	}
 	if pays := tb.payments(t); len(pays) != 5 || pays[4].Category != string(domain.CategoryUtilities) || pays[4].Amount != 110000 {
@@ -330,7 +343,7 @@ func TestPhotoUtilityBillItems(t *testing.T) {
 	readers.ollama.set(&ocr.Extraction{Kind: ocr.KindReceipt, Currency: "UAH", Category: "utilities", Items: []ocr.Item{
 		{Name: "Газопостачання", Category: "gas", Amount: 300}, {Name: "Розподіл газу", Category: "gas", Amount: 95.5},
 	}}, nil)
-	card = sendPhotoAndWait(t, tb, "file-gas", "", "Total: ₴395.50")
+	card = sendPhotoAndWait(t, tb, "file-gas", "", "🧾 Bill for ₴395.50")
 	tb.press(t, card.messageID, photoData("rs", tb.lastPhoto(t).ID))
 	if pays := tb.payments(t); len(pays) != 6 || pays[5].Category != "gas" || pays[5].Amount != 39550 {
 		t.Fatalf("payments = %+v", pays)
@@ -364,14 +377,14 @@ func TestScreenshotAsFile(t *testing.T) {
 	}
 	document("image/png")
 	progress := tb.api.last()
-	if progress.replyTo != tb.nextMsg || !strings.Contains(progress.text, "Photo saved") {
+	if progress.replyTo != tb.nextMsg || !strings.Contains(progress.text, "Got the photo") {
 		t.Fatalf("screenshot reply = %+v", progress)
 	}
 	if p := tb.lastPhoto(t); p.FileID != "doc-image/png" || p.FileUniqueID != "u-image/png" {
 		t.Errorf("photo = %+v", p)
 	}
 	tb.readPhotos()
-	if c := tb.cardOf(t, progress); !strings.Contains(c.text, "Bill recognised") {
+	if c := tb.cardOf(t, progress); !strings.Contains(c.text, "🧾 Bill for") {
 		t.Errorf("card = %q", c.text)
 	}
 }
@@ -434,7 +447,7 @@ func TestPhotoAlbumReceipt(t *testing.T) {
 			}
 		}
 	}
-	if c := tb.cardOf(t, progress); c.text != "📷 3 photos saved, reading them…" {
+	if c := tb.cardOf(t, progress); c.text != "📷 Got 3 photos, reading…" {
 		t.Errorf("album progress = %q", c.text)
 	}
 	tb.readPhotos()
@@ -447,7 +460,7 @@ func TestPhotoAlbumReceipt(t *testing.T) {
 		t.Fatalf("Ollama asked %d times, last with %d images", n, len(readers.ollama.got.Images))
 	}
 	card := tb.cardOf(t, progress)
-	if !strings.HasPrefix(card.text, "🧾 Bill recognised:") || !strings.Contains(card.text, "📎 Put together from 3 photos.") {
+	if !strings.HasPrefix(card.text, "🧾 Bill for") || !strings.Contains(card.text, "📎 Put together from 3 photos.") {
 		t.Fatalf("album card = %q", card.text)
 	}
 	lead := tb.storedPhoto(t, 1)
@@ -470,8 +483,7 @@ func TestPhotoAlbumReceipt(t *testing.T) {
 	tb.later(2 * time.Second)
 	tb.readPhotos()
 	kept := tb.cardOf(t, card)
-	if !strings.HasPrefix(kept.text, "🧾 Bill recognised:") || !strings.Contains(kept.text, "🤖 Ollama") ||
-		!strings.Contains(kept.text, "• Gemini: found no receipt") {
+	if !strings.HasPrefix(kept.text, "🧾 Bill for") || !strings.Contains(kept.text, "• ☁️ Google: found no receipt") {
 		t.Fatalf("card after a second opinion that saw a meter = %q", kept.text)
 	}
 
@@ -480,7 +492,7 @@ func TestPhotoAlbumReceipt(t *testing.T) {
 	readers.gemini.set(utilityBill(1042.5), nil)
 	tb.later(2 * time.Second)
 	tb.readPhotos()
-	if len(readers.gemini.got.Images) != 3 || !strings.Contains(tb.cardOf(t, card).text, "🤖 Gemini") {
+	if len(readers.gemini.got.Images) != 3 || !strings.HasPrefix(tb.cardOf(t, card).text, "🧾 Bill for") {
 		t.Fatalf("Gemini got %d images, card %q", len(readers.gemini.got.Images), tb.cardOf(t, card).text)
 	}
 	for _, id := range []int64{2, 3} {
@@ -533,10 +545,10 @@ func TestPhotoAlbumMeters(t *testing.T) {
 	if n := readers.ollama.callCount(); n != 3 {
 		t.Fatalf("Ollama asked %d times, want the album once and each photo once", n)
 	}
-	if c := tb.cardOf(t, progress); !strings.HasPrefix(c.text, "📷 ⚡ Electricity for March 2026: 100") {
+	if c := tb.cardOf(t, progress); !strings.HasPrefix(c.text, "⚡ Electricity · March\nIn the photo: 100") {
 		t.Errorf("first card = %q", c.text)
 	}
-	if c := tb.replyTo(t, ids[1]); !strings.HasPrefix(c.text, "📷 ⚡ Electricity for March 2026: 100") || !c.hasButton(photoData("ok", 2)) {
+	if c := tb.replyTo(t, ids[1]); !strings.HasPrefix(c.text, "⚡ Electricity · March\nIn the photo: 100") || !c.hasButton(photoData("ok", 2)) {
 		t.Errorf("second card = %q %v", c.text, c.inlineData())
 	}
 
@@ -583,7 +595,7 @@ func TestPhotoAlbumInParallel(t *testing.T) {
 	if len(progress) != 1 {
 		t.Fatalf("%d progress messages for one album: %+v", len(progress), progress)
 	}
-	if c := tb.cardOf(t, progress[0]); c.text != "📷 4 photos saved, reading them…" {
+	if c := tb.cardOf(t, progress[0]); c.text != "📷 Got 4 photos, reading…" {
 		t.Errorf("album progress = %q", c.text)
 	}
 	tb.later(albumSettle + time.Second)
@@ -600,7 +612,7 @@ func TestPhotoReceiptEditWhileReadingAgain(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
 	readers := setupReaders(t, tb, receiptExt(), nil, true)
-	card := sendPhotoAndWait(t, tb, "file-r", "", "Receipt recognised")
+	card := sendPhotoAndWait(t, tb, "file-r", "", "🧾 Bill:")
 	p := tb.lastPhoto(t)
 
 	tb.press(t, card.messageID, photoData("re", p.ID))
@@ -619,11 +631,11 @@ func TestPhotoReceiptEditWhileReadingAgain(t *testing.T) {
 	readers.gemini.set(receiptExt(), nil)
 	tb.readPhotos()
 	tb.press(t, note.messageID, cbPay+"note:skip")
-	tb.expectLast(t, "Bill saved: ⚡ Electricity, ₴900")
+	tb.expectLast(t, "✅ Recorded: ⚡ Electricity, ₴900")
 	if pays := tb.payments(t); len(pays) != 1 || pays[0].Amount != 90000 || tb.state(t) != "" {
 		t.Fatalf("payments = %+v, state %q", pays, tb.state(t))
 	}
-	if c := tb.cardOf(t, card); !strings.HasPrefix(c.text, "✅ Bill saved: ⚡ Electricity, ₴900") {
+	if c := tb.cardOf(t, card); !strings.HasPrefix(c.text, "✅ Recorded: ⚡ Electricity, ₴900") {
 		t.Errorf("card = %q", c.text)
 	}
 }
@@ -655,15 +667,18 @@ func TestPhotoAlbumLatePage(t *testing.T) {
 	progress := tb.replyTo(t, ids[0])
 	tb.later(albumSettle + time.Second)
 	tb.readPhotos()
-	card := tb.cardOf(t, progress)
+	if card := tb.cardOf(t, progress); !strings.Contains(card.text, "Put together from 2 photos") {
+		t.Fatalf("album card = %q", card.text)
+	}
 	lead := tb.storedPhoto(t, 1)
 	if lead.Receipt == nil || lead.Receipt.Photos != 2 {
 		t.Fatalf("lead = %+v", lead)
 	}
 
 	late := tb.album(t, "album-1", "shot-3")
-	if m := tb.replyTo(t, late[0]); !strings.HasPrefix(m.text, "📎 This page came after the album was read") {
-		t.Errorf("reply to the late page = %q", m.text)
+	lateMsg := tb.replyTo(t, late[0])
+	if !strings.HasPrefix(lateMsg.text, "📎 This page came after the others.") || !lateMsg.hasButton(photoData("retry", lead.ID)) {
+		t.Errorf("reply to the late page = %q %v", lateMsg.text, lateMsg.inlineData())
 	}
 	if p := tb.storedPhoto(t, 3); p.Status != domain.PhotoDone || p.LeadID != lead.ID {
 		t.Fatalf("late page = %+v", p)
@@ -674,11 +689,12 @@ func TestPhotoAlbumLatePage(t *testing.T) {
 		t.Errorf("the late page was read on its own: %d reads", n)
 	}
 
-	tb.press(t, card.messageID, photoData("gemini", lead.ID))
-	readers.gemini.set(utilityBill(1042.5), nil)
+	// Its button reads the receipt again, the late page with it; the card
+	// is where the button was pressed.
+	tb.press(t, lateMsg.messageID, photoData("retry", lead.ID))
 	tb.later(2 * time.Second)
 	tb.readPhotos()
-	if len(readers.gemini.got.Images) != 3 || !strings.Contains(tb.cardOf(t, card).text, "Put together from 3 photos") {
-		t.Errorf("read again with %d images, card %q", len(readers.gemini.got.Images), tb.cardOf(t, card).text)
+	if len(readers.ollama.got.Images) != 3 || !strings.Contains(tb.cardOf(t, lateMsg).text, "Put together from 3 photos") {
+		t.Errorf("read again with %d images, card %q", len(readers.ollama.got.Images), tb.cardOf(t, lateMsg).text)
 	}
 }

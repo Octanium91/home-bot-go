@@ -85,11 +85,13 @@ func (b *Bot) replyMenu(ctx context.Context, c *call, text string) {
 // fallback answers text the bot did not understand: one line pointing at
 // the menu (a number from whoever records: at the readings).
 func (b *Bot) fallback(ctx context.Context, c *call) {
-	id := "bot.fallback"
 	if c.actor.Role.Records() && looksLikeNumber(c.in.text) {
-		id = "bot.fallback_number"
+		// A reading typed with no dialogue open: one button away.
+		b.reply(ctx, c, b.t(c.lang, "bot.fallback_number"), keyboard(row(
+			btn(b.t(c.lang, "finance.btn_meters_enter"), cbMtr+"start:"+b.currentPeriod(c).String()))))
+		return
 	}
-	b.replyMenu(ctx, c, b.t(c.lang, id))
+	b.replyMenu(ctx, c, b.t(c.lang, "bot.fallback"))
 }
 
 // looksLikeNumber reports whether text is a number ("12345", "12 345,6").

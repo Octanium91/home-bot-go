@@ -30,12 +30,12 @@ const readerCheckTimeout = 20 * time.Second
 const resetValue = "-"
 
 // ocrSummary names the readers that will read the photos, in order
-// ("Ollama → Gemini"), or says that photos are not read.
+// ("🏠 Home server → ☁️ Google"), or says that photos are not read.
 func (b *Bot) ocrSummary(lang domain.Language, s *domain.HomeSettings) string {
 	var names []string
 	for _, rc := range b.readerConfigs(s.OCR) {
 		if rc.on && rc.ready {
-			names = append(names, readerTitle(rc.name))
+			names = append(names, b.readerName(lang, rc.name))
 		}
 	}
 	if len(names) == 0 {
@@ -64,9 +64,38 @@ func maskKey(key string) string {
 	return key[:4] + "…" + key[len(key)-4:]
 }
 
-// ocrMenu renders the photo recognition submenu; note (check results, may
-// be empty) goes below the description.
+// ocrMenu renders the photo recognition submenu in words for whoever owns
+// the home: the two ways to read photos switched on and off, the Google key
+// and the check; the addresses and models are in the advanced menu
+// (ocrAdvanced). note (check results, may be empty) goes below the text.
 func (b *Bot) ocrMenu(ctx context.Context, c *call, note string) (string, *models.InlineKeyboardMarkup) {
+	lang := c.lang
+	st, err := b.deps.Home.Settings(ctx, c.home.ID)
+	if err != nil {
+		return b.t(lang, "core.error_generic"), nil
+	}
+	cfgs := b.readerConfigs(st.OCR)
+	ol, gm := cfgs[0], cfgs[1]
+	text := b.t(lang, "bot.settings.ocr.title", map[string]any{
+		"OllamaState": b.readerState(lang, ol), "GeminiState": b.readerState(lang, gm),
+	})
+	if note != "" {
+		text += "\n\n" + note
+	}
+	kb := keyboard(
+		row(toggleButton(ol.on, b.t(lang, "bot.settings.ocr.btn_home"), cbSet+"ocr:ollama"),
+			toggleButton(gm.on, b.t(lang, "bot.settings.ocr.btn_google"), cbSet+"ocr:gemini")),
+		row(btn(b.t(lang, "bot.settings.ocr.btn_key"), cbSet+"ocr:key")),
+		row(btn(b.t(lang, "bot.settings.ocr.btn_check"), cbSet+"ocr:check")),
+		row(btn(b.t(lang, "bot.settings.ocr.btn_advanced"), cbSet+"ocr:adv")),
+		b.backRow(lang, cbSet+"menu"),
+	)
+	return text, kb
+}
+
+// ocrAdvanced is the menu for those who set the readers up: the address and
+// the model of the home server, the Google model, the key masked.
+func (b *Bot) ocrAdvanced(ctx context.Context, c *call) (string, *models.InlineKeyboardMarkup) {
 	lang := c.lang
 	st, err := b.deps.Home.Settings(ctx, c.home.ID)
 	if err != nil {
@@ -82,41 +111,52 @@ func (b *Bot) ocrMenu(ctx context.Context, c *call, note string) (string, *model
 	if gm.key != "" {
 		key = maskKey(gm.key)
 	}
-	text := b.t(lang, "bot.settings.ocr.title", map[string]any{
-		"OllamaState": b.readerState(lang, ol), "URL": url, "OllamaModel": ol.model,
-		"GeminiState": b.readerState(lang, gm), "Key": key, "GeminiModel": gm.model,
+	text := b.t(lang, "bot.settings.ocr.adv_title", map[string]any{
+		"URL": url, "OllamaModel": ol.model, "Key": key, "GeminiModel": gm.model,
 	})
-	if note != "" {
-		text += "\n\n" + note
-	}
-	kb := keyboard(
-		row(toggleButton(ol.on, "Ollama", cbSet+"ocr:ollama"), toggleButton(gm.on, "Gemini", cbSet+"ocr:gemini")),
+	return text, keyboard(
 		row(btn(b.t(lang, "bot.settings.ocr.btn_url"), cbSet+"ocr:url"), btn(b.t(lang, "bot.settings.ocr.btn_ollama_model"), cbSet+"ocr:omodel")),
-		row(btn(b.t(lang, "bot.settings.ocr.btn_key"), cbSet+"ocr:key"), btn(b.t(lang, "bot.settings.ocr.btn_gemini_model"), cbSet+"ocr:gmodel")),
-		row(btn(b.t(lang, "bot.settings.ocr.btn_check"), cbSet+"ocr:check")),
-		b.backRow(lang, cbSet+"menu"),
+		row(btn(b.t(lang, "bot.settings.ocr.btn_gemini_model"), cbSet+"ocr:gmodel")),
+		b.backRow(lang, cbSet+"ocr"),
 	)
-	return text, kb
 }
 
-// cbOCRSettings handles "set:ocr[:<arg>]".
+// cbOCRSettings handles "set:ocr[:<arg>]". A reader switched on is checked
+// right away.
 func (b *Bot) cbOCRSettings(ctx context.Context, c *call, arg string) {
 	lang := c.lang
 	show := func(note string) {
 		text, kb := b.ocrMenu(ctx, c, note)
 		b.edit(ctx, c, text, kb)
 	}
+	toggled := func(on bool) {
+		if !on {
+			b.answer(ctx, c, b.t(lang, "bot.settings.saved"), false)
+			show("")
+			return
+		}
+		b.answer(ctx, c, b.t(lang, "bot.settings.ocr.checking"), false)
+		b.typing(ctx, c.chatID)
+		show(b.checkReaders(ctx, c))
+	}
 	switch arg {
 	case "":
 		b.answer(ctx, c, "", false)
 		show("")
+	case "adv":
+		b.answer(ctx, c, "", false)
+		text, kb := b.ocrAdvanced(ctx, c)
+		b.edit(ctx, c, text, kb)
 	case "ollama":
-		if err := b.updateSettings(ctx, c, func(s *domain.HomeSettings) { s.OCR.OllamaEnabled = !s.OCR.OllamaEnabled }); err != nil {
+		var on bool
+		if err := b.updateSettings(ctx, c, func(s *domain.HomeSettings) {
+			s.OCR.OllamaEnabled = !s.OCR.OllamaEnabled
+			on = s.OCR.OllamaEnabled
+		}); err != nil {
 			b.reportError(ctx, c, err)
 			return
 		}
-		b.answer(ctx, c, b.t(lang, "bot.settings.saved"), false)
-		show("")
+		toggled(on)
 	case "gemini":
 		st, err := b.deps.Home.Settings(ctx, c.home.ID)
 		if err != nil {
@@ -128,12 +168,15 @@ func (b *Bot) cbOCRSettings(ctx context.Context, c *call, arg string) {
 			b.startInput(ctx, c, stSettingsGeminiKey, nil)
 			return
 		}
-		if err := b.updateSettings(ctx, c, func(s *domain.HomeSettings) { s.OCR.GeminiEnabled = !s.OCR.GeminiEnabled }); err != nil {
+		var on bool
+		if err := b.updateSettings(ctx, c, func(s *domain.HomeSettings) {
+			s.OCR.GeminiEnabled = !s.OCR.GeminiEnabled
+			on = s.OCR.GeminiEnabled
+		}); err != nil {
 			b.reportError(ctx, c, err)
 			return
 		}
-		b.answer(ctx, c, b.t(lang, "bot.settings.saved"), false)
-		show("")
+		toggled(on)
 	case "url":
 		b.startInput(ctx, c, stSettingsOllamaURL, nil)
 	case "omodel":
@@ -164,7 +207,7 @@ func (b *Bot) checkReaders(ctx context.Context, c *call) string {
 		if !rc.on {
 			continue
 		}
-		name := readerTitle(rc.name)
+		name := b.readerName(lang, rc.name)
 		readers := b.photoReaders(st, []string{rc.name})
 		if len(readers) == 0 {
 			lines = append(lines, b.t(lang, "bot.settings.ocr.check_unready", map[string]any{"Reader": name}))
@@ -175,9 +218,17 @@ func (b *Bot) checkReaders(ctx context.Context, c *call) string {
 		cancel()
 		if err != nil {
 			b.log.Info("telegram: photo reader check failed", "user", c.home.ID, "reader", rc.name, "err", err)
+			reason := ocr.Reason(err)
 			lines = append(lines, b.t(lang, "bot.settings.ocr.check_failed", map[string]any{
-				"Reader": name, "Reason": b.t(lang, "finance.photo_fail."+ocr.Reason(err)),
+				"Reader": name, "Reason": b.t(lang, "finance.photo_fail."+reason),
 			}))
+			// What to do about it.
+			switch {
+			case reason == "auth":
+				lines = append(lines, b.t(lang, "bot.settings.ocr.hint_auth"))
+			case rc.name == ocr.ReaderOllama && (reason == "unavailable" || reason == "model" || reason == "timeout"):
+				lines = append(lines, b.t(lang, "bot.settings.ocr.hint_unavailable"))
+			}
 			continue
 		}
 		lines = append(lines, b.t(lang, "bot.settings.ocr.check_ok", map[string]any{"Reader": name, "Model": readers[0].Model()}))
@@ -188,9 +239,18 @@ func (b *Bot) checkReaders(ctx context.Context, c *call) string {
 	return strings.Join(lines, "\n")
 }
 
-// ocrSaved confirms a change and shows the photo recognition menu again.
+// ocrSaved confirms a change and shows the photo recognition menu again,
+// with the check of the readers (a key entered is tried at once).
 func (b *Bot) ocrSaved(ctx context.Context, c *call, _ *fsm.Session) {
-	text, kb := b.ocrMenu(ctx, c, "")
+	b.typing(ctx, c.chatID)
+	text, kb := b.ocrMenu(ctx, c, b.checkReaders(ctx, c))
+	b.reply(ctx, c, b.t(c.lang, "bot.settings.saved")+"\n\n"+text, kb)
+}
+
+// ocrAdvancedSaved confirms a change of the advanced menu and shows it
+// again.
+func (b *Bot) ocrAdvancedSaved(ctx context.Context, c *call, _ *fsm.Session) {
+	text, kb := b.ocrAdvanced(ctx, c)
 	b.reply(ctx, c, b.t(c.lang, "bot.settings.saved")+"\n\n"+text, kb)
 }
 
@@ -225,21 +285,21 @@ func (b *Bot) registerOCRStates() {
 			}
 			return b.updateSettings(ctx, c, func(s *domain.HomeSettings) { s.OCR.OllamaURL = url })
 		},
-		done: b.ocrSaved,
+		done: b.ocrAdvancedSaved,
 	})
 	b.registerTextInput(stSettingsOllamaModel, textInput{
 		prompt: b.ocrPrompt("bot.settings.prompt.ollama_model"),
 		apply: func(ctx context.Context, c *call, _ *fsm.Session, text string) error {
 			return b.updateSettings(ctx, c, func(s *domain.HomeSettings) { s.OCR.OllamaModel = modelInput(text) })
 		},
-		done: b.ocrSaved,
+		done: b.ocrAdvancedSaved,
 	})
 	b.registerTextInput(stSettingsGeminiModel, textInput{
 		prompt: b.ocrPrompt("bot.settings.prompt.gemini_model"),
 		apply: func(ctx context.Context, c *call, _ *fsm.Session, text string) error {
 			return b.updateSettings(ctx, c, func(s *domain.HomeSettings) { s.OCR.GeminiModel = modelInput(text) })
 		},
-		done: b.ocrSaved,
+		done: b.ocrAdvancedSaved,
 	})
 	b.registerTextInput(stSettingsGeminiKey, textInput{
 		prompt: b.ocrPrompt("bot.settings.prompt.gemini_key"),

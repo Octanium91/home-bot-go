@@ -53,8 +53,9 @@ cannot be reached at start-up, the bot tells the owner in Telegram, tries
 again every minute and takes another connection string from them (nobody
 else is answered meanwhile).
 
-* Ollama, the photo reader, is set in `/settings` → 📷 Photo recognition
-  (with the Gemini API key); its default address is
+* Ollama, the photo reader ("🏠 Home server"), is set in `/settings` → 📷
+  Photo recognition → 🛠 For specialists (the Google key is on the menu
+  itself); its default address is
   `http://host.docker.internal:11434`, the Docker host. On Linux Ollama
   binds `127.0.0.1` only by default while the container connects through
   the Docker bridge IP, so run it with `OLLAMA_HOST=0.0.0.0` (systemd:
@@ -86,7 +87,7 @@ in their Telegram language. The descriptions below are the English ones.
 | `/start` | the main menu (start or resume the setup wizard before that) |
 | `/status` | home status: internet, rent, the utilities of the previous month, meter readings and every inverter (grid, sun, battery, load, temperature), with a Refresh button |
 | `/pay` | record the rent (a rented home only), the utilities as one sum, or a utility bill: the amount is all it takes ("850", "20$"), the card that follows changes the month, the date or the note, or undoes it; a bill is for the month before its payment and in the household currency unless switched at the amount |
-| `/meters` | enter meter readings for the current month (or, one button away, the previous one); photos work here too |
+| `/meters` | a checklist of the month's meter readings (or, one button away, the previous month's): tap a meter and type its value, or send its photo; a value lower than last month's is asked about first, and the summary comes once every meter is in |
 | `/current_month` | the current month: the rent, the bills with their dates, the total; ◀️ / ▶️ walk the months, and a payment entered by mistake can be deleted there |
 | `/report [3\|6\|12]` | the reports menu (the current and the previous month, 3, 6 or 12 months); with a number, the last N months: per month, the total, the monthly average of the complete months and what it went on |
 | `/settings` | change language, time zone, location, rent (or none: an own home), the utilities line of the home status, the meters of the home and their day, photo recognition (Ollama / Gemini), notify hour, inverters (operating mode: backup supply, solar station or auto), alerts, event history retention |

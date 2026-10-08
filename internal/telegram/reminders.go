@@ -109,13 +109,14 @@ func (b *Bot) cbRentLater(ctx context.Context, c *call, arg string) {
 }
 
 // cbMeterEnter handles domain.CBMeterEnter + "YYYY-MM": the meter reading
-// dialogue starts for that period (not necessarily the current month).
+// dialogue starts for that period (not necessarily the current month) in a
+// message of its own, so the reminder keeps its deadline.
 func (b *Bot) cbMeterEnter(ctx context.Context, c *call, arg string) {
 	p, ok := b.parsePeriodArg(ctx, c, arg)
 	if !ok {
 		return
 	}
-	b.startMeters(ctx, c, p, false)
+	b.startMeters(ctx, c, p, false, true)
 }
 
 // cbMeterSubmit handles domain.CBMeterSubmit + "YYYY-MM". With readings on
@@ -147,12 +148,12 @@ func (b *Bot) cbMeterSubmit(ctx context.Context, c *call, arg string) {
 	b.log.Info("telegram: meter readings confirmed", "user", c.home.ID, "period", p.String())
 	b.answer(ctx, c, b.t(c.lang, "finance.meters_submitted_toast"), false)
 	b.edit(ctx, c, appendLine(c.in.cbText, b.t(c.lang, "finance.meters_submitted", map[string]any{
-		"Period": b.periodName(c.lang, p),
+		"Period": b.monthName(c.lang, p),
 	})), nil)
 }
 
-// submitKeyboard is the "Confirm submission to the provider" button shown
-// under a meter summary.
+// submitKeyboard is the "Readings submitted" button shown under a meter
+// summary.
 func (b *Bot) submitKeyboard(lang domain.Language, p domain.Period) *models.InlineKeyboardMarkup {
 	return keyboard(row(btn(b.t(lang, "finance.btn_meters_submit"), domain.CBMeterSubmit+p.String())))
 }

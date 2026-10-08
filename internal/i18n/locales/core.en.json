@@ -29,6 +29,8 @@
   "category.internet": "🌐 Internet",
   "category.other": "📦 Other",
   "category.utilities": "🧾 Utilities (one sum)",
+  "core.unit.kwh": "kWh",
+  "core.unit.m3": "m³",
   "meter.electricity": "Electricity",
   "meter.gas": "Gas",
   "meter.water_cold": "Cold water",

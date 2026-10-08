@@ -355,8 +355,8 @@ a receipt, the photo with the progress message carries it and the others
 follow it (`lead_id`: no card of their own, deleted with it, read again
 with it). Otherwise (meter photos) every photo is read on its own and gets
 its own card. A page that arrives after its album was read (Telegram may
-deliver it late) joins the album's card (`lead_id`, nothing read) and the
-user is told to read the album again with it.
+deliver it late) joins the album's card (`lead_id`, nothing read); its reply
+carries the button that reads the album again with it (`pho:retry:<lead>`).
 
 **Read in the background.** One worker (`runPhotos`) serves the queue
 oldest first, one photo at a time (a local GPU reads one image at a time
@@ -377,36 +377,47 @@ answer wins:
 
 A reader that fails (unreachable, model missing, key refused, quota,
 timeout, no usable answer) hands the photo to the next one; the reasons are
-kept (`failures`, `reader:reason`) and shown. A download that fails puts the
+kept (`failures`, `reader:reason`) and shown to the owner of the home (the
+readers are theirs to set up; a helper is not told about servers). A
+download that fails puts the
 photo back in the queue (`retry_at`, doubling from 30 s to 30 min); while
 Telegram answers otherwise the attempts are counted and after six the card
 asks for the value. Photos left in `reading` by a restart are queued again
 at start-up, those left by a failed write after 15 minutes. A card that
 cannot reach Telegram stays `card_pending` and is delivered once it answers
 again. `ocr.Prompt` tells the model what is known: that the photo shows a
-meter, which meters the home has, that the images are one album.
+meter, which meters the home has, that the images are one album. A photo
+that waited longer than `slowCard` (15 s) gets its card as a new reply,
+which notifies, and its progress message is deleted; a quicker one has the
+progress message edited into the card.
 
 **Checked by the user.** The progress message becomes the photo's card,
 its buttons carry the photo id (`pho:<action>:<id>[:<arg>]`), so any number
 of photos can wait at once:
 
-* **review** (a value was read): meter, value, month, the previous reading
-  and the consumption, warnings (lower than before, the month already has a
-  value, low confidence), who read it. ✅ records the value (`source ocr`,
-  the photo's file id attached), ✏️ asks for the right one (`photo_value`
-  dialogue, `source manual`), the meter and the month (previous / current)
-  can be changed, and Gemini can read the photo again (a failed second
-  opinion keeps the first value).
-* **manual** (nobody read it, or both readers are off): the reasons, the
-  meter to pick and the value to type; "Try again" when a reader is set up.
+* **review** (a value was read): meter, month, value with its unit, the
+  previous reading and the consumption, warnings (lower than before, the
+  month already has a value, a reading not sure). One main button records
+  the value ("✅ Yes, save", "✅ Yes, replace" over a value of the month;
+  `source ocr`, the photo's file id attached), then "Another number"
+  (`photo_value` dialogue, `source manual`) and "Wrong meter", the other
+  month and one "Read again": Gemini, for a second opinion, after the home
+  server read it (a failed second opinion keeps the first value), every
+  reader otherwise; "Don't save" is alone on the last row.
+* **manual** (nobody read it, or both readers are off): a tip for the next
+  photo (closer, no flash) when nothing was found or it was too large, the
+  reasons (the owner), the meter to pick or "Type the number", the month,
+  "Read again" when a reader is set up.
 * **receipt** (`ocr.go`): the total, its utility, the month (printed on it,
   else the month before the payment), the payment date (a misread one
   outside 13 months back .. one ahead is today) and, for a bill that lists
-  several services, the services. 💾 saves it as one bill, or one bill per
-  service (each with its category and the service as the note), ✏️ edits it
-  in the bill dialogue with every recognised value a "Keep" button away, the
-  month can be changed and Gemini can read it again. Bills keep the currency
-  of the receipt (a note says when it is not the household one, or when the
+  several services, the services. ✅ saves it as one bill (its payment card
+  follows, as after `/pay`), or one bill per service (each with its category
+  and the service as the note), ✏️ edits it in the bill dialogue with every
+  recognised value a "Keep" button away (the caption of the photo is the
+  note), the month can be changed and it can be read again. Bills keep the
+  currency of the receipt, unless "💱 It is <home>" (`pho:cur:<id>:<code>`)
+  says it is the household one (a note says when it is not, or when the
   printed currency is not one the bot keeps). The photo is claimed before a
   bill is recorded (`Photos.SaveReceipt`), so the card and the dialogue
   cannot both save it, and a save broken off keeps only the services not
@@ -415,15 +426,32 @@ of photos can wait at once:
   `history_months`.
 
 The actions run under the per-user lock and claim the photo first, so a
-double tap records once. Once every meter of the home has a value for the
-month, the summary with the "submitted" button follows.
+double tap records once. The confirmation of a reading names the meters of
+the home still missing for the month, with a button that enters them; once
+none is missing, the summary with the "submitted" button is part of it.
+
+**Typed by hand** (`meters.go`). `/meters` is a checklist of the month: the
+deadline, each meter of the home with its reading (who entered it, in a
+home of several people) or "not yet", a button per meter, the other month
+and Done. A meter's prompt shows the previous reading and the one of the
+month when there is one; the value typed comes back as one message, what
+was recorded with the checklist (the summary once every meter has a
+reading). A value lower than the previous reading is asked about before it
+is recorded (`mtr:lowok`, `mtr:retype`). Done with meters missing says how
+many are in; the submission ("📨 Readings submitted") stops the reminders.
+Values are written the way the language writes numbers ("12 345,6" /
+"12,345.6"), with the unit of the meter (kWh, m³; none for heating). A
+number typed with no dialogue open offers the readings.
 
 **Settings.** `/settings` → 🔢 picks the meters of the home (the meter
 dialogue, the reminders, the home status and the readers only deal with
-those); → 📷 switches Ollama and Gemini, sets the Ollama address / model, the
-Gemini key (its message is deleted as soon as it is read, it is only shown
-masked) and model, and checks the readers (`Reader.Check`: the Ollama model
-is pulled, the key is accepted).
+those); → 📷 says in words what the two readers are (the home server: photos
+stay at home; Google: a free key, photos go to Google), switches them, takes
+the Google key (its message is deleted as soon as it is read, it is only
+shown masked) and checks the readers (`Reader.Check`: the Ollama model is
+pulled, the key is accepted), with what to do about a failure; a reader
+switched on and a key entered are checked at once. The address and the
+models are in "🛠 For specialists" (`set:ocr:adv`).
 
 ## 7. Constructor contract (what `internal/app` calls)
 

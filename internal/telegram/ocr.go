@@ -233,67 +233,70 @@ func (b *Bot) itemLines(lang domain.Language, items []domain.ReceiptItem, cur do
 // --- the card --------------------------------------------------------------------
 
 // receiptCard shows the receipt read from p for the user's check: the
-// services or the total, the month, the date, the notes on the currency and
-// on how sure the model is, who read it; saved as one bill or per service,
-// edited, moved to another month or read again by Gemini.
+// services or the total, the month and the date, the notes on the currency
+// and on how sure the reading is; saved as one bill or per service (the
+// main row), edited or moved to another month, its currency set to the
+// home's, read again, or dropped on a row of its own.
 func (b *Bot) receiptCard(lang domain.Language, user *domain.User, s *domain.HomeSettings, p *domain.Photo) (string, *models.InlineKeyboardMarkup) {
 	r := p.Receipt
 	loc := user.Location()
 	now := b.now()
-	period := b.periodName(lang, receiptPeriodOf(r, domain.PeriodOf(now.In(loc))))
-	date := b.formatDate(lang, receiptDateOf(r, loc, now))
+	period := b.monthName(lang, receiptPeriodOf(r, domain.PeriodOf(now.In(loc))))
+	date := b.shortDate(lang, receiptDateOf(r, loc, now))
 	itemised := len(r.Items) >= 2
-	var sb strings.Builder
+	var lines []string
 	if itemised {
-		sb.WriteString(b.t(lang, "finance.ocr_receipt_items", map[string]any{
+		lines = append(lines, b.t(lang, "finance.ocr_receipt_items", map[string]any{
 			"Items": b.itemLines(lang, r.Items, r.Currency), "Total": money(lang, r.Amount, r.Currency), "Period": period, "Date": date,
 		}))
 		if sum := itemsSum(r.Items); sum != r.Amount {
-			sb.WriteString("\n" + b.t(lang, "finance.ocr_items_mismatch", map[string]any{
+			lines = append(lines, b.t(lang, "finance.ocr_items_mismatch", map[string]any{
 				"Sum": money(lang, sum, r.Currency), "Total": money(lang, r.Amount, r.Currency),
 			}))
 		}
 	} else {
-		sb.WriteString(b.t(lang, "finance.ocr_receipt", map[string]any{
+		lines = append(lines, b.t(lang, "finance.ocr_receipt", map[string]any{
 			"Amount": money(lang, r.Amount, r.Currency), "Category": b.categoryName(lang, string(r.Category)), "Period": period, "Date": date,
 		}))
 	}
 	if r.Photos > 1 {
-		sb.WriteString("\n" + b.n(lang, "finance.receipt_photos", r.Photos))
-	}
-	switch home := homeCurrencyOf(s); {
-	case r.Foreign != "":
-		sb.WriteString("\n" + b.t(lang, "finance.ocr_currency_unknown", map[string]any{"Printed": r.Foreign, "Currency": string(r.Currency)}))
-	case r.Currency != home:
-		// The bill keeps the currency of the receipt; reports sum it apart
-		// from the household currency.
-		sb.WriteString("\n" + b.t(lang, "finance.ocr_currency_mismatch", map[string]any{"Recognised": string(r.Currency), "Home": string(home)}))
-	}
-	if p.Confidence > 0 && p.Confidence < 0.5 {
-		sb.WriteString("\n" + b.t(lang, "finance.ocr_low_confidence"))
-	}
-	if p.ReadBy != "" {
-		sb.WriteString("\n" + b.t(lang, "finance.photo_read_by", map[string]any{"Reader": readerTitle(p.ReadBy), "Model": p.Model}))
-	}
-	if notes := b.failureLines(lang, p.Failures); notes != "" {
-		sb.WriteString("\n" + notes)
+		lines = append(lines, b.n(lang, "finance.receipt_photos", r.Photos))
 	}
 	id := strconv.FormatInt(p.ID, 10)
+	var currencyRow []models.InlineKeyboardButton
+	switch home := homeCurrencyOf(s); {
+	case r.Foreign != "":
+		lines = append(lines, b.t(lang, "finance.ocr_currency_unknown", map[string]any{"Printed": r.Foreign, "Currency": string(r.Currency)}))
+	case r.Currency != home:
+		// The bill keeps the currency of the receipt unless the user says
+		// it is the home's; reports sum it apart from the household
+		// currency.
+		lines = append(lines, b.t(lang, "finance.ocr_currency_mismatch", map[string]any{"Recognised": string(r.Currency), "Home": string(home)}))
+		currencyRow = row(btn(b.t(lang, "finance.btn_receipt_currency", map[string]any{"Currency": string(home)}), cbPhoto+"cur:"+id+":"+string(home)))
+	}
+	if p.Confidence > 0 && p.Confidence < 0.5 {
+		lines = append(lines, b.t(lang, "finance.ocr_low_confidence"))
+	}
+	if notes := b.failureNotes(lang, user, p); notes != "" {
+		lines = append(lines, notes)
+	}
 	var rows [][]models.InlineKeyboardButton
 	if itemised {
-		sb.WriteString("\n\n" + b.t(lang, "finance.receipt_save_items_q"))
+		lines = append(lines, "", b.t(lang, "finance.receipt_save_items_q"))
 		rows = append(rows, row(btn(b.t(lang, "finance.btn_save_items"), cbPhoto+"ri:"+id), btn(b.t(lang, "finance.btn_save_total"), cbPhoto+"rs:"+id)))
 	} else {
-		sb.WriteString("\n\n" + b.t(lang, "finance.receipt_save_q"))
+		lines = append(lines, "", b.t(lang, "finance.receipt_save_q"))
 		rows = append(rows, row(btn(b.t(lang, "finance.btn_save"), cbPhoto+"rs:"+id)))
 	}
-	rows = append(rows,
-		row(btn(b.t(lang, "finance.btn_edit"), cbPhoto+"re:"+id), btn(b.t(lang, "finance.btn_photo_delete"), cbPhoto+"del:"+id)),
-		b.photoPeriodRow(lang, user, p))
-	if p.ReadBy != ocr.ReaderGemini && b.readerReady(s, ocr.ReaderGemini) {
-		rows = append(rows, row(btn(b.t(lang, "finance.btn_photo_gemini"), cbPhoto+"gemini:"+id)))
+	rows = append(rows, append(row(btn(b.t(lang, "finance.btn_edit"), cbPhoto+"re:"+id)), b.photoPeriodRow(lang, user, p)...))
+	if currencyRow != nil {
+		rows = append(rows, currencyRow)
 	}
-	return sb.String(), keyboard(rows...)
+	if again, ok := b.rereadButton(lang, s, p); ok {
+		rows = append(rows, row(again))
+	}
+	rows = append(rows, row(btn(b.t(lang, "finance.btn_photo_delete"), cbPhoto+"del:"+id)))
+	return strings.Join(lines, "\n"), keyboard(rows...)
 }
 
 // --- saving ----------------------------------------------------------------------
@@ -318,6 +321,13 @@ func (b *Bot) saveReceipt(ctx context.Context, c *call, s *domain.HomeSettings, 
 	}
 	b.log.Info("telegram: receipt saved", "user", c.home.ID, "photo", p.ID, "bills", len(pays), "period", pays[0].Period.String())
 	b.answer(ctx, c, b.t(c.lang, "finance.saved_toast"), false)
+	if len(pays) == 1 {
+		// The card of the payment: its month, date and note corrected, or
+		// undone.
+		text, kb := b.paymentCard(c, pays[0], false)
+		b.edit(ctx, c, text, kb)
+		return nil
+	}
 	b.edit(ctx, c, b.receiptSavedText(c, pays), nil)
 	return nil
 }
@@ -356,9 +366,9 @@ func (b *Bot) receiptSavedText(c *call, pays []*domain.Payment) string {
 	}
 	first := pays[0]
 	return b.t(c.lang, "finance.bills_saved_items", map[string]any{
-		"Period": b.periodName(c.lang, first.Period),
+		"Period": b.monthName(c.lang, first.Period),
 		"Total":  money(c.lang, total, first.Currency),
-		"Date":   b.formatDate(c.lang, first.PaidAt.In(c.home.Location())),
+		"Date":   b.shortDate(c.lang, first.PaidAt.In(c.home.Location())),
 		"Items":  b.itemLines(c.lang, items, first.Currency),
 	})
 }

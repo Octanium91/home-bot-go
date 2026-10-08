@@ -12,6 +12,7 @@ import (
 	"github.com/go-telegram/bot/models"
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
+	"github.com/Octanium91/home-bot-go/internal/ocr"
 )
 
 // members_test.go covers the people of the home: the private bot, the
@@ -396,6 +397,30 @@ func TestDemotedMemberLosesTheDialogue(t *testing.T) {
 	}
 }
 
+// TestPhotoFailuresForTheOwner: why the readers failed is told to the owner
+// of the home, who can set them up; a helper's card says nothing about
+// servers.
+func TestPhotoFailuresForTheOwner(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	setupOCR(t, tb, nil, fmt.Errorf("dial: %w", ocr.ErrUnavailable))
+	tb.join(t, olga, tb.invite(t, domain.RoleAdmin))
+	tb.nextMsg++
+	tb.handleUpdate(context.Background(), &models.Update{Message: &models.Message{
+		ID: tb.nextMsg, From: &models.User{ID: olga.id, FirstName: olga.name, LanguageCode: olga.lang}, Chat: models.Chat{ID: olga.id},
+		Photo: []models.PhotoSize{{FileID: "olga-meter", Width: 800, Height: 600}},
+	}})
+	tb.readPhotos()
+	helper := tb.lastTo(t, olga.id)
+	if !strings.HasPrefix(helper.text, "📷 Could not read the numbers automatically.") || strings.Contains(helper.text, "Why:") || strings.Contains(helper.text, "Home server") {
+		t.Errorf("the helper's card = %q", helper.text)
+	}
+	owner := tb.photoAndRead(t, "owner-meter", "")
+	if !strings.Contains(owner.text, "Why:\n• 🏠 Home server: does not answer") {
+		t.Errorf("the owner's card = %q", owner.text)
+	}
+}
+
 // TestPhotoOfARemovedSenderGoesToTheSuperuser: a photo waiting for the
 // readers while its sender left the home shows its card to the superuser.
 func TestPhotoOfARemovedSenderGoesToTheSuperuser(t *testing.T) {
@@ -417,7 +442,7 @@ func TestPhotoOfARemovedSenderGoesToTheSuperuser(t *testing.T) {
 	}
 	tb.readPhotos()
 	card := tb.lastTo(t, tgChat)
-	if !strings.HasPrefix(card.text, "📷 🔥 Gas for March 2026: 10") || !card.hasButton(photoData("ok", p.ID)) {
+	if !strings.HasPrefix(card.text, "🔥 Gas · March\nIn the photo: 10") || !card.hasButton(photoData("ok", p.ID)) {
 		t.Fatalf("the superuser's card = %q %v", card.text, card.inlineData())
 	}
 	if p := tb.storedPhoto(t, p.ID); p.ChatID != tgChat || p.SentBy != tb.user(t).ID {
