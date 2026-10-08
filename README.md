@@ -120,19 +120,18 @@ Every push to `main` that passes the tests and the end-to-end run is
 released as `build-<N>` (N: the number of the CI run) on the
 [releases page](https://github.com/Octanium91/home-bot-go/releases):
 
-* `homebot-build-N-linux-386.tar.gz`, `-amd64`, `-arm64`: the static
-  binary (`TELEGRAM_BOT_TOKEN=... ./homebot -settings ./settings.json`;
-  `./homebot -version` prints the build) with the README and
-  `.env.example`;
-* `homebot-build-N-docker-386.tar.gz`, `-amd64`, `-arm64`: the image of the
-  bot for that architecture (`docker load -i home-bot-image.tar`) with the
-  `docker-compose.yml` that runs it and an `INSTALL.md`;
-* `SHA256SUMS` of the archives.
+* `homebot-linux-386`, `homebot-linux-amd64`, `homebot-linux-arm64`: the
+  static binary (`chmod +x`, then `TELEGRAM_BOT_TOKEN=... ./homebot
+  -settings ./settings.json`; `./homebot -version` prints the build);
+* `homebot-build-N-docker-compose.zip`: one `docker-compose.yml` (with
+  `.env.example` and `INSTALL.md`) for every platform. It runs
+  `ghcr.io/octanium91/home-bot-go:build-N`, one image for linux/386,
+  linux/amd64 and linux/arm64: Docker pulls the variant of the machine;
+* `SHA256SUMS` of the files.
 
-The image is also on `ghcr.io/octanium91/home-bot-go` as one image for
-linux/386, linux/amd64 and linux/arm64 (tags `build-N` and `latest`; the
-package is private like the repository, and the release keeps the newest
-five builds there). `/about` in the bot shows the build that runs; a build
+The image on ghcr.io has the tags `build-N` and `latest`; the release keeps
+the newest five builds there. While the package is private, a machine
+needs `docker login ghcr.io` (a token that may read packages) to pull it. `/about` in the bot shows the build that runs; a build
 made anywhere else (`go run`, a local `docker compose build`) says it is a
 local or test build and shows what it knows (the commit and the date of
 the checkout). The Makefile stamps the commit, the date and the git user;

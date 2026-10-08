@@ -732,12 +732,12 @@ multi-platform image never runs Go under emulation.
 CI runs `test` (lint, the race detector, the PostgreSQL tests, the release
 compose file rendered) and `e2e` for every push and pull request; a push to
 `main` that passed both runs `release`: the static binaries for linux/386,
-amd64 and arm64, the image of all three pushed as one to
-`ghcr.io/octanium91/home-bot-go` (`build-N`, `latest`), a docker compose
-archive per architecture (the image of that platform exported with
-`--output type=docker`, `docker-compose.yml` with the image in place of the
-build, `scripts/release/compose.py`, `.env.example`, `INSTALL.md`),
-`SHA256SUMS`, and the GitHub release `build-N` at the commit. Last,
+amd64 and arm64 (the bare files), the image of all three pushed as one to
+`ghcr.io/octanium91/home-bot-go` (`build-N`, `latest`), the docker compose
+zip (one `docker-compose.yml` for every platform, with the image in place of
+the build, `scripts/release/compose.py`, `.env.example`, `INSTALL.md`:
+Docker pulls the variant of the machine), `SHA256SUMS`, and the GitHub
+release `build-N` at the commit. Last,
 `scripts/release/ghcr-prune.sh` keeps the newest five builds on ghcr.io
 (an index and its platform manifests together): a private repository has
 a small packages quota.

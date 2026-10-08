@@ -2,7 +2,7 @@
 # Redeem, Claim run only against a real database: TEST_DATABASE_URL), the
 # end-to-end run of the stack, and, for a push to main that passed them, a
 # release: build-<run number> with the Linux binaries, the multi-platform
-# image on ghcr.io and a docker compose archive per architecture.
+# image on ghcr.io and the docker compose archive that runs it.
 name: CI
 
 on:
@@ -91,12 +91,7 @@ jobs:
           mkdir -p dist
           for arch in 386 amd64 arm64; do
             make build-linux ARCH=$arch
-            dir="homebot-$TAG-linux-$arch"
-            mkdir -p "dist/$dir"
-            cp "bin/homebot-linux-$arch" "dist/$dir/homebot"
-            cp README.md .env.example "dist/$dir/"
-            tar -C dist -czf "dist/$dir.tar.gz" "$dir"
-            rm -rf "dist/$dir"
+            cp "bin/homebot-linux-$arch" "dist/homebot-linux-$arch"
           done
 
       - uses: docker/setup-qemu-action@v4
@@ -125,23 +120,16 @@ jobs:
           cache-from: type=gha,scope=release
           cache-to: type=gha,scope=release,mode=max
 
-      - name: A docker compose archive per architecture
+      - name: The docker compose archive
         run: |
-          for arch in 386 amd64 arm64; do
-            dir="homebot-$TAG-docker-$arch"
-            mkdir -p "dist/$dir"
-            # The image of this platform from the build above (its cache).
-            docker buildx build --platform "linux/$arch" \
-              --build-arg BUILD_COMMIT --build-arg BUILD_NUMBER --build-arg BUILD_DATE \
-              --build-arg BUILD_BY --build-arg BUILD_REPO \
-              --cache-from type=gha,scope=release \
-              --output "type=docker,dest=dist/$dir/home-bot-image.tar,name=$IMAGE:$TAG" .
-            python3 scripts/release/compose.py docker-compose.yml "$IMAGE:$TAG" > "dist/$dir/docker-compose.yml"
-            cp .env.example scripts/release/INSTALL.md "dist/$dir/"
-            tar -C dist -czf "dist/$dir.tar.gz" "$dir"
-            rm -rf "dist/$dir"
-          done
-          (cd dist && sha256sum *.tar.gz > SHA256SUMS)
+          # One compose file for every platform: it names the image above,
+          # and Docker pulls the variant of the machine it runs on.
+          mkdir -p dist/home-bot
+          python3 scripts/release/compose.py docker-compose.yml "$IMAGE:$TAG" > dist/home-bot/docker-compose.yml
+          cp .env.example scripts/release/INSTALL.md dist/home-bot/
+          sed -i "s/build-N/$TAG/" dist/home-bot/INSTALL.md
+          (cd dist && zip -qr "homebot-$TAG-docker-compose.zip" home-bot && rm -rf home-bot)
+          (cd dist && sha256sum homebot-* > SHA256SUMS)
           ls -l dist
 
       - name: The release
@@ -152,12 +140,11 @@ jobs:
             echo
             echo "> $subject"
             echo
-            echo "* \`homebot-$TAG-linux-<arch>.tar.gz\`: the static binary for linux/386, amd64, arm64."
-            echo "* \`homebot-$TAG-docker-<arch>.tar.gz\`: the image of the bot for that architecture with its docker-compose.yml (see INSTALL.md inside)."
-            echo "* \`$IMAGE:$TAG\` (and \`latest\`): the same image for every platform in one."
-            echo "* \`SHA256SUMS\` of the archives."
+            echo "* \`homebot-linux-386\`, \`homebot-linux-amd64\`, \`homebot-linux-arm64\`: the static binary (\`chmod +x\`; \`./homebot -version\` prints the build)."
+            echo "* \`homebot-$TAG-docker-compose.zip\`: \`docker-compose.yml\` with \`.env.example\` and \`INSTALL.md\`, one for every platform: it runs \`$IMAGE:$TAG\`, which holds linux/386, linux/amd64 and linux/arm64, and Docker pulls the one of the machine."
+            echo "* \`SHA256SUMS\` of the files."
           } > notes.md
-          gh release create "$TAG" dist/*.tar.gz dist/SHA256SUMS \
+          gh release create "$TAG" dist/homebot-* dist/SHA256SUMS \
             --target "$BUILD_COMMIT" --title "Build $BUILD_NUMBER" --notes-file notes.md --latest
 
       - name: Older images off ghcr.io
