@@ -1091,6 +1091,10 @@ func (f *fakeInverterStates) RollUpDay(context.Context, int64, time.Time, time.T
 	return nil
 }
 
+func (f *fakeInverterStates) Discharges(context.Context, int64, time.Time, int) ([]domain.BatterySample, error) {
+	return nil, nil
+}
+
 func (f *fakeInverterStates) Days(context.Context, int64, time.Time, time.Time) ([]*domain.InverterDay, error) {
 	return nil, nil
 }

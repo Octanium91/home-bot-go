@@ -21,6 +21,12 @@ type InverterStates struct {
 const (
 	sqlStateGet = `SELECT state, updated_at FROM inverter_state WHERE inverter_id = $1`
 
+	sqlDischarges = `
+SELECT taken_at, battery_soc, battery_power_w, battery_discharge_kwh
+  FROM inverter_telemetry
+ WHERE inverter_id = $1 AND taken_at >= $2 AND battery_power_w < $3
+ ORDER BY taken_at`
+
 	sqlStateSave = `
 INSERT INTO inverter_state (inverter_id, state, updated_at)
 VALUES ($1, $2, $3)
@@ -235,6 +241,24 @@ func (r *InverterStates) RollUpDay(ctx context.Context, inverterID int64, from, 
 		return wrapErr("roll up an inverter day", err)
 	}
 	return nil
+}
+
+// Discharges implements domain.InverterStateRepository.
+func (r *InverterStates) Discharges(ctx context.Context, inverterID int64, since time.Time, belowW int) ([]domain.BatterySample, error) {
+	scan := func(row rowScanner) (domain.BatterySample, error) {
+		var (
+			s       domain.BatterySample
+			counter *float64
+		)
+		if err := row.Scan(&s.At, &s.SOC, &s.PowerW, &counter); err != nil {
+			return s, err
+		}
+		if counter != nil {
+			s.DischargeKWh, s.HasCounter = *counter, true
+		}
+		return s, nil
+	}
+	return queryAll(ctx, r.pool, "battery discharges", scan, sqlDischarges, inverterID, since, belowW)
 }
 
 // Days implements domain.InverterStateRepository.

@@ -246,7 +246,7 @@ One poller goroutine per enabled inverter. Each sample goes through a pure
 | `battery_low` | SOC < threshold; re-arms above threshold + hysteresis |
 | `battery_drain` | grid absent ≥ `DrainWindow` (30 min) **and** average battery discharge over that window > `DrainMinWatts` (1000 W); projects the time to empty from the SOC fall over the window. Once per discharge, repeated once with fresh figures when SOC < `DrainLowSOC` (50%) whatever the drain is by then (not repeated if the first one already showed it below); both re-arm only with the grid back and SOC ≥ `DrainRearmSOC` (90%) |
 | `charging_started` | within a battery cycle only (`InverterState.Cycle`): the battery charges (> +50 W) below 100% after it gave power (< −50 W: the house ran on it, with the grid or without); once per discharge. The inverter topping up a full battery (a few hundred watts at 100% for some minutes, every few hours) is no news |
-| `battery_full` | SOC reaches 100% at the end of that charge; a full reading ends the cycle silently otherwise (an outage too short to move the SOC, a charge that went by while the inverter was not read) |
+| `battery_full` | SOC reaches 100% at the end of that charge, with how long it took (`charge_minutes`, from `InverterState.ChargingSince`, set when the charge began; a discharge on the way starts it anew); a full reading ends the cycle silently otherwise (an outage too short to move the SOC, a charge that went by while the inverter was not read) |
 | `generator_started` | edge: gen power > 100 W |
 | `pv_started` | edge: PV > `PVStartWatts` |
 | `solar_found` | an inverter not yet known to have panels produces for `SolarConfirm` (10 min) without a break (`InverterState.SolarFrom`; a minute of sun on a mirror, or a misread, does not count): it has panels, `InverterState.Solar` is set. Not a toggle of its own (`AllEvents`): told in auto mode, which turns to a solar station with it, journaled only otherwise |
@@ -258,6 +258,20 @@ One poller goroutine per enabled inverter. Each sample goes through a pure
 Edge events are suppressed on the first sample after start (`Initialized`).
 State (including the `*Since` timers) is persisted after every sample so a
 restart does not reset a running overheat timer.
+
+**How long the battery lasts, as the grid goes** (`capacity.go`). The
+`grid_lost` and `on_battery` events carry a forecast (`minutes_left`, the
+same `Forecast` clause as `battery_drain`), made before the charge has
+fallen and a pace could be measured: the energy one percent of the charge
+gave in the discharges of the last 30 days of the history
+(`InverterStateRepository.Discharges`: the rows below −50 W, split where
+they are more than 5 min apart; per discharge the lifetime discharge
+counter of the inverter, or the battery power over time without one; a
+discharge of less than 2% does not count, and all of them must add up to
+5% before anything is told), times the charge left, over the greater of the
+house load and the battery discharge of the sample. Kept 6 h per inverter;
+nothing is told for an idle house (< 50 W) or beyond a week. The projection
+runs to 0%, like the drain forecast.
 
 **History and days.** Every `HistoryInterval` (1 min) the last sample becomes
 a row of `inverter_telemetry`. Its energy counters are checked first

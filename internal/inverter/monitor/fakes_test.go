@@ -242,6 +242,10 @@ type fakeStates struct {
 	rollUps []rollUp
 	saves   int
 	getErr  error
+	// discharges are the history rows of the batteries (setDischarges);
+	// dischargeReads counts the reads.
+	discharges     map[int64][]domain.BatterySample
+	dischargeReads int
 }
 
 func newFakeStates() *fakeStates {
@@ -295,6 +299,24 @@ func (f *fakeStates) RollUpDay(_ context.Context, id int64, from, to, now time.T
 	defer f.mu.Unlock()
 	f.rollUps = append(f.rollUps, rollUp{inverterID: id, from: from, to: to, when: now})
 	return nil
+}
+
+// Discharges returns the discharge rows the test gave (setDischarges).
+func (f *fakeStates) Discharges(_ context.Context, id int64, _ time.Time, _ int) ([]domain.BatterySample, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.dischargeReads++
+	return append([]domain.BatterySample(nil), f.discharges[id]...), nil
+}
+
+// setDischarges gives the history of the battery of inverter id.
+func (f *fakeStates) setDischarges(id int64, samples []domain.BatterySample) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.discharges == nil {
+		f.discharges = make(map[int64][]domain.BatterySample)
+	}
+	f.discharges[id] = samples
 }
 
 func (f *fakeStates) Days(context.Context, int64, time.Time, time.Time) ([]*domain.InverterDay, error) {

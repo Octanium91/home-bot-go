@@ -223,6 +223,22 @@ type InverterStateRepository interface {
 	// Days returns the summaries from since to until (dates, inclusive),
 	// oldest first.
 	Days(ctx context.Context, inverterID int64, since, until time.Time) ([]*InverterDay, error)
+	// Discharges returns the history rows since the given time in which the
+	// battery power was below belowW (a negative number: the battery giving
+	// power), oldest first.
+	Discharges(ctx context.Context, inverterID int64, since time.Time, belowW int) ([]BatterySample, error)
+}
+
+// BatterySample is a history row of the battery giving power: what the
+// energy of one percent of its charge is learnt from.
+type BatterySample struct {
+	At     time.Time
+	SOC    int
+	PowerW int // negative: the battery gives power
+	// DischargeKWh is the lifetime discharge counter, when the inverter
+	// reports it (HasCounter).
+	DischargeKWh float64
+	HasCounter   bool
 }
 
 // InverterEventRepository persists detected events.

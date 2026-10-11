@@ -301,6 +301,13 @@ func (p *poller) handleEvents(ctx context.Context, events []domain.InverterEvent
 	}
 	st := p.snapshot()
 	solar := p.inv.SolarStation(st)
+	// The grid lost and the battery taking over tell how long the battery
+	// will carry the house.
+	for i := range events {
+		if events[i].Type == domain.EventGridLost || events[i].Type == domain.EventOnBattery {
+			p.m.addOutageForecast(ctx, p.inv.ID, st.Last, &events[i], now)
+		}
+	}
 	for i := 0; i < len(events); i++ {
 		ev := &events[i]
 		switch {

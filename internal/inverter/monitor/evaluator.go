@@ -25,21 +25,23 @@ const (
 // because they end up in the inverter_events JSONB column and are read back
 // by the alert formatter.
 const (
-	detailSOC        = "soc"
-	detailTempC      = "temp_c"
-	detailPowerW     = "power_w"
-	detailRatedW     = "rated_w"
-	detailLoadW      = "load_w"
-	detailPVW        = "pv_w"
-	detailGrid       = "grid_present"
-	detailThreshold  = "threshold"
-	detailSince      = "since"
-	detailMinutes    = "minutes"
-	detailLeft       = "minutes_left"
-	detailBelow      = "below_soc"
-	detailOffMinutes = "off_minutes"
-	detailError      = "error"
-	detailErrors     = "consecutive_errors"
+	detailSOC       = "soc"
+	detailTempC     = "temp_c"
+	detailPowerW    = "power_w"
+	detailRatedW    = "rated_w"
+	detailLoadW     = "load_w"
+	detailPVW       = "pv_w"
+	detailGrid      = "grid_present"
+	detailThreshold = "threshold"
+	detailSince     = "since"
+	detailMinutes   = "minutes"
+	detailLeft      = "minutes_left"
+	// detailChargeMinutes is how long the charge of a cycle took.
+	detailChargeMinutes = "charge_minutes"
+	detailBelow         = "below_soc"
+	detailOffMinutes    = "off_minutes"
+	detailError         = "error"
+	detailErrors        = "consecutive_errors"
 )
 
 // Evaluate feeds one successful telemetry sample through the telemetry FSM.
@@ -211,12 +213,16 @@ func Evaluate(prev *domain.InverterState, inv *domain.Inverter, t *domain.Teleme
 	full := t.BatterySOC >= 100
 	switch {
 	case t.BatteryPowerW < dischargeThresholdW:
-		next.Cycle = domain.CycleDischarged
+		next.Cycle, next.ChargingSince = domain.CycleDischarged, nil
 	case full:
 		if emit && next.Cycle == domain.CycleCharging {
-			fire(domain.EventBatteryFull, map[string]any{detailSOC: t.BatterySOC})
+			details := map[string]any{detailSOC: t.BatterySOC}
+			if next.ChargingSince != nil {
+				details[detailChargeMinutes] = int(now.Sub(*next.ChargingSince) / time.Minute)
+			}
+			fire(domain.EventBatteryFull, details)
 		}
-		next.Cycle = domain.CycleIdle
+		next.Cycle, next.ChargingSince = domain.CycleIdle, nil
 	case charging && next.Cycle == domain.CycleDischarged:
 		if emit {
 			fire(domain.EventChargingStarted, map[string]any{
@@ -226,7 +232,8 @@ func Evaluate(prev *domain.InverterState, inv *domain.Inverter, t *domain.Teleme
 				detailGrid:   gridPresent,
 			})
 		}
-		next.Cycle = domain.CycleCharging
+		since := now
+		next.Cycle, next.ChargingSince = domain.CycleCharging, &since
 	}
 	next.Charging = charging
 	next.BatteryFull = full
@@ -545,6 +552,7 @@ func cloneState(prev *domain.InverterState, inverterID int64) *domain.InverterSt
 	cp.PVStoppedSince = cloneTime(prev.PVStoppedSince)
 	cp.SolarFrom = cloneTime(prev.SolarFrom)
 	cp.OffGridSince = cloneTime(prev.OffGridSince)
+	cp.ChargingSince = cloneTime(prev.ChargingSince)
 	if prev.DrainWindow != nil {
 		cp.DrainWindow = append(make([]domain.DrainSample, 0, len(prev.DrainWindow)), prev.DrainWindow...)
 	}

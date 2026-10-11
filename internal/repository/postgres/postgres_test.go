@@ -864,6 +864,22 @@ func TestInverterState(t *testing.T) {
 		t.Errorf("telemetry row = %d / %v / %v", soc, tempC, gridPresent)
 	}
 	mustErrIs(t, "telemetry for unknown inverter", states.SaveTelemetry(ctx, 999999, sample), domain.ErrNotFound)
+
+	// The rows of the battery giving power, what the energy of its charge
+	// is learnt from: with the lifetime counter when the inverter has one.
+	mustNoErr(t, "save a counted discharge", states.SaveTelemetry(ctx, inv.ID, &domain.Telemetry{
+		TakenAt: now.Add(time.Minute), BatterySOC: 86, BatteryPowerW: -500,
+		Energy: map[domain.EnergyCounter]float64{domain.CounterBatteryDischarge: 1234.5},
+	}))
+	dis, err := states.Discharges(ctx, inv.ID, now.Add(-time.Hour), -50)
+	mustNoErr(t, "discharges", err)
+	if len(dis) != 2 || dis[0].SOC != 87 || dis[0].PowerW != -450 || dis[0].HasCounter ||
+		dis[1].SOC != 86 || !dis[1].HasCounter || dis[1].DischargeKWh != 1234.5 || !dis[1].At.Equal(now.Add(time.Minute)) {
+		t.Errorf("discharges = %+v", dis)
+	}
+	if dis, _ := states.Discharges(ctx, inv.ID, now.Add(-time.Hour), -460); len(dis) != 1 {
+		t.Errorf("discharges below -460 W = %+v", dis)
+	}
 }
 
 func TestInverterEvents(t *testing.T) {

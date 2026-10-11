@@ -172,7 +172,10 @@ type InverterState struct {
 	// Cycle is where the battery is in a cycle of giving power, charging and
 	// getting full: the charging and the full battery are told within one
 	// only, never for the inverter topping up a battery it keeps full.
-	Cycle BatteryCycle `json:"cycle,omitempty"`
+	// ChargingSince is when the charge of the cycle began (nil outside
+	// CycleCharging): the full battery tells how long it took.
+	Cycle         BatteryCycle `json:"cycle,omitempty"`
+	ChargingSince *time.Time   `json:"charging_since,omitempty"`
 
 	// LastHistoryAt is when the last down-sampled telemetry row was written.
 	LastHistoryAt *time.Time `json:"last_history_at,omitempty"`

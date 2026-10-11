@@ -173,8 +173,8 @@ func alertText(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, 
 
 // alertData assembles the template variables available to every alert
 // message: Name, SOC, Temp, Power, Rated, Percent, Load, PV, Grid, Minutes,
-// Left (a duration such as "4 h 10 min"), Forecast, Outage, Below,
-// Threshold and Error. Values start from the latest telemetry sample and
+// Left (a duration such as "4 h 10 min"), Forecast, Outage, ChargedIn,
+// Below, Threshold and Error. Values start from the latest telemetry sample and
 // are then overridden by the event's own Details (for example Power means
 // "discharge watts" for on_battery but "generator watts" for
 // generator_started).
@@ -182,7 +182,8 @@ func alertText(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, 
 // numbers of a full-load alert always agree. Forecast is the clause with
 // Left (", " included) when the event projects a time to empty,
 // otherwise empty; Outage likewise tells how long the grid was gone when the
-// event knows it (grid_restored).
+// event knows it (grid_restored), ChargedIn how long the charge took
+// (battery_full).
 func alertData(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, st *domain.InverterState, ev *domain.InverterEvent) map[string]any {
 	data := map[string]any{
 		"Name":      displayName(inv),
@@ -198,6 +199,7 @@ func alertData(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, 
 		"Left":      "?",
 		"Forecast":  "",
 		"Outage":    "",
+		"ChargedIn": "",
 		"Below":     "?",
 		"Threshold": "?",
 		"Error":     "",
@@ -248,6 +250,12 @@ func alertData(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, 
 		if mins, err := strconv.Atoi(detailString(v)); err == nil {
 			data["Left"] = HumanDuration(tr, lang, time.Duration(mins)*time.Minute)
 			data["Forecast"] = ", " + tr.T(lang, "inverter.drain_forecast", map[string]any{"Left": data["Left"]})
+		}
+	}
+	if v, ok := ev.Details[detailChargeMinutes]; ok {
+		if mins, err := strconv.Atoi(detailString(v)); err == nil && mins > 0 {
+			took := HumanDuration(tr, lang, time.Duration(mins)*time.Minute)
+			data["ChargedIn"] = " " + tr.T(lang, "inverter.charged_in", map[string]any{"Took": took})
 		}
 	}
 	if v, ok := ev.Details[detailOffMinutes]; ok {

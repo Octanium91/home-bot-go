@@ -185,6 +185,10 @@ func (r *memStates) RollUpDay(context.Context, int64, time.Time, time.Time, time
 	return nil
 }
 
+func (r *memStates) Discharges(context.Context, int64, time.Time, int) ([]domain.BatterySample, error) {
+	return nil, nil
+}
+
 func (r *memStates) Days(context.Context, int64, time.Time, time.Time) ([]*domain.InverterDay, error) {
 	return nil, nil
 }

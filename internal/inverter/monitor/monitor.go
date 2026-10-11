@@ -55,6 +55,11 @@ type Monitor struct {
 	// closed is set once Run has shut the pollers down; later Reload calls
 	// become no-ops so nothing is leaked during shutdown.
 	closed bool
+
+	// capacity is the energy of one percent of each battery, learnt from
+	// the history (capacity.go).
+	capMu    sync.Mutex
+	capacity map[int64]capacityEstimate
 }
 
 // New creates a Monitor. cfg zero fields are replaced by defaults
