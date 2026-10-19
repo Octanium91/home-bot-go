@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"math"
 	"strconv"
 	"strings"
 
@@ -116,7 +117,7 @@ func (b *Bot) inverterMenu(ctx context.Context, c *call, inv *domain.Inverter) (
 // inverterTech renders the technical data of an inverter and what changes
 // them: the rated power, the overheat threshold, pausing and deleting it
 // (each of those on a row of its own).
-func (b *Bot) inverterTech(c *call, inv *domain.Inverter) (string, *models.InlineKeyboardMarkup) {
+func (b *Bot) inverterTech(ctx context.Context, c *call, inv *domain.Inverter) (string, *models.InlineKeyboardMarkup) {
 	lang := c.lang
 	id := strconv.FormatInt(inv.ID, 10)
 	rated := b.t(lang, "bot.invset.power_unknown")
@@ -141,6 +142,11 @@ func (b *Bot) inverterTech(c *call, inv *domain.Inverter) (string, *models.Inlin
 		t := inv.LastSeenAt.In(c.home.Location())
 		lastSeen = b.formatDate(lang, t) + " " + t.Format("15:04")
 	}
+	// The battery: what its discharges showed it holds.
+	battery := b.t(lang, "bot.invset.battery_unknown")
+	if kwh, ok := b.deps.Monitor.BatteryKWh(ctx, inv.ID); ok {
+		battery = b.t(lang, "bot.invset.battery_kwh", map[string]any{"KWh": readingNumber(lang, math.Round(kwh*10)/10)})
+	}
 	model, serial := inv.Model, inv.Serial
 	if model == "" {
 		model = "-"
@@ -150,7 +156,7 @@ func (b *Bot) inverterTech(c *call, inv *domain.Inverter) (string, *models.Inlin
 	}
 	text := b.t(lang, "bot.invset.tech_title", map[string]any{
 		"Name": inv.Name, "Model": model, "Serial": serial, "Address": inv.Address(), "Protocol": b.protocolName(lang, inv.Protocol),
-		"Rated": rated, "Overheat": formatTemp(inv.OverheatTempC), "LastSeen": lastSeen,
+		"Rated": rated, "Battery": battery, "Overheat": formatTemp(inv.OverheatTempC), "LastSeen": lastSeen,
 	})
 	kb := keyboard(
 		row(btn(b.t(lang, "bot.invset.btn_power"), cbInv+"edit:power:"+id),
@@ -250,7 +256,7 @@ func (b *Bot) cbInverter(ctx context.Context, c *call, arg string) {
 	case "menu":
 		show(b.inverterMenu(ctx, c, inv))
 	case "tech":
-		show(b.inverterTech(c, inv))
+		show(b.inverterTech(ctx, c, inv))
 	case "alerts":
 		b.showAlertGroups(ctx, c, inv)
 	case "alertsall":
@@ -367,7 +373,7 @@ func (b *Bot) showTech(ctx context.Context, c *call, id int64) {
 		b.reportError(ctx, c, err)
 		return
 	}
-	text, kb := b.inverterTech(c, inv)
+	text, kb := b.inverterTech(ctx, c, inv)
 	b.edit(ctx, c, text, kb)
 }
 
@@ -481,7 +487,7 @@ func (b *Bot) inverterSaved(ctx context.Context, c *call, s *fsm.Session) {
 	}
 	text, kb := b.inverterMenu(ctx, c, inv)
 	if s.State == stSettingsInvPower || s.State == stSettingsInvOverheat {
-		text, kb = b.inverterTech(c, inv)
+		text, kb = b.inverterTech(ctx, c, inv)
 	}
 	b.reply(ctx, c, b.t(c.lang, "bot.settings.saved")+"\n\n"+text, kb)
 }

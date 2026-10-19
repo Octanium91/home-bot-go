@@ -67,6 +67,9 @@ type Monitor interface {
 	State(inverterID int64) (*domain.InverterState, bool)
 	// Refresh forces an immediate read of the inverter.
 	Refresh(ctx context.Context, inverterID int64) (*domain.Telemetry, error)
+	// BatteryKWh is the usable energy of the battery, learnt from its
+	// discharges (false while there are too few of them).
+	BatteryKWh(ctx context.Context, inverterID int64) (float64, bool)
 }
 
 // ReaderFactory creates the photo readers of a user from the effective

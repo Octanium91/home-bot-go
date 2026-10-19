@@ -412,6 +412,10 @@ type fakeDriver struct {
 	last   readResult
 	reads  int
 	closes int
+	// info is what Info answers (an empty one when nil); infos counts the
+	// calls.
+	info  *domain.DeviceInfo
+	infos int
 }
 
 func (d *fakeDriver) script(rs ...readResult) {
@@ -448,7 +452,14 @@ func (d *fakeDriver) Read(ctx context.Context) (*domain.Telemetry, error) {
 }
 
 func (d *fakeDriver) Info(context.Context) (*domain.DeviceInfo, error) {
-	return &domain.DeviceInfo{}, nil
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.infos++
+	if d.info == nil {
+		return &domain.DeviceInfo{}, nil
+	}
+	info := *d.info
+	return &info, nil
 }
 
 func (d *fakeDriver) Close() error {

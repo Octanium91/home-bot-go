@@ -25,6 +25,7 @@
   "inverter.alert.pv_started": "☀️ Солнце даёт {{.PV}} Вт · {{.Name}}",
   "inverter.alert.pv_stopped": "🌙 Солнце больше не даёт энергию. Батарея {{.SOC}}% · {{.Name}}",
   "inverter.alert.solar_found": "☀️ У инвертора есть солнечные панели ({{.PV}} Вт): о ежедневной зарядке и солнце больше не пишу, об отключениях света — как всегда. Изменить: /settings → ☀️ Инверторы → 🔀 Для чего · {{.Name}}",
+  "inverter.alert.device_changed": "🔁 За логгером теперь другой инвертор: {{.Model}}, с/н {{.Serial}}, {{.Rated}} Вт (был с/н {{.OldSerial}}). Его данные обновлены, счётчики энергии начаты заново · {{.Name}}",
   "inverter.alert.offline": "🟠 Инвертор не отвечает уже {{.Minutes}} мин: свет и батарея пока неизвестны · {{.Name}}",
   "inverter.alert.online": "🟢 Инвертор снова на связи. Батарея {{.SOC}}% · {{.Name}}",
   "inverter.status.title": "☀️ {{.Name}}",

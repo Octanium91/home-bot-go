@@ -155,7 +155,7 @@ func (m *Monitor) Reload(ctx context.Context) error {
 
 	for id, p := range m.pollers {
 		inv, keep := want[id]
-		if keep && !inverterChanged(p.inv, inv) {
+		if keep && !inverterChanged(p.inverter(), inv) {
 			continue
 		}
 		reason := "removed or disabled"

@@ -25,6 +25,7 @@
   "inverter.alert.pv_started": "☀️ The sun gives {{.PV}} W · {{.Name}}",
   "inverter.alert.pv_stopped": "🌙 The sun gives no more power. Battery {{.SOC}}% · {{.Name}}",
   "inverter.alert.solar_found": "☀️ The inverter has solar panels ({{.PV}} W): no more news of the daily charging and the sun, the power cuts as always. To change it: /settings → ☀️ Inverters → 🔀 What for · {{.Name}}",
+  "inverter.alert.device_changed": "🔁 Another inverter is behind the logger now: {{.Model}}, s/n {{.Serial}}, {{.Rated}} W (it was s/n {{.OldSerial}}). Its data are updated, the energy counters start anew · {{.Name}}",
   "inverter.alert.offline": "🟠 The inverter has not answered for {{.Minutes}} min: the power and the battery are unknown for now · {{.Name}}",
   "inverter.alert.online": "🟢 The inverter answers again. Battery {{.SOC}}% · {{.Name}}",
   "inverter.status.title": "☀️ {{.Name}}",

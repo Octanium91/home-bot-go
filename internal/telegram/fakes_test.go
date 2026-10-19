@@ -854,9 +854,18 @@ type fakeMonitor struct {
 	reloads    atomic.Int32
 	states     map[int64]*domain.InverterState
 	refreshErr error
+	// batteryKWh is what BatteryKWh answers per inverter (none: not known).
+	batteryKWh map[int64]float64
 }
 
 func (m *fakeMonitor) Reload(context.Context) error { m.reloads.Add(1); return nil }
+
+func (m *fakeMonitor) BatteryKWh(_ context.Context, id int64) (float64, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	kwh, ok := m.batteryKWh[id]
+	return kwh, ok
+}
 
 func (m *fakeMonitor) State(id int64) (*domain.InverterState, bool) {
 	m.mu.Lock()

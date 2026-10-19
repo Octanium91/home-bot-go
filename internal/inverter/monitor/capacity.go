@@ -117,6 +117,13 @@ func (m *Monitor) batteryWhPerPct(ctx context.Context, inverterID int64, now tim
 	return est.whPerPct, est.ok
 }
 
+// BatteryKWh is the usable energy of the inverter's battery, learnt from
+// the discharges of its history (false while there are too few of them).
+func (m *Monitor) BatteryKWh(ctx context.Context, inverterID int64) (float64, bool) {
+	whPerPct, ok := m.batteryWhPerPct(ctx, inverterID, time.Now())
+	return whPerPct * 100 / 1000, ok
+}
+
 // addOutageForecast puts into an event of the grid lost or the battery
 // taking over how long the battery will carry the house (detailLeft,
 // minutes) at the power it takes in sample t: the charge left times the

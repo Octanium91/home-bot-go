@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -63,6 +64,29 @@ type poller struct {
 	refreshCh chan refreshRequest
 	cancel    context.CancelFunc
 	done      chan struct{}
+
+	// infoAt is when the device information was last read on a fresh
+	// connection; found holds the event of another inverter found behind
+	// the logger, for the sample to tell.
+	infoAt time.Time
+	found  []domain.InverterEvent
+}
+
+// infoEvery bounds how often a fresh connection reads the device
+// information again (the serial, the model, the rated power): an inverter
+// replaced behind the same logger shows there. maxRatedPowerW is the most a
+// rated power read from the registers is believed.
+const (
+	infoEvery      = 10 * time.Minute
+	maxRatedPowerW = 200_000
+)
+
+// inverter returns the inverter the poller follows (Reload compares it from
+// another goroutine; the poller itself changes it in checkDevice).
+func (p *poller) inverter() *domain.Inverter {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.inv
 }
 
 // refreshRequest asks the run loop to take a sample right now.
@@ -216,6 +240,8 @@ func (p *poller) sample(ctx context.Context) (*domain.Telemetry, error) {
 	} else {
 		p.state, events = Evaluate(p.state, p.inv, t, now, p.cfg)
 	}
+	events = append(events, p.found...)
+	p.found = nil
 	p.mu.Unlock()
 
 	if ctx.Err() != nil {
@@ -259,6 +285,10 @@ func (p *poller) read(ctx context.Context) (*domain.Telemetry, error) {
 			return nil, errors.New("open driver: factory returned nil")
 		}
 		p.drv = d
+		if time.Since(p.infoAt) >= infoEvery {
+			p.infoAt = time.Now()
+			p.checkDevice(ctx)
+		}
 	}
 	rctx, cancel := context.WithTimeout(ctx, p.readTimeout)
 	defer cancel()
@@ -275,6 +305,57 @@ func (p *poller) read(ctx context.Context) (*domain.Telemetry, error) {
 		t.TakenAt = time.Now()
 	}
 	return t, nil
+}
+
+// checkDevice reads the device information on a fresh connection and takes
+// over what changed: the model, the rated power read from the registers
+// (unless the owner gave it), the serial. Another serial behind the same
+// logger is another inverter: its lifetime energy counters start anew (not
+// a glitch of the old ones), and the owner is told (EventDeviceChanged).
+func (p *poller) checkDevice(ctx context.Context) {
+	ictx, cancel := context.WithTimeout(ctx, p.readTimeout)
+	info, err := p.drv.Info(ictx)
+	cancel()
+	if err != nil || info == nil {
+		p.logger.Debug("monitor: read the device information", "err", err)
+		return
+	}
+	inv := *p.inv
+	serial, model := strings.TrimSpace(info.Serial), strings.TrimSpace(info.Model)
+	replaced := serial != "" && inv.Serial != "" && serial != inv.Serial
+	changed := false
+	if serial != "" && serial != inv.Serial {
+		inv.Serial, changed = serial, true
+	}
+	if model != "" && model != inv.Model {
+		inv.Model, changed = model, true
+	}
+	if rated := info.RatedPowerW; rated > 0 && rated <= maxRatedPowerW && rated != inv.RatedPowerW &&
+		(replaced || inv.RatedPowerSource != domain.RatedPowerFromUser) {
+		inv.RatedPowerW, inv.RatedPowerSource, changed = rated, domain.RatedPowerFromRegister, true
+	}
+	if !changed {
+		return
+	}
+	if err := p.m.repos.Inverters.Update(ctx, &inv); err != nil {
+		p.logger.Warn("monitor: store the device information", "err", err)
+		return
+	}
+	old := p.inv
+	p.mu.Lock()
+	p.inv = &inv
+	if replaced {
+		p.state.Counters = nil
+		p.found = append(p.found, domain.InverterEvent{
+			InverterID: inv.ID, Type: domain.EventDeviceChanged, OccurredAt: time.Now(),
+			Details: map[string]any{
+				detailModel: inv.Model, detailSerial: inv.Serial, detailOldSerial: old.Serial, detailRatedW: inv.RatedPowerW,
+			},
+		})
+	}
+	p.mu.Unlock()
+	p.logger.Info("monitor: the device information changed", "replaced", replaced, "serial", inv.Serial,
+		"model", inv.Model, "rated_w", inv.RatedPowerW, "was_serial", old.Serial, "was_rated_w", old.RatedPowerW)
 }
 
 // closeDriver releases the connection (if any).

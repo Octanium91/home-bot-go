@@ -282,14 +282,16 @@ func TestInverterMenuLocalised(t *testing.T) {
 		BatteryLowPct: 30, OverheatTempC: 65, Enabled: true, LastSeenAt: &seen,
 	}
 	user := &domain.User{Timezone: "Europe/Kyiv"}
+	// The battery as its discharges showed it: four modules of 5.12 kWh.
+	tb.mon.batteryKWh = map[int64]float64{1: 20.48}
 	wants := map[domain.Language][]string{
-		domain.LangEN: {"Power: 6000 W (from the inverter)", "Last answer: Oct 1, 2026 09:15"},
-		domain.LangUK: {"Потужність: 6000 Вт (з інвертора)", "Останній зв'язок: 01.10.2026 09:15"},
-		domain.LangRU: {"Мощность: 6000 Вт (с инвертора)", "Последняя связь: 01.10.2026 09:15"},
+		domain.LangEN: {"Power: 6000 W (from the inverter)", "Battery: ≈ 20.5 kWh (from the discharges of 30 days)", "Last answer: Oct 1, 2026 09:15"},
+		domain.LangUK: {"Потужність: 6000 Вт (з інвертора)", "Батарея: ≈ 20,5 кВт·год (за розрядами за 30 днів)", "Останній зв'язок: 01.10.2026 09:15"},
+		domain.LangRU: {"Мощность: 6000 Вт (с инвертора)", "Батарея: ≈ 20,5 кВт·ч (по разрядам за 30 дней)", "Последняя связь: 01.10.2026 09:15"},
 	}
 	for lang, want := range wants {
 		c := &call{actor: user, home: user, lang: lang, tr: tb.tr}
-		text, _ := tb.inverterTech(c, inv)
+		text, _ := tb.inverterTech(context.Background(), c, inv)
 		for _, w := range want {
 			if !strings.Contains(text, w) {
 				t.Errorf("%s card missing %q:\n%s", lang, w, text)
@@ -297,6 +299,18 @@ func TestInverterMenuLocalised(t *testing.T) {
 		}
 		if lang != domain.LangEN && strings.Contains(text, " W (") {
 			t.Errorf("%s card uses the Latin unit:\n%s", lang, text)
+		}
+		// Not known yet: said so.
+		if lang == domain.LangEN {
+			tb.mon.mu.Lock()
+			tb.mon.batteryKWh = nil
+			tb.mon.mu.Unlock()
+			if text, _ := tb.inverterTech(context.Background(), c, inv); !strings.Contains(text, "Battery: not estimated yet: too few discharges") {
+				t.Errorf("an unknown battery:\n%s", text)
+			}
+			tb.mon.mu.Lock()
+			tb.mon.batteryKWh = map[int64]float64{1: 20.48}
+			tb.mon.mu.Unlock()
 		}
 	}
 }

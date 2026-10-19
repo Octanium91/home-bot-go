@@ -1492,20 +1492,25 @@ func TestInverterDays(t *testing.T) {
 		t.Errorf("rolled up again = %+v, want %+v", again, d5)
 	}
 
-	// A counter reset on the 7th (a device replaced; acceptEnergy takes it
-	// after an hour): the 7th tells nothing, the 8th counts from the reset.
+	// A counter reset on the 7th (another inverter behind the logger; the
+	// monitor takes its counters at once): the 7th counts the old counter up
+	// to the reset and the new one from it, the 8th from the new one. The
+	// -100 °C of a BMS not answering yet is no temperature.
 	row(at(7, 0, 10), true, 226, 50.0, 53.8, 22, energy(1009.0, 908.0, 101.5, 81.0))
-	row(at(7, 12, 0), true, 226, 50.0, 53.8, 22, energy(5.0, 2.0, 0.5, 0.2))
-	row(at(7, 23, 0), true, 226, 50.0, 53.8, 22, energy(7.0, 4.0, 0.6, 0.3))
+	row(at(7, 12, 0), true, 226, 50.0, 53.8, -100, energy(5.0, 2.0, 0.5, 0.2))
+	row(at(7, 23, 0), true, 226, 50.0, 53.8, 23, energy(7.0, 4.0, 0.6, 0.3))
 	row(at(8, 1, 0), true, 226, 50.0, 53.8, 22, energy(8.0, 4.5, 0.7, 0.4))
 	for _, d := range []int{7, 8} {
 		mustNoErr(t, "roll up", states.RollUpDay(ctx, inv.ID, at(d, 0, 0), at(d+1, 0, 0), at(8, 12, 0)))
 	}
 	reset, err := states.Days(ctx, inv.ID, at(7, 0, 0), at(8, 0, 0))
 	mustNoErr(t, "the days around the reset", err)
-	if len(reset) != 2 || reset[0].Energy[domain.CounterGridImport] != 0 || reset[0].Totals[domain.CounterGridImport] != 7 ||
-		reset[1].Energy[domain.CounterGridImport] != 1 {
+	if len(reset) != 2 || reset[0].Energy[domain.CounterGridImport] != 2.1 || reset[0].Energy[domain.CounterLoad] != 2.5 ||
+		reset[0].Totals[domain.CounterGridImport] != 7 || reset[1].Energy[domain.CounterGridImport] != 1 {
 		t.Errorf("around the reset = %+v / %+v", reset[0], reset[1])
+	}
+	if reset[0].BatteryTempMin == nil || *reset[0].BatteryTempMin != 22 || *reset[0].BatteryTempMax != 23 {
+		t.Errorf("battery temperature of the 7th = %v..%v", reset[0].BatteryTempMin, reset[0].BatteryTempMax)
 	}
 
 	mustNoErr(t, "delete inverter", db.repos.Inverters.Delete(ctx, u.ID, inv.ID))

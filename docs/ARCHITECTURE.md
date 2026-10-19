@@ -253,6 +253,7 @@ One poller goroutine per enabled inverter. Each sample goes through a pure
 | `pv_stopped` | PV ≤ `PVStartWatts` continuously for `PVStopDebounce` after producing |
 | `overheat` | temp > `OverheatTempC` continuously ≥ `ProlongedDuration` (2 min); fires once until temp < threshold − hysteresis |
 | `full_load` | inverter output ≥ `FullLoadRatio` (90%) × `RatedPowerW` continuously ≥ `ProlongedDuration`; fires once until output < ratio − `FullLoadHysteresisRatio` (80%). Output is the inverter's own conversion power (Deye reg 175), so load the grid passes through in bypass never counts; nominal power from registers or user, never hard-coded |
+| `device_changed` | not a toggle of its own (`AllEvents`), told to the owner: a fresh connection (after a failed read, at most every 10 min) reads the device information (`Driver.Info`), and another serial behind the same logger is another inverter. Its model, serial and rated power are taken over (the rated power the owner gave as well), its energy counters start anew at once (`InverterState.Counters` dropped, not an hour of glitches). Without another serial, a serial read for the first time, another model or the rated power of the registers (not the owner's) are taken quietly |
 | `offline` / `online` | the inverter marked offline after `OfflineAfterErrors` consecutive read failures (for the status) and not answering for `OfflineAlertAfter` (5 min, since it was last seen: `FailingSince`, `OfflineAlerted`) / the first success after that alert; a shorter drop-out of a logger on a flaky Wi-Fi is not told |
 
 Edge events are suppressed on the first sample after start (`Initialized`).
@@ -271,7 +272,8 @@ discharge of less than 2% does not count, and all of them must add up to
 5% before anything is told), times the charge left, over the greater of the
 house load and the battery discharge of the sample. Kept 6 h per inverter;
 nothing is told for an idle house (< 50 W) or beyond a week. The projection
-runs to 0%, like the drain forecast.
+runs to 0%, like the drain forecast. The same estimate, times a hundred, is
+the battery of the technical data of the inverter (`Monitor.BatteryKWh`).
 
 **History and days.** Every `HistoryInterval` (1 min) the last sample becomes
 a row of `inverter_telemetry`. Its energy counters are checked first
@@ -282,9 +284,13 @@ out of the row, and a counter that disagrees for an hour is taken as it is
 (a reset device). Every 15 min the poller rolls up the home's yesterday and
 today (`RollUpDay`, local midnights of the owner's time zone) into
 `inverter_days`: the energy of the day as the growth of the counters since
-the end of the previous day, the counters at its end, the outages from the
+the end of the previous day to the first reading, then from one reading to
+the next (a counter that started anew, another inverter behind the logger,
+counts from where it starts: nothing of the day is lost), the counters at
+its end, the outages from the
 journal (an outage runs from `grid_lost` to the next grid event; one going
-on counts until now), the extremes of the grid and the battery. The days are
+on counts until now), the extremes of the grid and the battery (not the
+-100 °C a battery reads while its BMS has not answered yet). The days are
 kept for good, so the energy, the outages and the battery's wear stay
 known after the minute history and the journal are pruned. Each counter
 counts on its own: its first and last reading of the day are the first and

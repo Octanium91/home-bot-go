@@ -47,13 +47,14 @@ ON CONFLICT (inverter_id, taken_at) DO NOTHING`
 	// sqlRollUpDay folds the history rows of [$2, $3) and the outages of the
 	// journal into the summary of the date $4; $5 ends an outage going on.
 	// The energy of a counter is its growth since the end of the previous
-	// summary (or since the first row of the day when there is none), never
-	// below zero; the first and the last readings are taken by time, as a
-	// counter that was reset (monitor.acceptEnergy takes it after an hour)
-	// starts again from below. An outage runs from a grid_lost to
-	// the next grid event, so a missed grid_restored cannot stretch it over
-	// the next one; events stamped after $5 (a clock that jumped ahead) are
-	// left out.
+	// summary (or since the first row of the day when there is none) to the
+	// first reading, then what it grew by from one reading to the next: a
+	// counter that started anew (another inverter behind the logger, a
+	// reset; monitor.acceptEnergy takes it at once or after an hour) counts
+	// from where it starts, nothing of the day is lost. An outage runs from
+	// a grid_lost to the next grid event, so a missed grid_restored cannot
+	// stretch it over the next one; events stamped after $5 (a clock that
+	// jumped ahead) are left out.
 	sqlRollUpDay = `
 WITH day_rows AS (
     SELECT * FROM inverter_telemetry
@@ -67,7 +68,9 @@ WITH day_rows AS (
            max(grid_frequency_hz) FILTER (WHERE grid_present AND grid_frequency_hz > 0) AS gf_max,
            min(battery_voltage_v) FILTER (WHERE battery_voltage_v > 0)                  AS bv_min,
            max(battery_voltage_v) FILTER (WHERE battery_voltage_v > 0)                  AS bv_max,
-           min(battery_temp_c) AS bt_min, max(battery_temp_c) AS bt_max,
+           -- A battery whose BMS has not answered yet reads -100 °C.
+           min(battery_temp_c) FILTER (WHERE battery_temp_c > -40) AS bt_min,
+           max(battery_temp_c) FILTER (WHERE battery_temp_c > -40) AS bt_max,
            (array_agg(grid_import_kwh ORDER BY taken_at) FILTER (WHERE grid_import_kwh IS NOT NULL))[1] AS gi_first,
            (array_agg(grid_import_kwh ORDER BY taken_at DESC) FILTER (WHERE grid_import_kwh IS NOT NULL))[1] AS gi_last,
            (array_agg(grid_export_kwh ORDER BY taken_at) FILTER (WHERE grid_export_kwh IS NOT NULL))[1] AS ge_first,
@@ -81,6 +84,26 @@ WITH day_rows AS (
            (array_agg(battery_discharge_kwh ORDER BY taken_at) FILTER (WHERE battery_discharge_kwh IS NOT NULL))[1] AS bd_first,
            (array_agg(battery_discharge_kwh ORDER BY taken_at DESC) FILTER (WHERE battery_discharge_kwh IS NOT NULL))[1] AS bd_last
       FROM day_rows
+), counter_rows AS (
+    SELECT c.name, c.v, d.taken_at
+      FROM day_rows d
+     CROSS JOIN LATERAL (VALUES ('gi', d.grid_import_kwh), ('ge', d.grid_export_kwh), ('ld', d.load_kwh),
+                                ('pv', d.pv_kwh), ('bc', d.battery_charge_kwh), ('bd', d.battery_discharge_kwh)) AS c(name, v)
+     WHERE c.v IS NOT NULL
+), counter_steps AS (
+    -- What each counter grew by from one reading to the next: a reading
+    -- below the one before is a counter that started anew (another
+    -- inverter, a reset), whose growth counts from there.
+    SELECT name, GREATEST(v - lag(v) OVER (PARTITION BY name ORDER BY taken_at), 0) AS step
+      FROM counter_rows
+), grown AS (
+    SELECT COALESCE(sum(step) FILTER (WHERE name = 'gi'), 0) AS gi,
+           COALESCE(sum(step) FILTER (WHERE name = 'ge'), 0) AS ge,
+           COALESCE(sum(step) FILTER (WHERE name = 'ld'), 0) AS ld,
+           COALESCE(sum(step) FILTER (WHERE name = 'pv'), 0) AS pv,
+           COALESCE(sum(step) FILTER (WHERE name = 'bc'), 0) AS bc,
+           COALESCE(sum(step) FILTER (WHERE name = 'bd'), 0) AS bd
+      FROM counter_steps
 ), prev AS (
     SELECT * FROM inverter_days
      WHERE inverter_id = $1 AND day < $4::date
@@ -110,12 +133,12 @@ INSERT INTO inverter_days (inverter_id, day, samples,
        grid_voltage_min, grid_voltage_avg, grid_voltage_max, grid_frequency_min, grid_frequency_max,
        battery_voltage_min, battery_voltage_max, battery_temp_min, battery_temp_max, updated_at)
 SELECT $1, $4::date, a.samples,
-       CASE WHEN a.gi_last IS NOT NULL THEN round(GREATEST(a.gi_last - COALESCE(p.grid_import_total_kwh, a.gi_first), 0)::numeric, 1)::float8 END,
-       CASE WHEN a.ge_last IS NOT NULL THEN round(GREATEST(a.ge_last - COALESCE(p.grid_export_total_kwh, a.ge_first), 0)::numeric, 1)::float8 END,
-       CASE WHEN a.ld_last IS NOT NULL THEN round(GREATEST(a.ld_last - COALESCE(p.load_total_kwh, a.ld_first), 0)::numeric, 1)::float8 END,
-       CASE WHEN a.pv_last IS NOT NULL THEN round(GREATEST(a.pv_last - COALESCE(p.pv_total_kwh, a.pv_first), 0)::numeric, 1)::float8 END,
-       CASE WHEN a.bc_last IS NOT NULL THEN round(GREATEST(a.bc_last - COALESCE(p.battery_charge_total_kwh, a.bc_first), 0)::numeric, 1)::float8 END,
-       CASE WHEN a.bd_last IS NOT NULL THEN round(GREATEST(a.bd_last - COALESCE(p.battery_discharge_total_kwh, a.bd_first), 0)::numeric, 1)::float8 END,
+       CASE WHEN a.gi_last IS NOT NULL THEN round((GREATEST(a.gi_first - COALESCE(p.grid_import_total_kwh, a.gi_first), 0) + g.gi)::numeric, 1)::float8 END,
+       CASE WHEN a.ge_last IS NOT NULL THEN round((GREATEST(a.ge_first - COALESCE(p.grid_export_total_kwh, a.ge_first), 0) + g.ge)::numeric, 1)::float8 END,
+       CASE WHEN a.ld_last IS NOT NULL THEN round((GREATEST(a.ld_first - COALESCE(p.load_total_kwh, a.ld_first), 0) + g.ld)::numeric, 1)::float8 END,
+       CASE WHEN a.pv_last IS NOT NULL THEN round((GREATEST(a.pv_first - COALESCE(p.pv_total_kwh, a.pv_first), 0) + g.pv)::numeric, 1)::float8 END,
+       CASE WHEN a.bc_last IS NOT NULL THEN round((GREATEST(a.bc_first - COALESCE(p.battery_charge_total_kwh, a.bc_first), 0) + g.bc)::numeric, 1)::float8 END,
+       CASE WHEN a.bd_last IS NOT NULL THEN round((GREATEST(a.bd_first - COALESCE(p.battery_discharge_total_kwh, a.bd_first), 0) + g.bd)::numeric, 1)::float8 END,
        COALESCE(a.gi_last, p.grid_import_total_kwh), COALESCE(a.ge_last, p.grid_export_total_kwh),
        COALESCE(a.ld_last, p.load_total_kwh), COALESCE(a.pv_last, p.pv_total_kwh),
        COALESCE(a.bc_last, p.battery_charge_total_kwh), COALESCE(a.bd_last, p.battery_discharge_total_kwh),
@@ -123,6 +146,7 @@ SELECT $1, $4::date, a.samples,
        a.gv_min, a.gv_avg, a.gv_max, a.gf_min, a.gf_max, a.bv_min, a.bv_max, a.bt_min, a.bt_max, $5
   FROM agg a
  CROSS JOIN off_grid o
+ CROSS JOIN grown g
   LEFT JOIN prev p ON TRUE
  WHERE a.samples > 0
 ON CONFLICT (inverter_id, day) DO UPDATE SET

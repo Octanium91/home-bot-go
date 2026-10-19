@@ -47,6 +47,10 @@ const (
 	// own (no toggle): in ModeAuto it tells that the inverter counts as a
 	// solar station from now on, otherwise it is journaled only.
 	EventSolarFound EventType = "solar_found"
+	// EventDeviceChanged: another inverter answers behind the same logger
+	// (another serial): its data were taken over. Not an alert of its own
+	// (no toggle): news to the owner.
+	EventDeviceChanged EventType = "device_changed"
 )
 
 // SolarRoutine lists the events that a solar station journals only

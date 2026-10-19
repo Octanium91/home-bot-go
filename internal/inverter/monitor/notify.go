@@ -69,7 +69,7 @@ func (m *Monitor) tell(ctx context.Context, inv *domain.Inverter, st *domain.Inv
 	routine, solarNews := true, false
 	for _, ev := range told {
 		routine = routine && !ev.Type.Important()
-		solarNews = solarNews || ev.Type == domain.EventSolarFound
+		solarNews = solarNews || ev.Type == domain.EventSolarFound || ev.Type == domain.EventDeviceChanged
 	}
 	now := time.Now()
 	delivered, wanted := false, false
@@ -200,6 +200,9 @@ func alertData(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, 
 		"Forecast":  "",
 		"Outage":    "",
 		"ChargedIn": "",
+		"Model":     "?",
+		"Serial":    "?",
+		"OldSerial": "?",
 		"Below":     "?",
 		"Threshold": "?",
 		"Error":     "",
@@ -235,6 +238,9 @@ func alertData(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, 
 		detailBelow:     "Below",
 		detailThreshold: "Threshold",
 		detailError:     "Error",
+		detailModel:     "Model",
+		detailSerial:    "Serial",
+		detailOldSerial: "OldSerial",
 	}
 	for key, name := range override {
 		if v, ok := ev.Details[key]; ok {

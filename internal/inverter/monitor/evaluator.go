@@ -38,10 +38,14 @@ const (
 	detailLeft      = "minutes_left"
 	// detailChargeMinutes is how long the charge of a cycle took.
 	detailChargeMinutes = "charge_minutes"
-	detailBelow         = "below_soc"
-	detailOffMinutes    = "off_minutes"
-	detailError         = "error"
-	detailErrors        = "consecutive_errors"
+	// The inverter found behind the logger (device_changed).
+	detailModel      = "model"
+	detailSerial     = "serial"
+	detailOldSerial  = "old_serial"
+	detailBelow      = "below_soc"
+	detailOffMinutes = "off_minutes"
+	detailError      = "error"
+	detailErrors     = "consecutive_errors"
 )
 
 // Evaluate feeds one successful telemetry sample through the telemetry FSM.
