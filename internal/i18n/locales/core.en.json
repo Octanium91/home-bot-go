@@ -32,6 +32,8 @@
   "core.unit.kwh": "kWh",
   "core.unit.m3": "m³",
   "meter.electricity": "Electricity",
+  "meter.electricity_day": "Electricity, day",
+  "meter.electricity_night": "Electricity, night",
   "meter.gas": "Gas",
   "meter.water_cold": "Cold water",
   "meter.water_hot": "Hot water",

@@ -138,9 +138,10 @@ type HomeSettings struct {
 	// are kept (MinHistoryMonths..MaxHistoryMonths).
 	HistoryMonths int
 
-	// Meters are the meters of the home, in MeterTypes order: readings are
-	// asked for, reminded about and read from photos for these only. Empty
-	// means the home submits no meter readings at all.
+	// Meters are the meters of the home, in AllMeterTypes order: readings
+	// are asked for, reminded about and read from photos for these only.
+	// Empty means the home submits no meter readings at all. A two-zone
+	// electricity meter is its day and night registers (TwoZone).
 	Meters []MeterType
 
 	// OCR selects who reads the photos of meters and receipts.
@@ -226,16 +227,76 @@ func (s *HomeSettings) HasMeter(m MeterType) bool {
 	return false
 }
 
-// SetMeter adds m to the meters of the home or removes it, keeping the
-// MeterTypes order.
+// SetMeter adds the meter m of MeterTypes to the home or removes it, keeping
+// the AllMeterTypes order. The electricity comes in the mode it was in: one
+// meter, or the two zones of a day/night meter.
 func (s *HomeSettings) SetMeter(m MeterType, on bool) {
-	out := make([]MeterType, 0, len(MeterTypes))
-	for _, x := range MeterTypes {
-		if (x == m && on) || (x != m && s.HasMeter(x)) {
+	want := make(map[MeterType]bool, len(AllMeterTypes))
+	for _, x := range s.Meters {
+		want[x] = true
+	}
+	if m.Electricity() {
+		two := s.TwoZone()
+		delete(want, MeterElectricity)
+		delete(want, MeterElectricityDay)
+		delete(want, MeterElectricityNight)
+		switch {
+		case on && two:
+			want[MeterElectricityDay], want[MeterElectricityNight] = true, true
+		case on:
+			want[MeterElectricity] = true
+		}
+	} else {
+		want[m] = on
+	}
+	s.setMeters(want)
+}
+
+// setMeters keeps the meters of want in the AllMeterTypes order.
+func (s *HomeSettings) setMeters(want map[MeterType]bool) {
+	out := make([]MeterType, 0, len(AllMeterTypes))
+	for _, x := range AllMeterTypes {
+		if want[x] {
 			out = append(out, x)
 		}
 	}
 	s.Meters = out
+}
+
+// TwoZone reports whether the electricity of the home is a two-zone (day
+// and night) meter.
+func (s *HomeSettings) TwoZone() bool {
+	return s.HasMeter(MeterElectricityDay) || s.HasMeter(MeterElectricityNight)
+}
+
+// HasKind reports whether the home has the meter m of MeterTypes: the
+// electricity in either mode.
+func (s *HomeSettings) HasKind(m MeterType) bool {
+	if m.Electricity() {
+		return s.HasMeter(MeterElectricity) || s.TwoZone()
+	}
+	return s.HasMeter(m)
+}
+
+// SetTwoZone switches the electricity of the home between one meter and the
+// day and night registers of a two-zone one; a home without electricity is
+// left as it is.
+func (s *HomeSettings) SetTwoZone(on bool) {
+	if !s.HasKind(MeterElectricity) {
+		return
+	}
+	want := make(map[MeterType]bool, len(AllMeterTypes))
+	for _, x := range s.Meters {
+		if !x.Electricity() {
+			want[x] = true
+		}
+	}
+	if on {
+		want[MeterElectricityDay], want[MeterElectricityNight] = true, true
+	} else {
+		want[MeterElectricity] = true
+	}
+	s.setMeters(want)
 }
 
 // RentDueDate returns the rent due date for the period in loc.

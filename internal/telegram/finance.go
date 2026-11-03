@@ -368,10 +368,12 @@ func readingNumber(lang domain.Language, v float64) string {
 // meterUnits names the unit of a meter's readings (core.unit.*); heating has
 // none: its meters count in different units.
 var meterUnits = map[domain.MeterType]string{
-	domain.MeterElectricity: "core.unit.kwh",
-	domain.MeterGas:         "core.unit.m3",
-	domain.MeterColdWater:   "core.unit.m3",
-	domain.MeterHotWater:    "core.unit.m3",
+	domain.MeterElectricity:      "core.unit.kwh",
+	domain.MeterElectricityDay:   "core.unit.kwh",
+	domain.MeterElectricityNight: "core.unit.kwh",
+	domain.MeterGas:              "core.unit.m3",
+	domain.MeterColdWater:        "core.unit.m3",
+	domain.MeterHotWater:         "core.unit.m3",
 }
 
 // readingValue is a reading of meter m with its unit ("12 345 кВт·ч").

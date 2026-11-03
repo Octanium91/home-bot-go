@@ -86,23 +86,39 @@ type MeterType string
 
 const (
 	MeterElectricity MeterType = "electricity"
-	MeterGas         MeterType = "gas"
-	MeterColdWater   MeterType = "water_cold"
-	MeterHotWater    MeterType = "water_hot"
-	MeterHeating     MeterType = "heating"
+	// MeterElectricityDay and MeterElectricityNight are the two registers of
+	// a two-zone electricity meter (day T1, night T2): a home with one has
+	// them instead of MeterElectricity (HomeSettings.TwoZone).
+	MeterElectricityDay   MeterType = "electricity_day"
+	MeterElectricityNight MeterType = "electricity_night"
+	MeterGas              MeterType = "gas"
+	MeterColdWater        MeterType = "water_cold"
+	MeterHotWater         MeterType = "water_hot"
+	MeterHeating          MeterType = "heating"
 )
 
-// MeterTypes lists meters in menu order.
+// MeterTypes lists the meters a home picks from, in menu order; the
+// electricity of a two-zone meter is MeterElectricity there.
 var MeterTypes = []MeterType{MeterElectricity, MeterGas, MeterColdWater, MeterHotWater, MeterHeating}
+
+// AllMeterTypes lists every meter in display order: the two zones of the
+// electricity after the one-zone meter.
+var AllMeterTypes = []MeterType{MeterElectricity, MeterElectricityDay, MeterElectricityNight, MeterGas, MeterColdWater, MeterHotWater, MeterHeating}
 
 // Valid reports whether m is a known meter type.
 func (m MeterType) Valid() bool {
-	for _, x := range MeterTypes {
+	for _, x := range AllMeterTypes {
 		if x == m {
 			return true
 		}
 	}
 	return false
+}
+
+// Electricity reports whether m is an electricity meter: one zone or one of
+// the two of a day/night meter.
+func (m MeterType) Electricity() bool {
+	return m == MeterElectricity || m == MeterElectricityDay || m == MeterElectricityNight
 }
 
 // MeterReading is one meter value for a period.

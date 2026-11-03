@@ -303,6 +303,7 @@
   "bot.settings.meters.title": "🔢 Meter readings: day {{.Day}}, reminder {{.Remind}} day(s) before.\n🧮 Meters of your home: {{.Meters}}\n\nTap a meter to add or remove it: readings are asked for, reminded about and read from photos for these meters only.",
   "bot.settings.meters.btn_day": "Submission day",
   "bot.settings.meters.btn_remind": "Reminder days",
+  "bot.settings.meters.btn_two_zone": "🌗 Day/night meter",
   "bot.settings.meters.none": "none (no readings are submitted)",
   "bot.settings.ocr.title": "📷 Photo recognition\nThe bot reads the numbers in photos of meters and bills; you only check them.\n\n🏠 Home server: {{.OllamaState}}\n    Photos stay at home. Needs a computer running Ollama.\n☁️ Google Gemini, the fallback: {{.GeminiState}}\n    Needs a free key; photos go to Google.\n\nThe home server reads first, Google when it cannot. Both off: you type the numbers.",
   "bot.settings.ocr.off": "off: the numbers are typed by hand",

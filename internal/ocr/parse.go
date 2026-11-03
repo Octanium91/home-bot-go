@@ -579,6 +579,10 @@ func normalizeMeterType(s string) string {
 	switch t {
 	case "electric", "electrical", "power", "energy", "електроенергія", "електрика", "электроэнергия", "электричество":
 		return string(domain.MeterElectricity)
+	case "electricity_t1", "t1", "day", "electricity_daytime", "день", "денний", "дневной":
+		return string(domain.MeterElectricityDay)
+	case "electricity_t2", "t2", "night", "electricity_nighttime", "ніч", "нічний", "ночь", "ночной":
+		return string(domain.MeterElectricityNight)
 	case "natural_gas", "газ":
 		return string(domain.MeterGas)
 	case "cold", "cold_water", "coldwater", "холодна_вода", "холодная_вода":

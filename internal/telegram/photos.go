@@ -93,11 +93,13 @@ const (
 
 // meterIcons decorate the meter names on the photo cards.
 var meterIcons = map[domain.MeterType]string{
-	domain.MeterElectricity: "⚡",
-	domain.MeterGas:         "🔥",
-	domain.MeterColdWater:   "💧",
-	domain.MeterHotWater:    "♨️",
-	domain.MeterHeating:     "🌡",
+	domain.MeterElectricity:      "⚡",
+	domain.MeterElectricityDay:   "⚡",
+	domain.MeterElectricityNight: "⚡",
+	domain.MeterGas:              "🔥",
+	domain.MeterColdWater:        "💧",
+	domain.MeterHotWater:         "♨️",
+	domain.MeterHeating:          "🌡",
 }
 
 // meterLabel is the meter name with its icon.

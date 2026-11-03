@@ -34,6 +34,8 @@
   "core.unit.kwh": "кВт·ч",
   "core.unit.m3": "м³",
   "meter.electricity": "Электроэнергия",
+  "meter.electricity_day": "Электроэнергия, день",
+  "meter.electricity_night": "Электроэнергия, ночь",
   "meter.gas": "Газ",
   "meter.water_cold": "Холодная вода",
   "meter.water_hot": "Горячая вода",

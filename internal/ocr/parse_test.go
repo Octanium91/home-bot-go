@@ -201,8 +201,15 @@ func TestNormalizeMeterType(t *testing.T) {
 		"heating":      "heating",
 		"heat":         "heating",
 		"water":        "water", // ambiguous: kept, Meter() reports false
-		"":             "",
-		"null":         "",
+		// The zones of a day/night electricity meter.
+		"electricity_day":   "electricity_day",
+		"electricity_night": "electricity_night",
+		"T1":                "electricity_day",
+		"t2":                "electricity_night",
+		"ніч":               "electricity_night",
+		"день":              "electricity_day",
+		"":                  "",
+		"null":              "",
 	}
 	for in, want := range tests {
 		if got := normalizeMeterType(in); got != want {

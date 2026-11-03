@@ -62,7 +62,7 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 | `invites` | invitations to a home: the SHA-256 of a one-time token, the role, `expires_at`, `used_at` / `used_by`, `revoked_at` |
 | `bot_secrets` | the secrets of the bot itself, sealed (`internal/secret`): `telegram_token` (migration 00013) |
 | `locations` | city + address (1:1 with user; set in `/settings` → More, the wizard does not ask) |
-| `home_settings` | whether the home is rented (`rent_enabled`; an own home has no rent, `rent_currency` stays the household currency) and since when (`rent_since`: months due before are never overdue), rent amount (minor units) / currency / due day / remind-days, `utilities_enabled` (the utilities line of the home status), meter day / remind-days, the meters of the home (`meters`, all five by default; empty: no readings; `meters_since`: when a home without meters got some), notify hour, history retention (`history_months`, 1..24, default 3), the photo readers (`ocr_ollama_*`, `ocr_gemini_*`: switches, address, models, the Gemini key) |
+| `home_settings` | whether the home is rented (`rent_enabled`; an own home has no rent, `rent_currency` stays the household currency) and since when (`rent_since`: months due before are never overdue), rent amount (minor units) / currency / due day / remind-days, `utilities_enabled` (the utilities line of the home status), meter day / remind-days, the meters of the home (`meters`, all five by default; empty: no readings; a day/night electricity meter is `electricity_day` and `electricity_night` in place of `electricity`; `meters_since`: when a home without meters got some), notify hour, history retention (`history_months`, 1..24, default 3), the photo readers (`ocr_ollama_*`, `ocr_gemini_*`: switches, address, models, the Gemini key) |
 | `dialog_states` | persisted FSM session (`state`, `data JSONB`) — the "onboarding params" while the wizard runs |
 | `payments` | rent payments and utility bills; `period` = first day of covered month; `created_by` who recorded it |
 | `meter_readings` | one row per meter per period; `submitted_at` set on confirmation (`submitted_by` who confirmed); `created_by` who recorded it |
@@ -519,7 +519,16 @@ number typed with no dialogue open offers the readings.
 
 **Settings.** `/settings` → 🔢 picks the meters of the home (the meter
 dialogue, the reminders, the home status and the readers only deal with
-those); → 📷 says in words what the two readers are (the home server: photos
+those). An electricity meter with two zones (day T1 and night T2, as the
+Ukrainian tariffs have them) is switched on there too (`set:meters:zones`,
+`HomeSettings.SetTwoZone`): the home then has the meters
+`electricity_day` and `electricity_night` (`domain.AllMeterTypes`) instead
+of `electricity`, each with its readings, previous values and consumption;
+the readings of the one-zone meter before stay in their months, and a zone
+has no previous value to compare with until its first month. The readers
+are told the zones (`electricity_day` / `electricity_night` by T1/T2,
+1.8.1/1.8.2, a sun or a moon on the display); a photo of the electricity
+without a zone asks which one; → 📷 says in words what the two readers are (the home server: photos
 stay at home; Google: a free key, photos go to Google), switches them, takes
 the Google key (its message is deleted as soon as it is read, it is only
 shown masked) and checks the readers (`Reader.Check`: the Ollama model is

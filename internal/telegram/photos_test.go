@@ -802,3 +802,78 @@ func TestPhotoValueWhileReadingAgain(t *testing.T) {
 		t.Fatalf("state %q, readings %d", tb.state(t), len(tb.readings(t)))
 	}
 }
+
+// TestTwoZoneMeter: a day/night electricity meter is switched on in the
+// meters menu; its day and night readings are submitted apart, the
+// readings of the one-zone meter before it stay in their months.
+func TestTwoZoneMeter(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	ctx := context.Background()
+	uid := tb.user(t).ID
+	if _, err := tb.deps.Meters.Record(ctx, uid, period(time.February), domain.MeterElectricity, 12000, "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	tb.text(t, "/settings")
+	tb.press(t, tb.api.last().messageID, cbSet+"meters")
+	sub := tb.api.last()
+	if got := tb.buttonText(t, sub, cbSet+"meters:zones"); got != "⬜ 🌗 Day/night meter" {
+		t.Fatalf("day/night switch = %q (%v)", got, sub.inlineData())
+	}
+	tb.press(t, sub.messageID, cbSet+"meters:zones")
+	tb.expectLast(t, "🧮 Meters of your home: ⚡ Electricity, day, ⚡ Electricity, night, 🔥 Gas")
+	if got := tb.buttonText(t, tb.api.last(), cbSet+"meters:zones"); got != "✅ 🌗 Day/night meter" {
+		t.Errorf("switch after = %q", got)
+	}
+	if got := tb.buttonText(t, tb.api.last(), cbSet+"meters:t:electricity"); got != "✅ ⚡ Electricity" {
+		t.Errorf("electricity toggle = %q", got)
+	}
+	// Only the meters of the list switch: a zone is not one of them.
+	tb.press(t, sub.messageID, cbSet+"meters:t:electricity_day")
+	if got := tb.lastAnswer(); !strings.Contains(got, "pick one") {
+		t.Errorf("a zone switched alone: %q", got)
+	}
+
+	// The readings: day and night apart, each a meter of its own.
+	tb.text(t, "🔢 Readings")
+	over := tb.expectLast(t, "Meter readings for March 2026")
+	for _, want := range []string{"⚡ Electricity, day: not yet", "⚡ Electricity, night: not yet"} {
+		if !strings.Contains(over.text, want) {
+			t.Errorf("overview lacks %q:\n%s", want, over.text)
+		}
+	}
+	if over.hasButton(cbMtr+"pick:electricity") || !over.hasButton(cbMtr+"pick:electricity_day") || !over.hasButton(cbMtr+"pick:electricity_night") {
+		t.Fatalf("meter buttons = %v", over.inlineData())
+	}
+	tb.press(t, over.messageID, cbMtr+"pick:electricity_day")
+	prompt := tb.expectLast(t, "✏️ ⚡ Electricity, day · March")
+	if strings.Contains(prompt.text, "12,000") {
+		t.Errorf("the day zone compared with the old meter: %q", prompt.text)
+	}
+	tb.text(t, "150.5")
+	tb.press(t, tb.api.last().messageID, cbMtr+"pick:electricity_night")
+	tb.text(t, "75")
+	rs, err := tb.deps.Meters.Readings(ctx, uid, period(time.March))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[domain.MeterType]float64{}
+	for _, r := range rs {
+		got[r.Meter] = r.Value
+	}
+	if got[domain.MeterElectricityDay] != 150.5 || got[domain.MeterElectricityNight] != 75 || len(got) != 2 {
+		t.Errorf("readings of March = %v", got)
+	}
+	for _, want := range []string{"⚡ Electricity, day: 150.5\u00a0kWh", "⚡ Electricity, night: 75\u00a0kWh"} {
+		if !strings.Contains(tb.api.last().text, want) {
+			t.Errorf("after the night reading lacks %q:\n%s", want, tb.api.last().text)
+		}
+	}
+
+	// Back to one zone: the meter of the list again.
+	tb.text(t, "/settings")
+	tb.press(t, tb.api.last().messageID, cbSet+"meters")
+	tb.press(t, tb.api.last().messageID, cbSet+"meters:zones")
+	tb.expectLast(t, "🧮 Meters of your home: ⚡ Electricity, 🔥 Gas")
+}

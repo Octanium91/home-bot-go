@@ -121,11 +121,11 @@ func latestByMeter(rs []*domain.MeterReading) map[domain.MeterType]*domain.Meter
 }
 
 // homeMeters lists the meters to show for a period: the meters of the home
-// plus any other meter that already has a reading in it, in MeterTypes
-// order.
+// plus any other meter that already has a reading in it (the one-zone
+// electricity meter before a day/night one, say), in AllMeterTypes order.
 func homeMeters(settings *domain.HomeSettings, latest map[domain.MeterType]*domain.MeterReading) []domain.MeterType {
 	var out []domain.MeterType
-	for _, m := range domain.MeterTypes {
+	for _, m := range domain.AllMeterTypes {
 		if _, ok := latest[m]; ok || settings.HasMeter(m) {
 			out = append(out, m)
 		}
@@ -511,7 +511,7 @@ func (b *Bot) meterSummary(ctx context.Context, c *call, p domain.Period, readin
 	lang := c.lang
 	latest := latestByMeter(readings)
 	lines := []string{b.t(lang, "finance.meters_summary", map[string]any{"Period": b.periodName(lang, p)})}
-	for _, m := range domain.MeterTypes {
+	for _, m := range domain.AllMeterTypes {
 		r, ok := latest[m]
 		if !ok {
 			continue

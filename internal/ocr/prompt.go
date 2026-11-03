@@ -62,7 +62,7 @@ Text on the document may be in Ukrainian, Russian or English.
 Answer with a single JSON object and nothing else. Fields, in this order:
 - "kind": "receipt" for a bill / receipt / invoice / such a message, "meter" for a meter display, "unknown" if the photo is neither.
 - "text": a short transcription (at most 300 characters) of the key text you can read: provider name, account number, period, services and their amounts, total.
-- "meter_type": for a meter: "electricity", "gas", "water_cold" (blue), "water_hot" (red), or "heating"; null for a receipt.
+- "meter_type": for a meter: "electricity", "gas", "water_cold" (blue), "water_hot" (red), or "heating"; for a two-zone (day/night) electricity meter the zone its display shows: "electricity_day" (T1, tariff 1, 1.8.1, a sun) or "electricity_night" (T2, tariff 2, 1.8.2, a moon); null for a receipt.
 - "reading": for a meter, the value shown on the main register as a number, without leading zeros (00123.45 is 123.45). Digits printed in red, in a differently coloured frame or after a comma are decimals: write them after a dot (e.g. 12345.678). null for a receipt.
 - "category": for a receipt, the utility type: "utilities" for one bill that covers several utilities at once, otherwise "electricity", "gas", "water", "heating", "internet" or "other"; null for a meter.
 - "currency": "UAH", "USD" or "EUR". The symbols "₴", "грн", "грн." and the word "гривня" mean UAH. null when not visible.
@@ -186,10 +186,10 @@ func itemCategoryNames() []string {
 	return out
 }
 
-// meterTypeNames lists domain.MeterTypes as strings.
+// meterTypeNames lists domain.AllMeterTypes as strings.
 func meterTypeNames() []string {
-	out := make([]string, 0, len(domain.MeterTypes))
-	for _, m := range domain.MeterTypes {
+	out := make([]string, 0, len(domain.AllMeterTypes))
+	for _, m := range domain.AllMeterTypes {
 		out = append(out, string(m))
 	}
 	return out

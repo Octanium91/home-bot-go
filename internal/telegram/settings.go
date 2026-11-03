@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -215,13 +216,18 @@ func (b *Bot) metersMenu(ctx context.Context, c *call) (string, *models.InlineKe
 	var rows [][]models.InlineKeyboardButton
 	var cur []models.InlineKeyboardButton
 	for _, m := range domain.MeterTypes {
-		cur = append(cur, toggleButton(st.HasMeter(m), b.meterLabel(lang, m), cbSet+"meters:t:"+string(m)))
+		cur = append(cur, toggleButton(st.HasKind(m), b.meterLabel(lang, m), cbSet+"meters:t:"+string(m)))
 		if len(cur) == 2 {
 			rows = append(rows, cur)
 			cur = nil
 		}
 	}
-	rows = append(rows, cur,
+	rows = append(rows, cur)
+	if st.HasKind(domain.MeterElectricity) {
+		// The electricity meter counts day and night apart (two zones).
+		rows = append(rows, row(toggleButton(st.TwoZone(), b.t(lang, "bot.settings.meters.btn_two_zone"), cbSet+"meters:zones")))
+	}
+	rows = append(rows,
 		row(btn(b.t(lang, "bot.settings.meters.btn_day"), cbSet+"meters:day"),
 			btn(b.t(lang, "bot.settings.meters.btn_remind"), cbSet+"meters:remind")),
 		b.backRow(lang, cbSet+"menu"),
@@ -356,13 +362,21 @@ func (b *Bot) cbSettings(ctx context.Context, c *call, arg string) {
 			b.startInput(ctx, c, stSettingsMeterDay, nil)
 		case "remind":
 			b.startInput(ctx, c, stSettingsMeterRemind, nil)
+		case "zones":
+			if err := b.updateSettings(ctx, c, func(st *domain.HomeSettings) { st.SetTwoZone(!st.TwoZone()) }); err != nil {
+				b.reportError(ctx, c, err)
+				return
+			}
+			b.answer(ctx, c, b.t(lang, "bot.settings.saved"), false)
+			text, kb := b.metersMenu(ctx, c)
+			b.edit(ctx, c, text, kb)
 		case "t":
 			m := domain.MeterType(part(parts, 2))
-			if !m.Valid() {
+			if !slices.Contains(domain.MeterTypes, m) {
 				b.answer(ctx, c, b.t(lang, "core.invalid_choice"), false)
 				return
 			}
-			if err := b.updateSettings(ctx, c, func(st *domain.HomeSettings) { st.SetMeter(m, !st.HasMeter(m)) }); err != nil {
+			if err := b.updateSettings(ctx, c, func(st *domain.HomeSettings) { st.SetMeter(m, !st.HasKind(m)) }); err != nil {
 				b.reportError(ctx, c, err)
 				return
 			}
