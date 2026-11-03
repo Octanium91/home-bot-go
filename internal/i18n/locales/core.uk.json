@@ -36,6 +36,7 @@
   "meter.electricity": "Електроенергія",
   "meter.electricity_day": "Електроенергія, день",
   "meter.electricity_night": "Електроенергія, ніч",
+  "meter.electricity_two_zone": "Електроенергія (день/ніч)",
   "meter.gas": "Газ",
   "meter.water_cold": "Холодна вода",
   "meter.water_hot": "Гаряча вода",

@@ -167,7 +167,17 @@ func (b *Bot) meterList(lang domain.Language, meters []domain.MeterType) string 
 	}
 	names := make([]string, 0, len(meters))
 	for _, m := range meters {
-		names = append(names, b.meterLabel(lang, m))
+		switch m {
+		case domain.MeterElectricityDay:
+			// The two zones are one meter: the electricity, day and night.
+			names = append(names, meterIcons[domain.MeterElectricity]+" "+b.t(lang, "meter.electricity_two_zone"))
+		case domain.MeterElectricityNight:
+			if !slices.Contains(meters, domain.MeterElectricityDay) {
+				names = append(names, b.meterLabel(lang, m))
+			}
+		default:
+			names = append(names, b.meterLabel(lang, m))
+		}
 	}
 	return strings.Join(names, ", ")
 }
@@ -213,21 +223,25 @@ func (b *Bot) metersMenu(ctx context.Context, c *call) (string, *models.InlineKe
 	text := b.t(lang, "bot.settings.meters.title", map[string]any{
 		"Day": st.MeterDay, "Remind": st.MeterRemindDays, "Meters": b.meterList(lang, st.Meters),
 	})
-	var rows [][]models.InlineKeyboardButton
+	// The electricity on a row of its own, with its zones next to it: one,
+	// or day and night apart; the other meters two to a row.
+	electricity := row(toggleButton(st.HasKind(domain.MeterElectricity), b.meterLabel(lang, domain.MeterElectricity), cbSet+"meters:t:"+string(domain.MeterElectricity)))
+	if st.HasKind(domain.MeterElectricity) {
+		electricity = append(electricity, toggleButton(st.TwoZone(), b.t(lang, "bot.settings.meters.btn_two_zone"), cbSet+"meters:zones"))
+	}
+	rows := [][]models.InlineKeyboardButton{electricity}
 	var cur []models.InlineKeyboardButton
 	for _, m := range domain.MeterTypes {
+		if m == domain.MeterElectricity {
+			continue
+		}
 		cur = append(cur, toggleButton(st.HasKind(m), b.meterLabel(lang, m), cbSet+"meters:t:"+string(m)))
 		if len(cur) == 2 {
 			rows = append(rows, cur)
 			cur = nil
 		}
 	}
-	rows = append(rows, cur)
-	if st.HasKind(domain.MeterElectricity) {
-		// The electricity meter counts day and night apart (two zones).
-		rows = append(rows, row(toggleButton(st.TwoZone(), b.t(lang, "bot.settings.meters.btn_two_zone"), cbSet+"meters:zones")))
-	}
-	rows = append(rows,
+	rows = append(rows, cur,
 		row(btn(b.t(lang, "bot.settings.meters.btn_day"), cbSet+"meters:day"),
 			btn(b.t(lang, "bot.settings.meters.btn_remind"), cbSet+"meters:remind")),
 		b.backRow(lang, cbSet+"menu"),

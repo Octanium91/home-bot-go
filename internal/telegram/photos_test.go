@@ -818,12 +818,15 @@ func TestTwoZoneMeter(t *testing.T) {
 	tb.text(t, "/settings")
 	tb.press(t, tb.api.last().messageID, cbSet+"meters")
 	sub := tb.api.last()
-	if got := tb.buttonText(t, sub, cbSet+"meters:zones"); got != "⬜ 🌗 Day/night meter" {
-		t.Fatalf("day/night switch = %q (%v)", got, sub.inlineData())
+	// The zones sit next to the electricity, on its row.
+	kb := sub.markup.(*models.InlineKeyboardMarkup)
+	if first := kb.InlineKeyboard[0]; len(first) != 2 || first[0].CallbackData != cbSet+"meters:t:electricity" ||
+		first[1].CallbackData != cbSet+"meters:zones" || first[1].Text != "⬜ 🌗 Day/night" {
+		t.Fatalf("the electricity row = %+v", first)
 	}
 	tb.press(t, sub.messageID, cbSet+"meters:zones")
-	tb.expectLast(t, "🧮 Meters of your home: ⚡ Electricity, day, ⚡ Electricity, night, 🔥 Gas")
-	if got := tb.buttonText(t, tb.api.last(), cbSet+"meters:zones"); got != "✅ 🌗 Day/night meter" {
+	tb.expectLast(t, "🧮 Meters of your home: ⚡ Electricity (day/night), 🔥 Gas")
+	if got := tb.buttonText(t, tb.api.last(), cbSet+"meters:zones"); got != "✅ 🌗 Day/night" {
 		t.Errorf("switch after = %q", got)
 	}
 	if got := tb.buttonText(t, tb.api.last(), cbSet+"meters:t:electricity"); got != "✅ ⚡ Electricity" {

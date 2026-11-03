@@ -520,8 +520,9 @@ number typed with no dialogue open offers the readings.
 **Settings.** `/settings` → 🔢 picks the meters of the home (the meter
 dialogue, the reminders, the home status and the readers only deal with
 those). An electricity meter with two zones (day T1 and night T2, as the
-Ukrainian tariffs have them) is switched on there too (`set:meters:zones`,
-`HomeSettings.SetTwoZone`): the home then has the meters
+Ukrainian tariffs have them) is switched on there, next to the electricity
+on its row (🌗, `set:meters:zones`; the list of the meters names it as one,
+"(day/night)"; `HomeSettings.SetTwoZone`): the home then has the meters
 `electricity_day` and `electricity_night` (`domain.AllMeterTypes`) instead
 of `electricity`, each with its readings, previous values and consumption;
 the readings of the one-zone meter before stay in their months, and a zone
