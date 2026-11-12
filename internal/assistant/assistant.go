@@ -1,0 +1,304 @@
+// Package assistant answers the questions of the people of a home about it
+// with a language model (llm.Chatter: the local Ollama or Gemini) that reads
+// the home's data through tools. The tools compute every number in SQL and
+// Go and hand the model Markdown tables with their totals; the model only
+// picks the tools and words the answer. Everything a question took (the
+// calls, their arguments and results, the tokens, the time) comes back in
+// the Result, to be logged and studied (assistant_requests).
+package assistant
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/Octanium91/home-bot-go/internal/domain"
+	"github.com/Octanium91/home-bot-go/internal/llm"
+)
+
+// The bounds of one question.
+const (
+	// maxRounds is how many times the model is asked (each answer may call
+	// tools); the last round asks it to answer with what it has.
+	maxRounds = 5
+	// maxCallsPerRound bounds the calls of one answer.
+	maxCallsPerRound = 4
+	// DefaultTimeout bounds a whole question.
+	DefaultTimeout = 4 * time.Minute
+	// maxQuestionRunes bounds the question.
+	maxQuestionRunes = 1000
+)
+
+// Status is how a question ended.
+type Status string
+
+// The statuses of a question.
+const (
+	// StatusOK: an answer from the data.
+	StatusOK Status = "ok"
+	// StatusNoData: the model said the data does not answer the question.
+	StatusNoData Status = "no_data"
+	// StatusNoAnswer: the model kept calling tools, or answered nothing.
+	StatusNoAnswer Status = "no_answer"
+	// StatusTimeout: the question ran out of time.
+	StatusTimeout Status = "timeout"
+	// StatusError: the model or the data could not be reached.
+	StatusError Status = "error"
+)
+
+// BatteryEstimator tells the usable energy of an inverter's battery
+// (monitor.Monitor.BatteryKWh).
+type BatteryEstimator interface {
+	BatteryKWh(ctx context.Context, inverterID int64) (float64, bool)
+}
+
+// Assistant answers questions. It is safe for concurrent use; the caller
+// decides how many questions run at once.
+type Assistant struct {
+	repos   *domain.Repositories
+	battery BatteryEstimator
+	now     func() time.Time
+	log     *slog.Logger
+	tools   []*tool
+}
+
+// New creates an Assistant over the repositories; battery may be nil.
+func New(repos *domain.Repositories, battery BatteryEstimator, logger *slog.Logger) *Assistant {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Assistant{repos: repos, battery: battery, now: time.Now, log: logger, tools: tools()}
+}
+
+// Request is one question.
+type Request struct {
+	// Home is the home (its superuser, whose ID keys the data); Actor is
+	// who asks (the same user for the owner).
+	Home, Actor *domain.User
+	Question    string
+	Model       llm.Chatter
+	Options     llm.Options
+}
+
+// Step is one tool call of a question.
+type Step struct {
+	Round int
+	Tool  string
+	Args  map[string]any
+	// Result is what the model got (a Markdown table or an error line).
+	Result string
+	// Rows is the number of rows before any were left out; Truncated
+	// tells they were.
+	Rows      int
+	Truncated bool
+	// Err is the error of the call ("" when it worked).
+	Err      string
+	Duration time.Duration
+}
+
+// Result is how a question went.
+type Result struct {
+	Answer        string
+	Status        Status
+	Steps         []Step
+	Rounds        int
+	Usage         llm.Usage
+	Duration      time.Duration
+	Provider      string
+	Model         string
+	PromptVersion int
+	// Err is the error behind StatusError and StatusTimeout.
+	Err error
+}
+
+// Ask answers one question. It always returns a Result (with the steps so
+// far when it failed); a failure is in Result.Status and Result.Err.
+func (a *Assistant) Ask(ctx context.Context, req Request) *Result {
+	start := a.now()
+	res := &Result{PromptVersion: PromptVersion, Status: StatusNoAnswer}
+	if req.Model != nil {
+		res.Provider, res.Model = req.Model.Name(), req.Model.Model()
+	}
+	defer func() { res.Duration = a.now().Sub(start) }()
+	fail := func(err error) *Result {
+		res.Err = err
+		res.Status = StatusError
+		if errors.Is(err, context.DeadlineExceeded) {
+			res.Status = StatusTimeout
+		}
+		return res
+	}
+	if req.Home == nil || req.Actor == nil || req.Model == nil {
+		return fail(errors.New("assistant: request without home, actor or model"))
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, DefaultTimeout)
+		defer cancel()
+	}
+	e, err := a.newEnv(ctx, req)
+	if err != nil {
+		return fail(err)
+	}
+	offered := a.offered(req.Actor.Role)
+	defs := make([]llm.Tool, len(offered))
+	for i, t := range offered {
+		defs[i] = t.def
+	}
+	question := strings.TrimSpace(req.Question)
+	if r := []rune(question); len(r) > maxQuestionRunes {
+		question = string(r[:maxQuestionRunes])
+	}
+	msgs := []llm.Message{
+		{Role: llm.RoleSystem, Content: e.systemPrompt()},
+		{Role: llm.RoleUser, Content: question},
+	}
+	for round := 1; round <= maxRounds; round++ {
+		res.Rounds = round
+		if round == maxRounds {
+			msgs = append(msgs, llm.Message{Role: llm.RoleUser,
+				Content: "Answer now with the data you have, without calling more tools."})
+		}
+		reply, err := req.Model.Chat(ctx, msgs, defs, req.Options)
+		if err != nil {
+			return fail(err)
+		}
+		res.Usage.PromptTokens += reply.Usage.PromptTokens
+		res.Usage.OutputTokens += reply.Usage.OutputTokens
+		if reply.Model != "" {
+			res.Model = reply.Model
+		}
+		msgs = append(msgs, reply.Message)
+		calls := reply.Message.ToolCalls
+		if len(calls) == 0 || round == maxRounds {
+			res.finish(reply.Message.Content)
+			return res
+		}
+		if len(calls) > maxCallsPerRound {
+			calls = calls[:maxCallsPerRound]
+			msgs[len(msgs)-1].ToolCalls = calls
+		}
+		for _, call := range calls {
+			step := a.call(ctx, e, offered, round, call)
+			res.Steps = append(res.Steps, step)
+			msgs = append(msgs, llm.Message{Role: llm.RoleTool, ToolName: call.Name, ToolCallID: call.ID, Content: step.Result})
+			if ctx.Err() != nil {
+				return fail(ctx.Err())
+			}
+		}
+	}
+	return res
+}
+
+// finish takes the model's last text as the answer.
+func (r *Result) finish(text string) {
+	text = strings.TrimSpace(text)
+	if strings.Contains(text, noDataMarker) {
+		r.Answer = strings.TrimSpace(strings.ReplaceAll(text, noDataMarker, ""))
+		r.Status = StatusNoData
+		return
+	}
+	r.Answer = text
+	if text == "" {
+		r.Status = StatusNoAnswer
+		return
+	}
+	r.Status = StatusOK
+}
+
+// offered returns the tools of the role.
+func (a *Assistant) offered(role domain.Role) []*tool {
+	var out []*tool
+	for _, t := range a.tools {
+		if t.money && !role.SeesFinance() {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+// call runs one tool call. A wrong argument or a tool the role does not
+// have goes back to the model as an error line it can act on; a failure of
+// the data is reported to it plainly too, and kept in the step.
+func (a *Assistant) call(ctx context.Context, e *env, offered []*tool, round int, call llm.ToolCall) (step Step) {
+	start := a.now()
+	step = Step{Round: round, Tool: call.Name, Args: call.Args}
+	defer func() { step.Duration = a.now().Sub(start) }()
+	var t *tool
+	for _, x := range offered {
+		if x.def.Name == call.Name {
+			t = x
+		}
+	}
+	if t == nil {
+		step.Err = "unknown tool"
+		step.Result = fmt.Sprintf("Error: there is no tool %q.", call.Name)
+		return step
+	}
+	args := call.Args
+	if args == nil {
+		args = map[string]any{}
+	}
+	tbl, err := t.run(ctx, e, args)
+	if err != nil {
+		var ae *errArg
+		if errors.As(err, &ae) {
+			step.Err = ae.msg
+			step.Result = "Error: " + ae.msg + "."
+		} else {
+			a.log.Warn("assistant: tool failed", "tool", call.Name, "err", err)
+			step.Err = err.Error()
+			step.Result = "Error: the data could not be read."
+		}
+		return step
+	}
+	step.Result = tbl.String()
+	step.Rows, step.Truncated = tbl.rowCount(), tbl.truncated()
+	if r := []rune(step.Result); len(r) > maxResultChars {
+		step.Result = string(r[:maxResultChars]) + "\n(cut: ask for a shorter range or fewer rows)"
+		step.Truncated = true
+	}
+	return step
+}
+
+// newEnv prepares what the tools of one question share.
+func (a *Assistant) newEnv(ctx context.Context, req Request) (*env, error) {
+	loc := req.Home.Location()
+	e := &env{a: a, home: req.Home, actor: req.Actor, loc: loc, now: a.now().In(loc),
+		lang: questionLanguage(req.Question, req.Actor.Lang())}
+	s, err := a.repos.HomeSettings.Get(ctx, req.Home.ID)
+	switch {
+	case errors.Is(err, domain.ErrNotFound):
+		s = domain.DefaultHomeSettings(req.Home.ID)
+	case err != nil:
+		return nil, err
+	}
+	e.settings = s
+	if err := e.load(ctx); err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
+// ToolNames lists the tools of a role (for the log and the settings).
+func (a *Assistant) ToolNames(role domain.Role) []string {
+	var out []string
+	for _, t := range a.offered(role) {
+		out = append(out, t.def.Name)
+	}
+	return out
+}
+
+// ArgsJSON renders the arguments of a step for the log.
+func (s Step) ArgsJSON() string {
+	b, err := json.Marshal(s.Args)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
