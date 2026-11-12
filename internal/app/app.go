@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/Octanium91/home-bot-go/internal/assistant"
 	"github.com/Octanium91/home-bot-go/internal/buildinfo"
 	"github.com/Octanium91/home-bot-go/internal/config"
 	"github.com/Octanium91/home-bot-go/internal/domain"
@@ -25,6 +26,7 @@ import (
 	"github.com/Octanium91/home-bot-go/internal/inverter/driver"
 	"github.com/Octanium91/home-bot-go/internal/inverter/monitor"
 	"github.com/Octanium91/home-bot-go/internal/journal"
+	"github.com/Octanium91/home-bot-go/internal/llm"
 	"github.com/Octanium91/home-bot-go/internal/ocr"
 	"github.com/Octanium91/home-bot-go/internal/ollama"
 	"github.com/Octanium91/home-bot-go/internal/repository/postgres"
@@ -426,6 +428,8 @@ func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *p
 		Monitor:       mon,
 		Photos:        photos,
 		Readers:       readerFactory{ollamaTimeout: cfg.OllamaTimeout},
+		Assistant:     assistant.New(repos, mon, logger),
+		Chats:         readerFactory{ollamaTimeout: cfg.OllamaTimeout},
 		ServerTime:    serverTime,
 		Settings:      store,
 		CheckDatabase: postgres.Check,
@@ -533,6 +537,17 @@ func (f readerFactory) Ollama(url, model string) ocr.Reader {
 
 // Gemini implements telegram.ReaderFactory.
 func (f readerFactory) Gemini(key, model string) ocr.Reader {
+	return gemini.New(key, model, 0)
+}
+
+// OllamaChat implements telegram.ChatFactory: the same clients talk to the
+// assistant.
+func (f readerFactory) OllamaChat(url, model string) llm.Chatter {
+	return ollama.New(url, model, f.ollamaTimeout)
+}
+
+// GeminiChat implements telegram.ChatFactory.
+func (f readerFactory) GeminiChat(key, model string) llm.Chatter {
 	return gemini.New(key, model, 0)
 }
 

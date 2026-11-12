@@ -91,9 +91,14 @@ func (b *Bot) moreMenu(ctx context.Context, c *call) (string, *models.InlineKeyb
 		row(btn(b.t(lang, "bot.settings.btn_location"), cbSet+"location")),
 		row(toggleButton(st.UtilitiesEnabled, b.t(lang, "bot.settings.btn_utilities"), cbSet+"utilities")),
 		row(btn(b.t(lang, "bot.settings.btn_ocr", map[string]any{"Readers": b.ocrSummary(lang, st)}), cbSet+"ocr")),
+	}
+	if b.deps.Assistant != nil {
+		rows = append(rows, row(btn(b.t(lang, "assistant.settings.btn_more", map[string]any{"State": b.assistantSummary(lang, st)}), cbSet+"ast")))
+	}
+	rows = append(rows,
 		row(btn(b.t(lang, "bot.settings.btn_history", map[string]any{"Months": st.HistoryMonths}), cbSet+"history")),
 		row(btn(b.t(lang, "bot.help.btn_about"), cbHelp+"about")),
-	}
+	)
 	if b.deps.Settings != nil {
 		rows = append(rows, row(btn(b.t(lang, "bot.settings.btn_bot"), cbSet+"bot")))
 	}
@@ -402,6 +407,8 @@ func (b *Bot) cbSettings(ctx context.Context, c *call, arg string) {
 		}
 	case "ocr":
 		b.cbOCRSettings(ctx, c, strings.Join(parts[1:], ":"))
+	case "ast":
+		b.cbAssistantSettings(ctx, c, strings.Join(parts[1:], ":"))
 	case "utilities":
 		if err := b.updateSettings(ctx, c, func(st *domain.HomeSettings) { st.UtilitiesEnabled = !st.UtilitiesEnabled }); err != nil {
 			b.reportError(ctx, c, err)
@@ -613,5 +620,6 @@ func (b *Bot) registerSettingsStates() {
 		done: b.moreSaved,
 	})
 	b.registerOCRStates()
+	b.registerAssistantStates()
 	b.registerBotSettingsStates()
 }

@@ -199,6 +199,14 @@ func (b *Bot) readTimeout(readers []ocr.Reader) time.Duration {
 // readWith asks the readers in turn within their timeouts; fallback (when
 // not nil) runs when a reader takes over from one that could not read.
 func (b *Bot) readWith(ctx context.Context, readers []ocr.Reader, req ocr.Request, fallback func(string)) ocr.Result {
+	for _, r := range readers {
+		if r.Name() == ocr.ReaderOllama {
+			// The home server's model works for one at a time.
+			b.gpu.Lock()
+			defer b.gpu.Unlock()
+			break
+		}
+	}
 	rctx, cancel := context.WithTimeout(ctx, b.readTimeout(readers))
 	defer cancel()
 	return ocr.ReadChainNotify(rctx, readers, req, fallback)
