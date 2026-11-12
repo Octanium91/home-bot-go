@@ -28,7 +28,8 @@ bills, reports) and monitors solar/hybrid inverters on the local network.
 │  internal/service             Home, Rent, Meters, Bills, Reports,    │
 │                               Inverters, Photos (business rules)     │
 │  internal/ocr                 photo reading: prompt, parsing, chain  │
-│  internal/ollama, gemini      the photo readers (ocr.Reader)         │
+│  internal/ollama, gemini      the photo readers (ocr.Reader) and     │
+│                               the assistant's models (llm.Chatter)   │
 │  internal/inverter/discovery  LAN scanner (domain.Scanner)           │
 │  internal/inverter/driver     driver factory (domain.DriverFactory)  │
 │  internal/inverter/deye       Deye register profiles → Telemetry     │
@@ -44,13 +45,14 @@ bills, reports) and monitors solar/hybrid inverters on the local network.
 │  internal/fsm      persisted per-user dialogue state machine         │
 │  internal/config   the token (env) + the settings file (Store)       │
 │  internal/journal  journal.Record, the history pruner (Pruner)       │
+│  internal/llm      chat types: messages, tools, llm.Chatter          │
 │  migrations        embedded SQL (goose)                              │
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
 Dependency rule: arrows only point downwards. `domain` imports nothing from
 the project; every other package may import `domain`, `i18n`, `fsm`, `config`
-and `journal` (which imports only `domain`).
+`journal` (which imports only `domain`) and `llm` (which imports nothing).
 
 ## 2. Database schema (PostgreSQL 18.6)
 
