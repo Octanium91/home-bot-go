@@ -63,6 +63,8 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 | `users` | Telegram user, chat id, language, time zone, `onboarded` flag; the people of the home (§13): `role` (`superuser`, `admin`, `observer`), `home_id` (the superuser whose home a member belongs to, NULL for the superuser), Telegram `name` / `username`, `blocked`, `removed_at` (the row of a removed member stays), `invited_by`; the inverter alerts the person wants (`alerts`: `all`, `important`, `none`) and `quiet_night` (migration 00011) |
 | `invites` | invitations to a home: the SHA-256 of a one-time token, the role, `expires_at`, `used_at` / `used_by`, `revoked_at` |
 | `bot_secrets` | the secrets of the bot itself, sealed (`internal/secret`): `telegram_token` (migration 00013) |
+| `assistant_requests` | every question to the assistant (§16): the home and who asked (role, language of the answer), the question, the answer, the status and error, provider, model, `prompt_version`, rounds, tokens, duration, the 👍/👎 `feedback`; pruned with the journal (`history_months`) (migration 00014) |
+| `assistant_steps` | the tool calls of a question in order: round, tool, arguments (`JSONB`), the result the model got, rows, whether rows were left out, error, duration |
 | `locations` | city + address (1:1 with user; set in `/settings` → More, the wizard does not ask) |
 | `home_settings` | whether the home is rented (`rent_enabled`; an own home has no rent, `rent_currency` stays the household currency) and since when (`rent_since`: months due before are never overdue), rent amount (minor units) / currency / due day / remind-days, `utilities_enabled` (the utilities line of the home status), meter day / remind-days, the meters of the home (`meters`, all five by default; empty: no readings; a day/night electricity meter is `electricity_day` and `electricity_night` in place of `electricity`; `meters_since`: when a home without meters got some), notify hour, history retention (`history_months`, 1..24, default 3), the photo readers (`ocr_ollama_*`, `ocr_gemini_*`: switches, address, models, the Gemini key) |
 | `dialog_states` | persisted FSM session (`state`, `data JSONB`) — the "onboarding params" while the wizard runs |
@@ -726,8 +728,8 @@ that checks the entry).
 
 Retention: each user chooses 1..24 months in `/settings` (`history_months`,
 default 3). The pruner (`journal.Pruner`, every 6 hours) deletes, as of now,
-the user's journal entries, the telemetry samples of their inverters and the
-copies of their photos older than that, bot-wide entries and reported
+the user's journal entries, the telemetry samples of their inverters, the
+questions to their assistant and the copies of their photos older than that, bot-wide entries and reported
 outages older than the longest retention of any user. The days of the
 inverters (`inverter_days`, a row a day) are kept for good. The first round
 runs 5 minutes after start-up, when the bot has heard from Telegram, and a
@@ -737,7 +739,7 @@ whole history with it (a guard of the clock against itself takes a wrong
 time that lasts for hours for the time). Without Telegram's time the round
 waits for the next one. A checked round also deletes what is dated more
 than a day after now, journal entries, telemetry samples, the days of the
-inverters and outages: what a wrong clock dated goes once it is right
+inverters, outages and the assistant's questions: what a wrong clock dated goes once it is right
 (migration 00010 deleted what the jump of 2026-10-03 left). Payments and
 meter readings are
 records, not history, and are never pruned. An entry outlives its inverter
@@ -1025,3 +1027,25 @@ home's Ollama runs with (`OLLAMA_CONTEXT_LENGTH`): the assistant sends no
 `num_ctx`, since another size than the photo reader's makes Ollama reload
 the model. On the Radeon 890M with gemma4:12b an answer takes 6 to 45 s,
 about 20 s on average.
+
+**Gemini.** The free tier of the Gemini API allows a handful of requests a
+minute (5 on 2026-11-13), and a question takes two or three; Google's
+models are also busy at times (503 "high demand"). A request to the model
+that gets a 429 is sent again after the wait the API names
+(`google.rpc.RetryInfo`, `llm.RetryAfter`, up to 45 s), one that gets a 503
+after 2 and 5 s; two retries at most, within the question's time, counted
+in `Result.Retries`. Gemini 3 thinks at length by default (`high`): the
+assistant asks for `thinkingLevel: low` (`llm.Options.Thinking`), the
+tools having done the reasoning.
+
+**The log.** Every question is written to `assistant_requests` with its calls
+in `assistant_steps` (`Assistant.Ask`, after the answer, also after a
+failure or a timeout, in a context of its own), so how the answers go can be
+studied: which questions end without data (a tool or a column missing),
+which chains of calls repeat (a tool to add), which arguments the model gets
+wrong (a description to fix), which answers people mark 👎 and which are slow.
+Each row carries `prompt_version`, to compare before and after a change. The
+person's 👍/👎 is `Assistant.Feedback` (`SetFeedback`, only on a question of
+their home); `Stats` sums a home's questions for the settings screen and
+`List` gives them back with their steps (the replay and the export). The
+questions go with the journal after `history_months`.

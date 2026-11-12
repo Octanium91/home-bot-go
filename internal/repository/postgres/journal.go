@@ -34,7 +34,7 @@ SELECT id, COALESCE(user_id, 0), COALESCE(inverter_id, 0), COALESCE(actor_id, 0)
 
 // sqlPrune deletes, in order: the users' journal entries (their own
 // retention, the default one without settings), bot-wide entries, telemetry
-// samples and reported outages, and forgets the downloaded copies of the
+// samples, reported outages and the assistant's log, and forgets the downloaded copies of the
 // photos older than the retention of their home (the most personal and the
 // heaviest rows: bills carry account numbers and addresses; a copy needed
 // again is downloaded anew by its file id). $1 is now, $2 the default
@@ -55,6 +55,9 @@ var sqlPrune = []string{
 	`DELETE FROM bot_outages
 	  WHERE reported
 	    AND ended_at < $1::timestamptz - make_interval(months => ` + sqlLongestRetention + `)`,
+	`DELETE FROM assistant_requests a
+	  WHERE a.asked_at < $1::timestamptz - make_interval(months => COALESCE(
+	          (SELECT s.history_months::int FROM home_settings s WHERE s.user_id = a.user_id), $2::int))`,
 	`UPDATE photos p SET image = NULL
 	  WHERE p.image IS NOT NULL
 	    AND p.created_at < $1::timestamptz - make_interval(months => COALESCE(
@@ -71,6 +74,7 @@ var sqlPruneFuture = []string{
 	`DELETE FROM inverter_telemetry WHERE taken_at > $1::timestamptz + interval '1 day'`,
 	`DELETE FROM inverter_days WHERE day > ($1::timestamptz + interval '1 day')::date`,
 	`DELETE FROM bot_outages WHERE started_at > $1::timestamptz + interval '1 day'`,
+	`DELETE FROM assistant_requests WHERE asked_at > $1::timestamptz + interval '1 day'`,
 }
 
 // scanJournalEntry reads one event_log row in sqlJournalList order.

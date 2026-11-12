@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/Octanium91/home-bot-go/internal/llm"
 	"github.com/Octanium91/home-bot-go/internal/ocr"
@@ -97,5 +99,26 @@ func TestChatErrors(t *testing.T) {
 	c = server(t, http.StatusOK, map[string]any{"candidates": []any{}}, nil, nil)
 	if _, err := c.Chat(context.Background(), nil, nil, llm.Options{}); !errors.Is(err, ocr.ErrInvalidResponse) {
 		t.Errorf("no candidates: %v", err)
+	}
+}
+
+func TestChatRetryDelayAndThinking(t *testing.T) {
+	body := map[string]any{"error": map[string]any{"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "quota",
+		"details": []any{
+			map[string]any{"@type": "type.googleapis.com/google.rpc.QuotaFailure"},
+			map[string]any{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "16.1s"},
+		}}}
+	c := server(t, http.StatusTooManyRequests, body, nil, nil)
+	_, err := c.Chat(context.Background(), nil, nil, llm.Options{})
+	if d, ok := llm.RetryAfter(err); !ok || d != 16100*time.Millisecond || !errors.Is(err, ocr.ErrQuota) {
+		t.Errorf("retry after = %v %v (%v)", d, ok, err)
+	}
+	var sent []byte
+	c = server(t, http.StatusOK, answer(map[string]any{"text": "ok"}), nil, &sent)
+	if _, err := c.Chat(context.Background(), nil, nil, llm.Options{Thinking: "low"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(sent), `"thinkingConfig":{"thinkingLevel":"low"}`) {
+		t.Errorf("request = %s", sent)
 	}
 }

@@ -18,6 +18,7 @@ import (
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/llm"
+	"github.com/Octanium91/home-bot-go/internal/ocr"
 )
 
 // The bounds of one question.
@@ -62,8 +63,10 @@ type Assistant struct {
 	repos   *domain.Repositories
 	battery BatteryEstimator
 	now     func() time.Time
-	log     *slog.Logger
-	tools   []*tool
+	// sleep waits d or until ctx ends (tests stub it).
+	sleep func(ctx context.Context, d time.Duration) error
+	log   *slog.Logger
+	tools []*tool
 }
 
 // New creates an Assistant over the repositories; battery may be nil.
@@ -71,7 +74,7 @@ func New(repos *domain.Repositories, battery BatteryEstimator, logger *slog.Logg
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Assistant{repos: repos, battery: battery, now: time.Now, log: logger, tools: tools()}
+	return &Assistant{repos: repos, battery: battery, now: time.Now, sleep: sleepCtx, log: logger, tools: tools()}
 }
 
 // Request is one question.
@@ -111,15 +114,73 @@ type Result struct {
 	Provider      string
 	Model         string
 	PromptVersion int
+	// Lang is the language of the answer.
+	Lang domain.Language
+	// Retries counts the requests to the model sent again (a quota, a
+	// model busy for the moment).
+	Retries int
 	// Err is the error behind StatusError and StatusTimeout.
 	Err error
+	// ID is the question's row in the log (0: not logged).
+	ID int64
+}
+
+// logTimeout bounds writing the log, also after the question ran out of
+// time.
+const logTimeout = 10 * time.Second
+
+// record writes the question to the log.
+func (a *Assistant) record(ctx context.Context, req Request, start time.Time, res *Result) {
+	if a.repos.AssistantLog == nil || req.Home == nil {
+		return
+	}
+	q := &domain.AssistantRequest{
+		UserID: req.Home.ID, Language: res.Lang, AskedAt: start, Question: strings.TrimSpace(req.Question),
+		Answer: res.Answer, Status: string(res.Status), Provider: res.Provider, Model: res.Model,
+		PromptVersion: res.PromptVersion, Rounds: res.Rounds, Retries: res.Retries, PromptTokens: res.Usage.PromptTokens,
+		OutputTokens: res.Usage.OutputTokens, Duration: res.Duration,
+	}
+	if req.Actor != nil {
+		q.ActorID, q.Role = req.Actor.ID, req.Actor.Role
+	}
+	if res.Err != nil {
+		q.Error = res.Err.Error()
+	}
+	for i, s := range res.Steps {
+		q.Steps = append(q.Steps, domain.AssistantStep{N: i + 1, Round: s.Round, Tool: s.Tool, Args: s.Args,
+			Result: s.Result, Rows: s.Rows, Truncated: s.Truncated, Error: s.Err, Duration: s.Duration})
+	}
+	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), logTimeout)
+	defer cancel()
+	if err := a.repos.AssistantLog.Add(lctx, q); err != nil {
+		a.log.Warn("assistant: log the question", "err", err)
+		return
+	}
+	res.ID = q.ID
+}
+
+// Feedback marks the answer of a question of the home: 1 👍, -1 👎, 0 none.
+func (a *Assistant) Feedback(ctx context.Context, homeID, id int64, feedback int) error {
+	if a.repos.AssistantLog == nil {
+		return domain.ErrFeatureDisabled
+	}
+	return a.repos.AssistantLog.SetFeedback(ctx, homeID, id, feedback, a.now())
 }
 
 // Ask answers one question. It always returns a Result (with the steps so
-// far when it failed); a failure is in Result.Status and Result.Err.
+// far when it failed); a failure is in Result.Status and Result.Err. The
+// question is logged (domain.AssistantLogRepository) with Result.ID set,
+// unless the request has no home or the log is off.
 func (a *Assistant) Ask(ctx context.Context, req Request) *Result {
 	start := a.now()
-	res := &Result{PromptVersion: PromptVersion, Status: StatusNoAnswer}
+	res := a.ask(ctx, req, start)
+	a.record(ctx, req, start, res)
+	return res
+}
+
+// ask runs the question.
+func (a *Assistant) ask(ctx context.Context, req Request, start time.Time) *Result {
+	res := &Result{PromptVersion: PromptVersion, Status: StatusNoAnswer, Lang: domain.LangEN}
 	if req.Model != nil {
 		res.Provider, res.Model = req.Model.Name(), req.Model.Model()
 	}
@@ -140,6 +201,7 @@ func (a *Assistant) Ask(ctx context.Context, req Request) *Result {
 		ctx, cancel = context.WithTimeout(ctx, DefaultTimeout)
 		defer cancel()
 	}
+	res.Lang = questionLanguage(req.Question, req.Actor.Lang())
 	e, err := a.newEnv(ctx, req)
 	if err != nil {
 		return fail(err)
@@ -163,7 +225,7 @@ func (a *Assistant) Ask(ctx context.Context, req Request) *Result {
 			msgs = append(msgs, llm.Message{Role: llm.RoleUser,
 				Content: "Answer now with the data you have, without calling more tools."})
 		}
-		reply, err := req.Model.Chat(ctx, msgs, defs, req.Options)
+		reply, err := a.chat(ctx, req, msgs, defs, res)
 		if err != nil {
 			return fail(err)
 		}
@@ -301,4 +363,62 @@ func (s Step) ArgsJSON() string {
 		return "{}"
 	}
 	return string(b)
+}
+
+// The retries of one request to the model: a provider's quota per minute
+// (429, Gemini's free tier allows a few requests a minute and a question
+// takes two or three) waits as long as the provider asks, up to
+// maxQuotaWait; a model busy for the moment (503) waits busyWaits.
+const (
+	maxRetries   = 2
+	maxQuotaWait = 45 * time.Second
+	quotaWait    = 20 * time.Second
+)
+
+var busyWaits = []time.Duration{2 * time.Second, 5 * time.Second}
+
+// chat asks the model, again after a quota or a busy model while the
+// question has time for it.
+func (a *Assistant) chat(ctx context.Context, req Request, msgs []llm.Message, defs []llm.Tool, res *Result) (*llm.Reply, error) {
+	for attempt := 0; ; attempt++ {
+		reply, err := req.Model.Chat(ctx, msgs, defs, req.Options)
+		if err == nil || attempt >= maxRetries || ctx.Err() != nil {
+			return reply, err
+		}
+		var wait time.Duration
+		switch {
+		case errors.Is(err, ocr.ErrQuota):
+			wait = quotaWait
+			if d, ok := llm.RetryAfter(err); ok {
+				wait = d + time.Second
+			}
+			if wait > maxQuotaWait {
+				return nil, err
+			}
+		case errors.Is(err, ocr.ErrUnavailable):
+			wait = busyWaits[min(attempt, len(busyWaits)-1)]
+		default:
+			return nil, err
+		}
+		if dl, ok := ctx.Deadline(); ok && time.Until(dl) < wait {
+			return nil, err
+		}
+		a.log.Info("assistant: the model asks to wait", "wait", wait, "err", err)
+		if serr := a.sleep(ctx, wait); serr != nil {
+			return nil, err
+		}
+		res.Retries++
+	}
+}
+
+// sleepCtx waits d or until ctx ends.
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }

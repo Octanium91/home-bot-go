@@ -10,7 +10,11 @@
 // when the request ran out of time.
 package llm
 
-import "context"
+import (
+	"context"
+	"errors"
+	"time"
+)
 
 // Role is the author of a message.
 type Role string
@@ -64,6 +68,10 @@ type Options struct {
 	ContextTokens int
 	// MaxTokens caps the tokens of the answer; 0 leaves the default.
 	MaxTokens int
+	// Thinking is how much a thinking model may think before it answers
+	// (Gemini's thinkingLevel: "minimal", "low", "medium", "high"); ""
+	// leaves the model's default. Ollama never thinks (think: false).
+	Thinking string
 }
 
 // Usage counts the tokens of one request.
@@ -92,4 +100,14 @@ type Chatter interface {
 	// Chat sends the conversation (a RoleSystem message first, when any)
 	// and returns the next message of the model.
 	Chat(ctx context.Context, messages []Message, tools []Tool, opts Options) (*Reply, error)
+}
+
+// RetryAfter tells how long the provider asked to wait before trying again
+// (a 429 with Gemini's RetryInfo), when it said.
+func RetryAfter(err error) (time.Duration, bool) {
+	var r interface{ RetryAfter() time.Duration }
+	if errors.As(err, &r) && r.RetryAfter() > 0 {
+		return r.RetryAfter(), true
+	}
+	return 0, false
 }
