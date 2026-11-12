@@ -66,7 +66,7 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 | `assistant_requests` | every question to the assistant (§16): the home and who asked (role, language of the answer), the question, the answer, the status and error, provider, model, `prompt_version`, rounds, tokens, duration, the 👍/👎 `feedback`; pruned with the journal (`history_months`) (migration 00014) |
 | `assistant_steps` | the tool calls of a question in order: round, tool, arguments (`JSONB`), the result the model got, rows, whether rows were left out, error, duration |
 | `locations` | city + address (1:1 with user; set in `/settings` → More, the wizard does not ask) |
-| `home_settings` | whether the home is rented (`rent_enabled`; an own home has no rent, `rent_currency` stays the household currency) and since when (`rent_since`: months due before are never overdue), rent amount (minor units) / currency / due day / remind-days, `utilities_enabled` (the utilities line of the home status), meter day / remind-days, the meters of the home (`meters`, all five by default; empty: no readings; a day/night electricity meter is `electricity_day` and `electricity_night` in place of `electricity`; `meters_since`: when a home without meters got some), notify hour, history retention (`history_months`, 1..24, default 3), the photo readers (`ocr_ollama_*`, `ocr_gemini_*`: switches, address, models, the Gemini key) |
+| `home_settings` | whether the home is rented (`rent_enabled`; an own home has no rent, `rent_currency` stays the household currency) and since when (`rent_since`: months due before are never overdue), rent amount (minor units) / currency / due day / remind-days, `utilities_enabled` (the utilities line of the home status), meter day / remind-days, the meters of the home (`meters`, all five by default; empty: no readings; a day/night electricity meter is `electricity_day` and `electricity_night` in place of `electricity`; `meters_since`: when a home without meters got some), notify hour, history retention (`history_months`, 1..24, default 3), the photo readers (`ocr_ollama_*`, `ocr_gemini_*`: switches, address, models, the Gemini key), the assistant (`assistant_enabled`, `assistant_provider` `ollama`/`gemini`, `assistant_model`, empty: the photo reader's model; migration 00015) |
 | `dialog_states` | persisted FSM session (`state`, `data JSONB`) — the "onboarding params" while the wizard runs |
 | `payments` | rent payments and utility bills; `period` = first day of covered month; `created_by` who recorded it |
 | `meter_readings` | one row per meter per period; `submitted_at` set on confirmation (`submitted_by` who confirmed); `created_by` who recorded it |
@@ -1049,3 +1049,24 @@ person's 👍/👎 is `Assistant.Feedback` (`SetFeedback`, only on a question of
 their home); `Stats` sums a home's questions for the settings screen and
 `List` gives them back with their steps (the replay and the export). The
 questions go with the journal after `history_months`.
+
+**In the chat** (`internal/telegram/assistant.go`). The owner switches the
+assistant on in /settings → 🧰 More → 🤖 Assistant and picks the home server
+(the photo reader's Ollama address) or Google (the photo reader's key), and
+a model (empty: the photo reader's); the screen warns that with Google the
+data a question needs goes to Google, checks the model with one short
+request, and sums up the last 30 days of the log. Then any text the bot
+does not understand from anybody in the home is a question (`fallback`),
+except a number, which still offers the meter readings, and text under
+three letters. "⏳ Thinking…" comes at once; the question runs in the
+background (`Bot.asking`, waited for when the bot stops) while the chat
+shows "typing…", one at a time (`askTurn`: a second one says it is next),
+and with the home server it holds `Bot.gpu`, which the photo reader holds
+too, one model at a time on one graphics chip. The answer replaces the
+placeholder in Telegram HTML (`assistantHTML`: tables become an aligned
+monospace block, `**bold**` and `` `code` `` their tags, lists bullets;
+HTML Telegram refuses goes plain), with 👍 / 👎 (`ask:fb:<id>:<1|-1>`, the
+log's feedback). A failure says why in a line: the time ran out, the
+model cannot be reached, Google's quota is used up, Google refuses the key
+(to the owner). A person asks at most 30 questions an hour. ❓ Help adds a
+line about asking while the assistant is on.

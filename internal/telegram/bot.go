@@ -39,10 +39,12 @@ import (
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 
+	"github.com/Octanium91/home-bot-go/internal/assistant"
 	"github.com/Octanium91/home-bot-go/internal/config"
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/fsm"
 	"github.com/Octanium91/home-bot-go/internal/i18n"
+	"github.com/Octanium91/home-bot-go/internal/llm"
 	"github.com/Octanium91/home-bot-go/internal/ocr"
 	"github.com/Octanium91/home-bot-go/internal/service"
 )
@@ -80,6 +82,14 @@ type ReaderFactory interface {
 	Gemini(key, model string) ocr.Reader
 }
 
+// ChatFactory creates the models of the assistant from the effective
+// settings (the photo reader's address or key). Package app returns the
+// Ollama and Gemini clients.
+type ChatFactory interface {
+	OllamaChat(url, model string) llm.Chatter
+	GeminiChat(key, model string) llm.Chatter
+}
+
 // Deps are the collaborators of the Bot, wired by package app.
 type Deps struct {
 	Repos      *domain.Repositories
@@ -97,6 +107,10 @@ type Deps struct {
 	// Readers creates the photo readers; nil means no photo is read
 	// (values are typed).
 	Readers ReaderFactory
+	// Assistant answers questions about the home (assistant.go); nil turns
+	// the feature off. Chats creates the models it talks to.
+	Assistant *assistant.Assistant
+	Chats     ChatFactory
 	// ServerTime learns Telegram's time from its answers (the Date header),
 	// for the pruner and the monitor to check the wall clock against; nil
 	// learns nothing.
@@ -211,6 +225,17 @@ type Bot struct {
 	restartWanted atomic.Bool
 	// now is overridable in tests.
 	now func() time.Time
+	// runCtx is the context of Run, for the work an update starts and that
+	// outlives it (an answer of the assistant); asking counts that work.
+	runCtx context.Context
+	asking sync.WaitGroup
+	// askTurn lets one question to the assistant run at a time; askRate
+	// bounds the questions of a person.
+	askTurn chan struct{}
+	askRate *rateLimit
+	// gpu is held while the home server's model works (a photo read, an
+	// answer of the assistant): one at a time on one graphics chip.
+	gpu sync.Mutex
 }
 
 // lockUser takes the per-user mutex of the stateless handlers and returns
@@ -293,6 +318,8 @@ func newBot(cfg *config.Config, deps Deps, a api) *Bot {
 		link:      &link{},
 		photoWake: make(chan struct{}, 1),
 		now:       time.Now,
+		askTurn:   make(chan struct{}, 1),
+		askRate:   newRateLimit(askPerHour, time.Hour),
 	}
 	b.fsm = fsm.New(&dialogStore{repo: deps.Repos.DialogStates})
 	b.wizard = &wizard{Bot: b}
@@ -310,6 +337,7 @@ func (b *Bot) Run(ctx context.Context) error {
 	defer cancel()
 	b.stopMu.Lock()
 	b.stopRun = cancel
+	b.runCtx = ctx
 	b.stopMu.Unlock()
 	me, err := b.api.GetMe(ctx)
 	switch {
@@ -350,6 +378,7 @@ func (b *Bot) Run(ctx context.Context) error {
 	b.log.Info("telegram: polling started")
 	b.api.Start(ctx)
 	watcher.Wait()
+	b.asking.Wait()
 	b.log.Info("telegram: polling stopped")
 	if b.refused.Load() {
 		return ErrTokenRefused

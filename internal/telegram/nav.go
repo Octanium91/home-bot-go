@@ -33,6 +33,11 @@ var helpLines = []struct{ key, cmd string }{
 // cmdHelp handles /help and the ❓ menu button.
 func (b *Bot) cmdHelp(ctx context.Context, c *call) {
 	text, kb := b.helpScreen(c)
+	if s, err := b.deps.Home.Settings(ctx, c.home.ID); err == nil {
+		if _, ok := b.assistantModel(s); ok {
+			text += "\n\n" + b.t(c.lang, "assistant.help")
+		}
+	}
 	b.reply(ctx, c, text, kb)
 }
 
@@ -88,10 +93,15 @@ func (b *Bot) replyMenu(ctx context.Context, c *call, text string) {
 	}
 }
 
-// fallback answers text the bot did not understand: one line pointing at
-// the menu (a number from whoever records: at the readings).
+// fallback answers text the bot did not understand: a question to the
+// assistant when the home has it, otherwise one line pointing at the menu
+// (a number from whoever records: at the readings).
 func (b *Bot) fallback(ctx context.Context, c *call) {
-	if c.actor.Role.Records() && looksLikeNumber(c.in.text) {
+	number := looksLikeNumber(c.in.text)
+	if !number && b.askAssistant(ctx, c) {
+		return
+	}
+	if c.actor.Role.Records() && number {
 		// A reading typed with no dialogue open: one button away.
 		b.reply(ctx, c, b.t(c.lang, "bot.fallback_number"), keyboard(row(
 			btn(b.t(c.lang, "finance.btn_meters_enter"), cbMtr+"start:"+b.currentPeriod(c).String()))))

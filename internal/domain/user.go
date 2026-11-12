@@ -147,6 +147,9 @@ type HomeSettings struct {
 	// OCR selects who reads the photos of meters and receipts.
 	OCR OCRSettings
 
+	// Assistant is the assistant that answers questions about the home.
+	Assistant AssistantSettings
+
 	UpdatedAt time.Time
 }
 
@@ -164,6 +167,16 @@ type OCRSettings struct {
 	// shown masked.
 	GeminiKey   string
 	GeminiModel string
+}
+
+// AssistantSettings switch the assistant on and pick its model: the home
+// server (ocr.ReaderOllama, at the photo reader's address) or Google
+// (ocr.ReaderGemini, with the photo reader's key). An empty Model is the
+// photo reader's model of that provider.
+type AssistantSettings struct {
+	Enabled  bool
+	Provider string
+	Model    string
 }
 
 // History retention bounds, in months.
@@ -188,6 +201,7 @@ func DefaultHomeSettings(userID int64) *HomeSettings {
 		HistoryMonths:    DefaultHistoryMonths,
 		Meters:           append([]MeterType(nil), MeterTypes...),
 		OCR:              OCRSettings{OllamaEnabled: true},
+		Assistant:        AssistantSettings{Provider: "gemini"},
 	}
 }
 

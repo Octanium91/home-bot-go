@@ -373,6 +373,22 @@ func TestHomeSettings(t *testing.T) {
 		t.Errorf("update not persisted: %+v", got)
 	}
 
+	// The assistant: switched on with the home server and a model of its
+	// own; an empty provider is Google's; another one fails.
+	s.Assistant = domain.AssistantSettings{Enabled: true, Provider: "ollama", Model: "gemma4:12b"}
+	mustNoErr(t, "upsert the assistant", settings.Upsert(ctx, s))
+	if got, err = settings.Get(ctx, u.ID); err != nil || got.Assistant != s.Assistant {
+		t.Errorf("assistant = %+v, %v", got.Assistant, err)
+	}
+	s.Assistant.Provider = ""
+	mustNoErr(t, "upsert without a provider", settings.Upsert(ctx, s))
+	if got, err = settings.Get(ctx, u.ID); err != nil || got.Assistant.Provider != "gemini" || s.Assistant.Provider != "gemini" {
+		t.Errorf("assistant without a provider = %+v / %+v, %v", got.Assistant, s.Assistant, err)
+	}
+	s.Assistant.Provider = "openai"
+	mustErrIs(t, "unknown provider", settings.Upsert(ctx, s), domain.ErrValidation)
+	s.Assistant.Provider = "gemini"
+
 	// History retention: 0 means the default, 1..24 is stored, beyond fails.
 	s.HistoryMonths = 0
 	mustNoErr(t, "upsert default history", settings.Upsert(ctx, s))

@@ -93,7 +93,7 @@ in their Telegram language. The descriptions below are the English ones.
 | `/meters` | a checklist of the month's meter readings (or, one button away, the previous month's): tap a meter and type its value, or send its photo; a value lower than last month's is asked about first, and the summary comes once every meter is in |
 | `/current_month` | the current month: the rent, the bills with their dates, the total; ◀️ / ▶️ walk the months, and a payment entered by mistake can be deleted there |
 | `/report [3\|6\|12]` | the reports menu (the current and the previous month, 3, 6 or 12 months); with a number, the last N months: per month, the total, the monthly average of the complete months and what it went on |
-| `/settings` | the owner: the rent (or none: an own home), the meters of the home (an electricity meter with day and night zones too) and their day, the hour of the reminders, the inverters (what each is for, its battery threshold, its alerts in groups, the technical data), your own alerts, the people, the language and the time zone; 🧰 More: the address, the utilities line of the home status, photo recognition, the event history, About, the settings of the bot, the reset. Everybody else: which inverter alerts reach them (all, the important ones, none; quiet at night) and the language |
+| `/settings` | the owner: the rent (or none: an own home), the meters of the home (an electricity meter with day and night zones too) and their day, the hour of the reminders, the inverters (what each is for, its battery threshold, its alerts in groups, the technical data), your own alerts, the people, the language and the time zone; 🧰 More: the address, the utilities line of the home status, photo recognition, the assistant, the event history, About, the settings of the bot, the reset. Everybody else: which inverter alerts reach them (all, the important ones, none; quiet at night) and the language |
 | `/users` | the people of the home: invite somebody (helper or viewer): the one-time link comes at once, valid a day (or an hour, or a week), with a button that sends it through Telegram; change a member's role, block or remove them, withdraw an unused link; also the 👥 button of the main menu (the owner's) and of `/settings` |
 | `/rescan` | rescan the network for inverters |
 | `/language` | change the interface language |
@@ -111,6 +111,17 @@ the home status without the money, gets the inverter alerts). Each command,
 button and the menu follow the role; somebody who is not of the home is
 told, in English, that the bot is private. What anybody records names them
 (the reports show who), also once they left the home.
+
+**The assistant** (optional, /settings → 🧰 More → 🤖 Assistant): once the
+owner switches it on, anybody in the home can write a question in their own
+words ("how much power did we have yesterday?", "compare last week with the
+week before", "how long does the battery last?") and it answers from the
+home's data, with a small table when it compares: the home server's model
+(Ollama) or Google's (Gemini, the key of the photo reader; the data a
+question needs goes to Google, and a free key allows a few questions a
+day). The numbers are computed by the bot, the model only words them; the
+money only for those who see it. Every question is logged with what it
+took, to make the answers better (👍 / 👎 under each answer).
 
 Photos of the meters (one or several at once) are stored as they arrive and
 read in the background: by the local Ollama first, by Gemini when Ollama is

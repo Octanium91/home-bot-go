@@ -568,6 +568,8 @@ type sentMessage struct {
 	edit      bool
 	// replyTo is the message a sent message answers (0: none).
 	replyTo int
+	// parseMode is the parse mode of the text ("" plain).
+	parseMode models.ParseMode
 }
 
 // inlineData returns every callback_data of the message's inline keyboard.
@@ -685,7 +687,7 @@ func (f *fakeAPI) EditMessageText(_ context.Context, p *bot.EditMessageTextParam
 		return nil, f.editErr
 	}
 	chat, _ := p.ChatID.(int64)
-	f.msgs = append(f.msgs, sentMessage{chatID: chat, messageID: p.MessageID, text: p.Text, markup: p.ReplyMarkup, edit: true})
+	f.msgs = append(f.msgs, sentMessage{chatID: chat, messageID: p.MessageID, text: p.Text, markup: p.ReplyMarkup, edit: true, parseMode: p.ParseMode})
 	return &models.Message{ID: p.MessageID, Chat: models.Chat{ID: chat}, Text: p.Text}, nil
 }
 

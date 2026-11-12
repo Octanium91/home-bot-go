@@ -62,6 +62,8 @@ const (
 	stSettingsOllamaModel fsm.State = "settings_ollama_model"
 	stSettingsGeminiKey   fsm.State = "settings_gemini_key"
 	stSettingsGeminiModel fsm.State = "settings_gemini_model"
+	// stSettingsAssistantModel takes the model of the assistant.
+	stSettingsAssistantModel fsm.State = "settings_assistant_model"
 	// the settings of the bot (settings_bot.go)
 	stSettingsBotDB            fsm.State = "settings_bot_db"
 	stSettingsBotToken         fsm.State = "settings_bot_token"
