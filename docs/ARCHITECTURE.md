@@ -51,7 +51,7 @@ bills, reports) and monitors solar/hybrid inverters on the local network.
 ```
 
 Dependency rule: arrows only point downwards. `domain` imports nothing from
-the project; every other package may import `domain`, `i18n`, `fsm`, `config`
+the project; every other package may import `domain`, `i18n`, `fsm`, `config`,
 `journal` (which imports only `domain`) and `llm` (which imports nothing).
 
 ## 2. Database schema (PostgreSQL 18.6)
@@ -971,3 +971,57 @@ the runs of the bot (`app.runner`): the listener comes and goes with
 Pages in the language of the browser (`Accept-Language`, `?lang=`),
 catalogue `web.*`. No JavaScript; a Content-Security-Policy without
 scripts, `no-store`.
+
+## 16. Assistant (`internal/assistant`, `internal/llm`)
+
+The people of a home ask about it in their own words ("how much power did
+we have yesterday?", "compare last week with the week before"), and a
+language model answers from the home's data. It is optional; the model is
+the local Ollama or Gemini, both behind `llm.Chatter` (`Chat`: the
+conversation, the tools, the reply with its tool calls and token counts).
+
+**Numbers come from code.** The model never sees raw rows to count: it
+calls tools, and every tool computes in SQL and Go and answers with a
+Markdown table whose summary lines carry the totals, averages and extremes
+of the whole range, and say when rows were left out ("Shown 15 of 47
+rows"); the rows of the days, weeks and months are named "yesterday", "last
+week", "the week before last", "last month" where they are, so the model
+need not match dates. A probe on the live data (2026-11-13) showed why: given a week of
+the raw journal, gemma4:12b miscounted the outages; with the tools it got
+the numbers right. The tools:
+
+| Tool | What it answers from |
+|------|----------------------|
+| `home_now` | the inverters' states: grid and since when, charge, powers, temperatures |
+| `energy_days` | `inverter_days` by day, ISO week, month or in total: hours with and without the grid, outages, kWh of the house, the grid, the battery (and the sun with panels), the grid's voltage |
+| `outages` | `GridOutages` (§4): each outage with its charge and load, the summary over all |
+| `battery` | the usable energy learnt from the discharges (`Monitor.BatteryKWh`) and the hours it lasts at the load now, the average of 7 days, the average during the outages of 14 days and a given load |
+| `journal` | `event_log`, by category and type, most recent first |
+| `payments` | the payments for the months asked or paid in them (a bill is paid the month after) |
+| `meter_readings` | the readings by month with the consumption |
+
+The money tools (`payments`, `meter_readings`) are offered only to the roles
+that see the money; the journal hides the finance entries from them and the
+people entries from all but the owner. A wrong argument (a date not
+`YYYY-MM-DD`) goes back to the model as an error line it can act on.
+
+**One question** (`Assistant.Ask`): the system prompt (who it is, now and
+the dates of yesterday, the weeks and the months, what the home has, the
+rules: every number from a tool, no counting, "light" means the grid, say so
+and end with `[[NO_DATA]]` when the data does not answer), the question, then
+up to five rounds; the last one asks for an answer with what it has. At most
+four calls a round, a tool's answer cut at 9,000 characters, four minutes
+in all. The language of the answer is decided by the code from the letters
+and a few words of the question (Russian, Ukrainian, English; the person's
+language when unclear): small models ignore "answer in the language of the
+question". The `Result` keeps everything the question took (each call with
+its arguments, result, rows and time; the rounds, the tokens, the status
+`ok` / `no_data` / `no_answer` / `timeout` / `error`) and `PromptVersion`,
+which every change to the prompt or the tools bumps.
+
+**Size.** A question takes about 3,500 to 4,500 tokens over two rounds
+(the prompt with the tools is about 1,600), which fits the 8k context the
+home's Ollama runs with (`OLLAMA_CONTEXT_LENGTH`): the assistant sends no
+`num_ctx`, since another size than the photo reader's makes Ollama reload
+the model. On the Radeon 890M with gemma4:12b an answer takes 6 to 45 s,
+about 20 s on average.
