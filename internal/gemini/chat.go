@@ -52,8 +52,13 @@ type chatTools struct {
 }
 
 type chatGenerationConfig struct {
-	Temperature     float64 `json:"temperature"`
-	MaxOutputTokens int     `json:"maxOutputTokens,omitempty"`
+	Temperature     float64         `json:"temperature"`
+	MaxOutputTokens int             `json:"maxOutputTokens,omitempty"`
+	ThinkingConfig  *thinkingConfig `json:"thinkingConfig,omitempty"`
+}
+
+type thinkingConfig struct {
+	ThinkingLevel string `json:"thinkingLevel"`
 }
 
 // chatRequest is the body of POST models/{model}:generateContent with tools.
@@ -89,6 +94,9 @@ func (c *Client) Chat(ctx context.Context, messages []llm.Message, tools []llm.T
 		return nil, fmt.Errorf("gemini: no API key: %w", ocr.ErrAuth)
 	}
 	req := chatRequest{GenerationConfig: chatGenerationConfig{Temperature: opts.Temperature, MaxOutputTokens: opts.MaxTokens}}
+	if opts.Thinking != "" {
+		req.GenerationConfig.ThinkingConfig = &thinkingConfig{ThinkingLevel: opts.Thinking}
+	}
 	var system []string
 	for _, m := range messages {
 		switch m.Role {

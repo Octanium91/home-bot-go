@@ -322,6 +322,24 @@ type Repositories struct {
 	Photos PhotoRepository
 	// Invites are the invitations to the home.
 	Invites InviteRepository
+	// AssistantLog keeps the questions to the assistant; nil records
+	// nothing (tests).
+	AssistantLog AssistantLogRepository
+}
+
+// AssistantLogRepository is the log of the assistant (assistant_log.go).
+// Its rows are pruned with the journal (JournalRepository.Prune).
+type AssistantLogRepository interface {
+	// Add stores r with its steps and sets r.ID.
+	Add(ctx context.Context, r *AssistantRequest) error
+	// SetFeedback marks a question of the home (1, -1, or 0 to clear);
+	// ErrNotFound when the home has no such question.
+	SetFeedback(ctx context.Context, homeID, id int64, feedback int, at time.Time) error
+	// Stats sums up the questions of the home asked since then.
+	Stats(ctx context.Context, homeID int64, since time.Time) (*AssistantStats, error)
+	// List returns the questions of the home asked in [from, to), oldest
+	// first, with their steps.
+	List(ctx context.Context, homeID int64, from, to time.Time) ([]*AssistantRequest, error)
 }
 
 // InlineButton is a Telegram-agnostic description of an inline keyboard button.

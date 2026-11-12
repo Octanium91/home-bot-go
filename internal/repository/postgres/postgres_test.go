@@ -1588,3 +1588,71 @@ func testGridOutages(t *testing.T, db *testDB, invID int64, at func(day, hour, m
 		t.Errorf("outages after 18:01 = %+v, %v", none, err)
 	}
 }
+
+func TestAssistantLog(t *testing.T) {
+	db := newTestDB(t)
+	ctx, log := db.ctx, db.repos.AssistantLog
+	home := db.newUser(t, 1)
+	other := db.newUser(t, 2)
+	now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
+	q := &domain.AssistantRequest{
+		UserID: home.ID, ActorID: home.ID, Role: domain.RoleSuperuser, Language: domain.LangRU, AskedAt: now.Add(-time.Hour),
+		Question: "Сколько вчера было света?", Answer: "17,3 часа.", Status: "ok", Provider: "gemini", Model: "gemini-3.5-flash",
+		PromptVersion: 1, Rounds: 2, PromptTokens: 3500, OutputTokens: 80, Duration: 9 * time.Second,
+		Steps: []domain.AssistantStep{
+			{N: 1, Round: 1, Tool: "energy_days", Args: map[string]any{"date_from": "2026-11-12", "group_by": "day"},
+				Result: "| a |", Rows: 1, Duration: 15 * time.Millisecond},
+			{N: 2, Round: 1, Tool: "outages", Result: "Error: x.", Error: "x"},
+		},
+	}
+	mustNoErr(t, "add", log.Add(ctx, q))
+	if q.ID == 0 {
+		t.Fatal("no id")
+	}
+	failed := &domain.AssistantRequest{UserID: home.ID, Role: domain.RoleObserver, Language: domain.LangUK, AskedAt: now,
+		Question: "?", Status: "timeout", Error: "deadline", Provider: "ollama", Model: "gemma4:12b", PromptVersion: 1,
+		Rounds: 1, PromptTokens: 500, Duration: 3 * time.Second}
+	mustNoErr(t, "add a failed one", log.Add(ctx, failed))
+
+	list, err := log.List(ctx, home.ID, now.Add(-2*time.Hour), now.Add(time.Minute))
+	mustNoErr(t, "list", err)
+	if len(list) != 2 || list[0].ID != q.ID || len(list[0].Steps) != 2 || len(list[1].Steps) != 0 {
+		t.Fatalf("list = %+v", list)
+	}
+	got := list[0]
+	if got.Question != q.Question || got.Language != domain.LangRU || got.Role != domain.RoleSuperuser || got.ActorID != home.ID ||
+		got.Duration != 9*time.Second || got.PromptTokens != 3500 || got.Steps[0].Args["group_by"] != "day" ||
+		got.Steps[0].Duration != 15*time.Millisecond || got.Steps[1].Error != "x" || got.Steps[1].Args == nil {
+		t.Errorf("logged = %+v / %+v", got, got.Steps)
+	}
+	if list[1].ActorID != 0 || list[1].Error != "deadline" {
+		t.Errorf("failed = %+v", list[1])
+	}
+
+	mustNoErr(t, "feedback", log.SetFeedback(ctx, home.ID, q.ID, -1, now))
+	if err := log.SetFeedback(ctx, other.ID, q.ID, 1, now); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("another home's feedback: %v", err)
+	}
+	st, err := log.Stats(ctx, home.ID, now.Add(-24*time.Hour))
+	mustNoErr(t, "stats", err)
+	if st.Questions != 2 || st.ByStatus["ok"] != 1 || st.ByStatus["timeout"] != 1 || st.Down != 1 || st.Up != 0 ||
+		st.AvgDuration != 6*time.Second || st.AvgTokens != 2040 {
+		t.Errorf("stats = %+v", st)
+	}
+	if st, err := log.Stats(ctx, other.ID, now.Add(-24*time.Hour)); err != nil || st.Questions != 0 {
+		t.Errorf("another home's stats = %+v, %v", st, err)
+	}
+
+	// Pruned with the journal: the default 3 months.
+	old := &domain.AssistantRequest{UserID: home.ID, Language: domain.LangEN, AskedAt: now.AddDate(0, -4, 0), Question: "old",
+		Status: "ok", Provider: "gemini", Model: "m", Steps: []domain.AssistantStep{{N: 1, Tool: "home_now"}}}
+	mustNoErr(t, "add an old one", log.Add(ctx, old))
+	_, err = db.repos.Journal.Prune(ctx, now)
+	mustNoErr(t, "prune", err)
+	if n := db.count(t, "assistant_requests", "TRUE"); n != 2 {
+		t.Errorf("questions after the prune = %d", n)
+	}
+	if n := db.count(t, "assistant_steps", "request_id = $1", old.ID); n != 0 {
+		t.Errorf("steps of the pruned question = %d", n)
+	}
+}

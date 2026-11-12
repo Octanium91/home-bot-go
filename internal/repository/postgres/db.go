@@ -181,6 +181,7 @@ func NewRepositories(pool *pgxpool.Pool, opts ...Option) *domain.Repositories {
 		Journal:        &Journal{pool: pool},
 		Photos:         &Photos{pool: pool},
 		Invites:        &Invites{pool: pool},
+		AssistantLog:   &AssistantLog{pool: pool},
 	}
 }
 

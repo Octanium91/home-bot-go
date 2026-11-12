@@ -60,8 +60,14 @@ type APIError struct {
 	Status string
 	// Message is the API's error message or the raw body.
 	Message string
-	kind    error
+	// Delay is how long the API asked to wait before trying again
+	// (google.rpc.RetryInfo), 0 when it did not say.
+	Delay time.Duration
+	kind  error
 }
+
+// RetryAfter is the wait the API asked for (llm.RetryAfter).
+func (e *APIError) RetryAfter() time.Duration { return e.Delay }
 
 // Error implements error.
 func (e *APIError) Error() string {
@@ -307,10 +313,21 @@ func apiError(status int, body []byte) error {
 		Error struct {
 			Message string `json:"message"`
 			Status  string `json:"status"`
+			Details []struct {
+				Type       string `json:"@type"`
+				RetryDelay string `json:"retryDelay"`
+			} `json:"details"`
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(body, &b); err == nil && b.Error.Message != "" {
 		e.Message, e.Status = b.Error.Message, b.Error.Status
+		for _, d := range b.Error.Details {
+			if strings.HasSuffix(d.Type, "google.rpc.RetryInfo") {
+				if delay, err := time.ParseDuration(d.RetryDelay); err == nil && delay > 0 {
+					e.Delay = delay
+				}
+			}
+		}
 	} else if msg := strings.TrimSpace(string(body)); msg != "" {
 		e.Message = snippet(msg, 300)
 	} else {

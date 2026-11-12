@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/llm"
+	"github.com/Octanium91/home-bot-go/internal/ocr"
 )
 
 // scripted is a model that answers with the replies given, in turn, and
@@ -17,8 +19,10 @@ import (
 type scripted struct {
 	replies []llm.Message
 	err     error
-	sent    [][]llm.Message
-	tools   [][]string
+	// errs fail the first calls, one each.
+	errs  []error
+	sent  [][]llm.Message
+	tools [][]string
 }
 
 func (s *scripted) Name() string  { return "ollama" }
@@ -30,6 +34,11 @@ func (s *scripted) Chat(_ context.Context, msgs []llm.Message, tools []llm.Tool,
 		names[i] = t.Name
 	}
 	s.tools = append(s.tools, names)
+	if len(s.errs) > 0 {
+		err := s.errs[0]
+		s.errs = s.errs[1:]
+		return nil, err
+	}
 	if s.err != nil {
 		return nil, s.err
 	}
@@ -411,5 +420,91 @@ func TestQuestionLanguage(t *testing.T) {
 		if got := questionLanguage(q, domain.LangUK); got != want {
 			t.Errorf("questionLanguage(%q) = %s, want %s", q, got, want)
 		}
+	}
+}
+
+type fakeLog struct {
+	domain.AssistantLogRepository
+	added    []*domain.AssistantRequest
+	feedback []int
+}
+
+func (f *fakeLog) Add(_ context.Context, r *domain.AssistantRequest) error {
+	r.ID = int64(len(f.added) + 100)
+	f.added = append(f.added, r)
+	return nil
+}
+
+func (f *fakeLog) SetFeedback(_ context.Context, _, _ int64, fb int, _ time.Time) error {
+	f.feedback = append(f.feedback, fb)
+	return nil
+}
+
+func TestAskIsLogged(t *testing.T) {
+	f := newFixture()
+	log := &fakeLog{}
+	f.a.repos.AssistantLog = log
+	m := &scripted{replies: []llm.Message{
+		call("home_now", nil),
+		{Content: "Свет есть."},
+	}}
+	r := f.ask(m, f.observer, " Сейчас есть свет? Сколько заряд батареи? ")
+	if r.ID != 100 || len(log.added) != 1 {
+		t.Fatalf("result %+v, logged %d", r, len(log.added))
+	}
+	q := log.added[0]
+	if q.UserID != f.home.ID || q.ActorID != f.observer.ID || q.Role != domain.RoleObserver || q.Language != domain.LangRU ||
+		q.Question != "Сейчас есть свет? Сколько заряд батареи?" || q.Answer != "Свет есть." || q.Status != "ok" ||
+		q.Provider != "ollama" || q.Model != "test-model" || q.PromptVersion != PromptVersion || q.Rounds != 2 ||
+		q.PromptTokens != 2000 || !q.AskedAt.Equal(at(13, 12, 0)) {
+		t.Errorf("logged = %+v", q)
+	}
+	if len(q.Steps) != 1 || q.Steps[0].N != 1 || q.Steps[0].Tool != "home_now" || q.Steps[0].Rows == 0 || q.Steps[0].Result == "" {
+		t.Errorf("steps = %+v", q.Steps)
+	}
+	f.ask(&scripted{err: errors.New("boom")}, f.home, "?")
+	if len(log.added) != 2 || log.added[1].Status != "error" || log.added[1].Error != "boom" {
+		t.Errorf("failure logged = %+v", log.added[1])
+	}
+	if err := f.a.Feedback(context.Background(), f.home.ID, r.ID, -1); err != nil || len(log.feedback) != 1 || log.feedback[0] != -1 {
+		t.Errorf("feedback = %v, %v", err, log.feedback)
+	}
+}
+
+// quotaErr is a 429 that says how long to wait.
+type quotaErr struct{ d time.Duration }
+
+func (e quotaErr) Error() string             { return "quota" }
+func (e quotaErr) Unwrap() error             { return ocr.ErrQuota }
+func (e quotaErr) RetryAfter() time.Duration { return e.d }
+
+func TestAskRetries(t *testing.T) {
+	f := newFixture()
+	var slept []time.Duration
+	f.a.sleep = func(_ context.Context, d time.Duration) error { slept = append(slept, d); return nil }
+
+	m := &scripted{errs: []error{quotaErr{16 * time.Second}}, replies: []llm.Message{{Content: "Да."}}}
+	r := f.ask(m, f.home, "?")
+	if r.Status != StatusOK || r.Retries != 1 || len(slept) != 1 || slept[0] != 17*time.Second {
+		t.Errorf("after a quota: %+v, slept %v", r, slept)
+	}
+
+	slept = nil
+	r = f.ask(&scripted{errs: []error{quotaErr{time.Minute}}}, f.home, "?")
+	if r.Status != StatusError || r.Retries != 0 || len(slept) != 0 {
+		t.Errorf("a quota for a minute: %+v, slept %v", r, slept)
+	}
+
+	slept = nil
+	busy := fmt.Errorf("503: %w", ocr.ErrUnavailable)
+	r = f.ask(&scripted{errs: []error{busy, busy, busy}}, f.home, "?")
+	if r.Status != StatusError || r.Retries != 2 || len(slept) != 2 || slept[0] != 2*time.Second || slept[1] != 5*time.Second {
+		t.Errorf("a busy model: %+v, slept %v", r, slept)
+	}
+
+	slept = nil
+	r = f.ask(&scripted{errs: []error{errors.New("bad request")}}, f.home, "?")
+	if r.Status != StatusError || len(slept) != 0 {
+		t.Errorf("another error is not retried: %+v", r)
 	}
 }
