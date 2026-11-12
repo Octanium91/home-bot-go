@@ -1513,8 +1513,78 @@ func TestInverterDays(t *testing.T) {
 		t.Errorf("battery temperature of the 7th = %v..%v", reset[0].BatteryTempMin, reset[0].BatteryTempMax)
 	}
 
+	testGridOutages(t, db, inv.ID, at)
+
 	mustNoErr(t, "delete inverter", db.repos.Inverters.Delete(ctx, u.ID, inv.ID))
 	if n := db.count(t, "inverter_days", "TRUE"); n != 0 {
 		t.Errorf("days left after the inverter = %d", n)
+	}
+}
+
+// testGridOutages checks GridOutages on the history of TestInverterDays
+// (the 4th to the 8th) and three outages of the 10th and the 11th: one the
+// grid's return ended, one followed by another grid_lost (a missed return)
+// and the second one, going on.
+func testGridOutages(t *testing.T, db *testDB, invID int64, at func(day, hour, minute int) time.Time) {
+	t.Helper()
+	ctx, states := db.ctx, db.repos.InverterStates
+	grid := func(typ domain.EventType, when time.Time, soc int) {
+		t.Helper()
+		mustNoErr(t, "grid event", db.repos.InverterEvents.Create(ctx, &domain.InverterEvent{
+			InverterID: invID, Type: typ, OccurredAt: when, Details: map[string]any{"soc": soc}}))
+	}
+	row := func(when time.Time, soc, load int) {
+		t.Helper()
+		mustNoErr(t, "save telemetry", states.SaveTelemetry(ctx, invID, &domain.Telemetry{
+			TakenAt: when, BatterySOC: soc, LoadPowerW: load}))
+	}
+	grid(domain.EventGridLost, at(10, 18, 0), 100)
+	row(at(10, 18, 30), 95, 500)
+	row(at(10, 19, 30), 88, 701)
+	grid(domain.EventGridRestored, at(10, 20, 0), 87)
+	row(at(10, 21, 0), 90, 300) // the grid is back: not the outage's
+	grid(domain.EventGridLost, at(10, 22, 0), 87)
+	grid(domain.EventGridLost, at(10, 23, 0), 86)
+	now := at(11, 12, 0)
+
+	got, err := states.GridOutages(ctx, invID, at(10, 0, 0), at(12, 0, 0), now)
+	mustNoErr(t, "grid outages", err)
+	if len(got) != 3 {
+		t.Fatalf("outages = %d, want 3", len(got))
+	}
+	ip := func(p *int) any {
+		if p == nil {
+			return nil
+		}
+		return *p
+	}
+	a, b, c := got[0], got[1], got[2]
+	if !a.Began.Equal(at(10, 18, 0)) || a.Minutes() != 120 || a.Ongoing || !a.Restored ||
+		ip(a.SOCStart) != 100 || ip(a.SOCEnd) != 87 || a.Samples != 2 || ip(a.SOCMin) != 88 ||
+		ip(a.LoadAvgW) != 601 || ip(a.LoadMaxW) != 701 {
+		t.Errorf("restored = %+v (soc %v→%v min %v, load %v/%v)", a, ip(a.SOCStart), ip(a.SOCEnd),
+			ip(a.SOCMin), ip(a.LoadAvgW), ip(a.LoadMaxW))
+	}
+	if b.Minutes() != 60 || b.Ongoing || b.Restored || ip(b.SOCStart) != 87 || b.SOCEnd != nil ||
+		b.Samples != 0 || b.SOCMin != nil || b.LoadAvgW != nil {
+		t.Errorf("missed return = %+v", b)
+	}
+	// The grid_lost stamped in 2028 (TestInverterDays) is after now: the
+	// last outage goes on.
+	if !c.Ongoing || c.Restored || !c.Ended.Equal(now) || c.Minutes() != 13*60 || ip(c.SOCStart) != 86 {
+		t.Errorf("going on = %+v", c)
+	}
+
+	// The outages of TestInverterDays (no charge in their events) begin
+	// within the range; the one of the 6th ends at the next grid event.
+	early, err := states.GridOutages(ctx, invID, at(5, 0, 0), at(7, 0, 0), now)
+	mustNoErr(t, "the outages of the 5th and the 6th", err)
+	if len(early) != 3 || early[0].Minutes() != 150 || early[1].Minutes() != 120 || early[0].SOCStart != nil ||
+		!early[2].Ended.Equal(at(10, 18, 0)) || early[2].Restored {
+		t.Errorf("early outages = %+v", early)
+	}
+	// [from, to): an outage that began before from is not listed.
+	if none, err := states.GridOutages(ctx, invID, at(10, 18, 1), at(10, 21, 0), now); err != nil || len(none) != 0 {
+		t.Errorf("outages after 18:01 = %+v, %v", none, err)
 	}
 }

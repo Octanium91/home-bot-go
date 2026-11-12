@@ -223,6 +223,10 @@ type InverterStateRepository interface {
 	// Days returns the summaries from since to until (dates, inclusive),
 	// oldest first.
 	Days(ctx context.Context, inverterID int64, since, until time.Time) ([]*InverterDay, error)
+	// GridOutages returns the outages that began in [from, to), oldest
+	// first; now ends one still going on, and grid events stamped after it
+	// (a clock that jumped ahead) are left out, as in RollUpDay.
+	GridOutages(ctx context.Context, inverterID int64, from, to, now time.Time) ([]*GridOutage, error)
 	// Discharges returns the history rows since the given time in which the
 	// battery power was below belowW (a negative number: the battery giving
 	// power), oldest first.

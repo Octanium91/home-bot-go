@@ -297,6 +297,16 @@ counts on its own: its first and last reading of the day are the first and
 last rows that have it, so a counter missing from a row (a glitch kept out)
 does not take the others' readings with it.
 
+**Outages one by one.** `GridOutages` lists the outages that began in a
+span the way `RollUpDay` counts them (from `grid_lost` to the next grid
+event, one going on until now, events stamped in the future left out), so
+the list and the days agree: the charge when the grid went and came back
+(from the events), whether a `grid_restored` ended it (not: one going on,
+or another `grid_lost` after a missed return), and from the minute history
+within it the lowest charge and the average and highest load of the house.
+Nothing is stored for it: it lives as long as the journal and the history
+(`history_months`).
+
 **A wrong clock.** The host cannot tell a wrong wall clock by itself: its
 time sync took the time of a broken pool server and ran 17 months ahead,
 "synchronized", for 24 minutes on 2026-10-03 and for hours on 2026-10-07.

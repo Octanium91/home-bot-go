@@ -1095,6 +1095,10 @@ func (f *fakeInverterStates) Discharges(context.Context, int64, time.Time, int) 
 	return nil, nil
 }
 
+func (f *fakeInverterStates) GridOutages(context.Context, int64, time.Time, time.Time, time.Time) ([]*domain.GridOutage, error) {
+	return nil, nil
+}
+
 func (f *fakeInverterStates) Days(context.Context, int64, time.Time, time.Time) ([]*domain.InverterDay, error) {
 	return nil, nil
 }

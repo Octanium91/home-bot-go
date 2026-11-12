@@ -189,6 +189,10 @@ func (r *memStates) Discharges(context.Context, int64, time.Time, int) ([]domain
 	return nil, nil
 }
 
+func (r *memStates) GridOutages(context.Context, int64, time.Time, time.Time, time.Time) ([]*domain.GridOutage, error) {
+	return nil, nil
+}
+
 func (r *memStates) Days(context.Context, int64, time.Time, time.Time) ([]*domain.InverterDay, error) {
 	return nil, nil
 }

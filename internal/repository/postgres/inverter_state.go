@@ -167,6 +167,37 @@ ON CONFLICT (inverter_id, day) DO UPDATE SET
        battery_temp_min = EXCLUDED.battery_temp_min, battery_temp_max = EXCLUDED.battery_temp_max,
        updated_at = EXCLUDED.updated_at`
 
+	// sqlGridOutages lists the outages that began in [$2, $3) as sqlRollUpDay
+	// counts them: from a grid_lost to the next grid event (or $4 while none
+	// came), the events stamped after $4 left out. The events give the
+	// charge when the grid went and came back, the history rows within the
+	// outage the lowest charge and the load of the house.
+	sqlGridOutages = `
+WITH grid_events AS (
+    SELECT type, occurred_at, details,
+           lead(occurred_at) OVER w AS next_at, lead(type) OVER w AS next_type, lead(details) OVER w AS next_details
+      FROM event_log
+     WHERE inverter_id = $1 AND category = 'inverter' AND type IN ('grid_lost', 'grid_restored')
+       AND occurred_at <= $4
+    WINDOW w AS (ORDER BY occurred_at, id)
+), lost AS (
+    SELECT occurred_at AS began, COALESCE(next_at, $4) AS ended, next_at IS NULL AS ongoing,
+           COALESCE(next_type = 'grid_restored', FALSE) AS restored,
+           round((details->>'soc')::numeric)::int AS soc_start,
+           CASE WHEN next_type = 'grid_restored' THEN round((next_details->>'soc')::numeric)::int END AS soc_end
+      FROM grid_events
+     WHERE type = 'grid_lost' AND occurred_at >= $2 AND occurred_at < $3
+)
+SELECT l.began, l.ended, l.ongoing, l.restored, l.soc_start, l.soc_end,
+       h.samples, h.soc_min, h.load_avg, h.load_max
+  FROM lost l
+ CROSS JOIN LATERAL (
+       SELECT count(*)::int AS samples, min(battery_soc)::int AS soc_min,
+              round(avg(load_power_w))::int AS load_avg, max(load_power_w) AS load_max
+         FROM inverter_telemetry
+        WHERE inverter_id = $1 AND taken_at >= l.began AND taken_at <= l.ended) h
+ ORDER BY l.began`
+
 	sqlDays = `
 SELECT inverter_id, day, samples,
        grid_import_kwh, grid_export_kwh, load_kwh, pv_kwh, battery_charge_kwh, battery_discharge_kwh,
@@ -289,6 +320,20 @@ func (r *InverterStates) Discharges(ctx context.Context, inverterID int64, since
 func (r *InverterStates) Days(ctx context.Context, inverterID int64, since, until time.Time) ([]*domain.InverterDay, error) {
 	return queryAll(ctx, r.pool, "list inverter days", scanInverterDay, sqlDays,
 		inverterID, since.Format(time.DateOnly), until.Format(time.DateOnly))
+}
+
+// GridOutages implements domain.InverterStateRepository.
+func (r *InverterStates) GridOutages(ctx context.Context, inverterID int64, from, to, now time.Time) ([]*domain.GridOutage, error) {
+	scan := func(row rowScanner) (*domain.GridOutage, error) {
+		o := domain.GridOutage{InverterID: inverterID}
+		err := row.Scan(&o.Began, &o.Ended, &o.Ongoing, &o.Restored, &o.SOCStart, &o.SOCEnd,
+			&o.Samples, &o.SOCMin, &o.LoadAvgW, &o.LoadMaxW)
+		if err != nil {
+			return nil, err
+		}
+		return &o, nil
+	}
+	return queryAll(ctx, r.pool, "list grid outages", scan, sqlGridOutages, inverterID, from, to, now)
 }
 
 // scanInverterDay reads one inverter_days row in sqlDays order.

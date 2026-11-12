@@ -319,6 +319,10 @@ func (f *fakeStates) setDischarges(id int64, samples []domain.BatterySample) {
 	f.discharges[id] = samples
 }
 
+func (f *fakeStates) GridOutages(context.Context, int64, time.Time, time.Time, time.Time) ([]*domain.GridOutage, error) {
+	return nil, nil
+}
+
 func (f *fakeStates) Days(context.Context, int64, time.Time, time.Time) ([]*domain.InverterDay, error) {
 	return nil, nil
 }

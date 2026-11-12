@@ -210,6 +210,36 @@ type InverterDay struct {
 	UpdatedAt                                      time.Time
 }
 
+// GridOutage is one time without the grid, read from the journal the way
+// the day summaries count it (InverterStateRepository.RollUpDay): it runs
+// from a grid_lost to the next grid event, and the minute history of that
+// span tells what the battery and the house did meanwhile. It lives as long
+// as the journal and the history (HomeSettings.HistoryMonths).
+type GridOutage struct {
+	InverterID int64
+	Began      time.Time
+	// Ended is the next grid event, or now while the outage goes on.
+	Ended time.Time
+	// Ongoing tells that no grid event followed yet.
+	Ongoing bool
+	// Restored tells that a grid_restored ended it; false for one going on
+	// and for one followed by another grid_lost (a missed return).
+	Restored bool
+	// SOCStart and SOCEnd are the battery's charge, %, when the grid went
+	// and when it came back (from the events); nil when not known.
+	SOCStart, SOCEnd *int
+	// Samples is the number of history rows (minutes) within the outage;
+	// SOCMin, LoadAvgW and LoadMaxW come from them and are nil without any.
+	Samples            int
+	SOCMin             *int
+	LoadAvgW, LoadMaxW *int
+}
+
+// Minutes returns how long the outage lasted (lasts, when going on).
+func (o *GridOutage) Minutes() int {
+	return int(o.Ended.Sub(o.Began) / time.Minute)
+}
+
 // DeviceInfo is static information about an inverter.
 type DeviceInfo struct {
 	Serial      string
