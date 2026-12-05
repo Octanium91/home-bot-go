@@ -122,3 +122,14 @@ func TestChatRetryDelayAndThinking(t *testing.T) {
 		t.Errorf("request = %s", sent)
 	}
 }
+
+func TestChatSearch(t *testing.T) {
+	var body []byte
+	c := server(t, http.StatusOK, answer(map[string]any{"text": "EVENTS: -"}), nil, &body)
+	if _, err := c.Chat(context.Background(), []llm.Message{{Role: llm.RoleUser, Content: "?"}}, nil, llm.Options{Search: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `"tools":[{"google_search":{}}]`) {
+		t.Errorf("request = %s", body)
+	}
+}

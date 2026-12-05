@@ -515,5 +515,10 @@
   "bot.menu.lists": "📝 Списки",
   "bot.help.line.lists": "📝 Списки — планы с датой (гости, дни рождения), заметки и список покупок; сводка о них напоминает",
   "bot.me.part.plans": "📅 Планы на день",
-  "bot.me.part.shopping": "🛒 Что купить"
+  "bot.me.part.shopping": "🛒 Что купить",
+  "bot.me.btn_evening": "🌙 Вечерняя сводка: {{.State}}",
+  "bot.me.evening_title": "🌙 Вечерняя сводка\nКаждый вечер в выбранный час — что ждёт завтра: отмеченные ниже пункты.\n\nСостояние: {{.State}}\nЧас: {{.Hour}}:00",
+  "bot.me.btn_evening_toggle": "🌙 Сводка",
+  "bot.me.part.events": "🏙 События города (ИИ)",
+  "bot.me.digest_events_note": "🏙 События города ищет только Google (Gemini): с домашним сервером этот пункт не придёт."
 }

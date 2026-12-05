@@ -92,3 +92,59 @@ func TestAdvise(t *testing.T) {
 		t.Errorf("prompt = %s", digestPrompt(domain.LangRU, parts))
 	}
 }
+
+func TestEveningSettings(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+
+	tb.text(t, "/settings")
+	menu := tb.api.last()
+	if got := tb.buttonText(t, menu, cbMe+"evening"); got != "🌙 Evening digest: off" {
+		t.Fatalf("settings button = %q", got)
+	}
+	tb.press(t, menu.messageID, cbMe+"evening")
+	screen := tb.expectLast(t, "🌙 Evening digest\n")
+	if !strings.Contains(screen.text, "Hour: 21:00") || screen.hasButton(cbMe+"eg:p:yesterday") || !screen.hasButton(cbMe+"eg:p:events") {
+		t.Errorf("screen = %q %v", screen.text, screen.inlineData())
+	}
+	tb.press(t, screen.messageID, cbMe+"eg:on")
+	tb.press(t, screen.messageID, cbMe+"eg:hours")
+	tb.expectLast(t, "At what hour")
+	tb.press(t, screen.messageID, cbMe+"eg:h:22")
+	tb.press(t, screen.messageID, cbMe+"eg:p:events")
+	u := tb.user(t)
+	want := []domain.DigestPart{domain.DigestWeather, domain.DigestPlans, domain.DigestShopping, domain.DigestEvents}
+	if !u.EveningEnabled || u.EveningHour != 22 || !slices.Equal(u.EveningParts, want) || u.DigestEnabled {
+		t.Errorf("stored = %v %d %v (morning %v)", u.EveningEnabled, u.EveningHour, u.EveningParts, u.DigestEnabled)
+	}
+	tb.expectLast(t, "The AI parts are written by the home's assistant")
+}
+
+func TestAdviseSearchesForEvents(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	chats, _ := withAssistant(tb)
+	home := tb.user(t)
+	parts := []domain.DigestPart{domain.DigestHolidays, domain.DigestEvents}
+
+	tb.setSettings(t, func(s *domain.HomeSettings) {
+		s.Assistant = domain.AssistantSettings{Enabled: true, Provider: ocr.ReaderGemini}
+		s.OCR.GeminiKey = "AIzaTestKey0123456789abcdefghijklmnop"
+	})
+	chats.gemini.answer = "HOLIDAYS: -\nEVENTS: Concert in the park at 18:00"
+	got := tb.Advise(context.Background(), home, home, domain.LangEN, "facts", parts)
+	if got[domain.DigestEvents] != "Concert in the park at 18:00" || !chats.gemini.opts.Search {
+		t.Errorf("Gemini: %v, search %v", got, chats.gemini.opts.Search)
+	}
+
+	// The home server cannot search: the events are not asked for.
+	tb.setSettings(t, func(s *domain.HomeSettings) { s.Assistant.Provider = ocr.ReaderOllama })
+	chats.ollama.answer = "HOLIDAYS: St. Nicholas Day\nEVENTS: made up"
+	got = tb.Advise(context.Background(), home, home, domain.LangEN, "facts", parts)
+	if _, ok := got[domain.DigestEvents]; ok || chats.ollama.opts.Search || got[domain.DigestHolidays] != "St. Nicholas Day" {
+		t.Errorf("Ollama: %v, search %v", got, chats.ollama.opts.Search)
+	}
+	if strings.Contains(digestPrompt(domain.LangEN, []domain.DigestPart{domain.DigestHolidays}), "EVENTS") {
+		t.Error("the prompt asks for events not chosen")
+	}
+}

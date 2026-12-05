@@ -40,6 +40,8 @@ type UserRepository interface {
 	// SetDigest switches the user's morning digest and sets its hour and
 	// parts (ErrNotFound for an unknown id).
 	SetDigest(ctx context.Context, id int64, enabled bool, hour int, parts []DigestPart) error
+	// SetEvening does the same for the evening digest.
+	SetEvening(ctx context.Context, id int64, enabled bool, hour int, parts []DigestPart) error
 	// Rejoin makes a removed user a member again with u's role, home,
 	// inviter, names, chat and language (not blocked, onboarded).
 	Rejoin(ctx context.Context, u *User) error

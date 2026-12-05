@@ -61,7 +61,7 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 
 | Table | Purpose |
 |-------|---------|
-| `users` | Telegram user, chat id, language, time zone, `onboarded` flag; the people of the home (§13): `role` (`superuser`, `admin`, `observer`), `home_id` (the superuser whose home a member belongs to, NULL for the superuser), Telegram `name` / `username`, `blocked`, `removed_at` (the row of a removed member stays), `invited_by`; the inverter alerts the person wants (`alerts`: `all`, `important`, `none`) and `quiet_night` (migration 00011) ; the morning digest (`digest_enabled`, `digest_hour` 0..23, default 10, `digest_parts` TEXT[], migration 00016, §5.1) |
+| `users` | Telegram user, chat id, language, time zone, `onboarded` flag; the people of the home (§13): `role` (`superuser`, `admin`, `observer`), `home_id` (the superuser whose home a member belongs to, NULL for the superuser), Telegram `name` / `username`, `blocked`, `removed_at` (the row of a removed member stays), `invited_by`; the inverter alerts the person wants (`alerts`: `all`, `important`, `none`) and `quiet_night` (migration 00011) ; the morning digest (`digest_enabled`, `digest_hour` 0..23, default 10, `digest_parts` TEXT[], migration 00016, §5.1) ; the evening digest (`evening_enabled`, `evening_hour` default 21, `evening_parts`, migration 00018) |
 | `invites` | invitations to a home: the SHA-256 of a one-time token, the role, `expires_at`, `used_at` / `used_by`, `revoked_at` |
 | `bot_secrets` | the secrets of the bot itself, sealed (`internal/secret`): `telegram_token` (migration 00013) |
 | `home_items` | the lists of a home (§17): `kind` `plan` (with `due_date` and maybe `due_time`: a plan; without: a note) or `shopping`, `text`, `owner_id` (NULL: the home's, the default; else one person's own), `done` / `done_at`, `created_by`; bought entries go a week after the tick, past plans with the journal (migration 00017) |
@@ -424,6 +424,7 @@ first four:
 | `shopping` | what is still to buy (up to 15 entries) |
 | `tip` | a tip for the day the assistant's model writes from the facts: the rest of the day hour by hour, the plans of the day, yesterday, now |
 | `holidays` | today's holidays the model names: the country's, international, the city's day; only those it is sure of |
+| `events` | public events of the city that day (concerts, fairs, celebrations) the model finds with Google Search (Gemini only) |
 | `fun` | a fact or a light joke the model writes |
 
 The scheduler's pass (every 15 minutes) sends it at or after the hour, at
@@ -452,6 +453,25 @@ the hours of the rest of the day). The request is logged in
 or when it fails, the digest goes without those lines. A live run
 (2026-12-05, Gemini): about 1,100 tokens and 5 s, the holidays of the day
 right.
+
+**The evening digest** is the same machinery about tomorrow
+(`digestKind`: `morningDigest`, offset 0, and `eveningDigest`, offset 1,
+each with its switch, hour, parts and reminder kind, `digest` / `evening`):
+on or off, the hour (18 to 23, default 21) and the parts of
+`domain.EveningParts` (tomorrow's weather, plans and the shopping list by
+default; the tip, the holidays, the events of the city and the fun to
+choose), never the power of yesterday or now or what is due today. The
+title names tomorrow, the plans line says "Tomorrow", the weather is
+tomorrow's (`weather.Client.Day(city, 1)`: the forecast asks for two days
+at once), and the facts for the model start with "The digest is about
+TOMORROW, <date>": every AI part is about that day.
+
+**The events of the city** (`events`, in both digests) are the one AI part
+that needs the web: `llm.Options.Search` adds Gemini's Google Search tool
+(`{"google_search": {}}`) to the request of a person who chose it; the
+prompt asks for at most three events found for exactly that date in that
+city, with their time and place, or "-". The home server cannot search: its
+requests leave the events out, and the settings screen says so.
 
 ## 6. Photos (`internal/telegram/photos.go`, `internal/ocr`, `internal/ollama`, `internal/gemini`)
 

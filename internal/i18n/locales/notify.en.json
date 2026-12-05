@@ -75,5 +75,9 @@
   "notify.digest.fun": "🎲 {{.Text}}",
   "notify.digest.holidays": "🎉 {{.Text}}",
   "notify.digest.plans": "📅 Today: {{.Items}}",
-  "notify.digest.shopping": "🛒 Don't forget to buy: {{.Items}}"
+  "notify.digest.shopping": "🛒 Don't forget to buy: {{.Items}}",
+  "notify.evening.title": "🌙 Good evening! Tomorrow is {{.Weekday}}, {{.Date}}",
+  "notify.evening.plans": "📅 Tomorrow: {{.Items}}",
+  "notify.evening.nothing": "Nothing for tomorrow — good night!",
+  "notify.digest.events": "🏙 {{.Text}}"
 }

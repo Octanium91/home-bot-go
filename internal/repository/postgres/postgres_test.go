@@ -1692,6 +1692,14 @@ func TestUserDigest(t *testing.T) {
 		t.Errorf("parts after clearing = %v", got.DigestParts)
 	}
 	mustErrIs(t, "hour 24", users.SetDigest(ctx, u.ID, true, 24, parts), domain.ErrValidation)
+	if u.EveningEnabled || u.EveningHour != domain.DefaultEveningHour || !reflect.DeepEqual(u.EveningParts, domain.DefaultEveningParts) {
+		t.Errorf("a new user's evening digest = %v %d %v", u.EveningEnabled, u.EveningHour, u.EveningParts)
+	}
+	evening := []domain.DigestPart{domain.DigestWeather, domain.DigestEvents}
+	mustNoErr(t, "set evening", users.SetEvening(ctx, u.ID, true, 22, evening))
+	if got, err := users.GetByID(ctx, u.ID); err != nil || !got.EveningEnabled || got.EveningHour != 22 || !reflect.DeepEqual(got.EveningParts, evening) {
+		t.Errorf("stored evening = %+v, %v", got, err)
+	}
 	mustErrIs(t, "unknown user", users.SetDigest(ctx, 9999, true, 7, parts), domain.ErrNotFound)
 }
 

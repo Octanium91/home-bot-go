@@ -14,6 +14,9 @@ of the home (Open-Meteo, only the city leaves the bot), how the power was
 yesterday, the power and the battery now, what is due today, and, written
 by the assistant's model when the home has it, a tip for the day, today's
 holidays and a fact or a joke; each part ticked or not.
+An evening digest the same way (⚙️ Settings → 🌙 Evening digest): tomorrow's
+weather, plans and shopping, the holidays and the events of the city
+(Google finds them).
 Notifications that cannot reach Telegram (no internet, the server restarting
 after a power cut) are kept in the database and delivered as one digest,
 with the outages and what happened meanwhile, once the connection is back.

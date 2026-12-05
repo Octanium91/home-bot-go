@@ -27,13 +27,16 @@ type fakeChat struct {
 	// calls, when set, are the tool calls of the first answer (home_now
 	// otherwise).
 	calls []llm.ToolCall
+	// opts are the options of the last request.
+	opts llm.Options
 }
 
 func (f *fakeChat) Name() string  { return f.name }
 func (f *fakeChat) Model() string { return "fake-" + f.name }
-func (f *fakeChat) Chat(_ context.Context, msgs []llm.Message, tools []llm.Tool, _ llm.Options) (*llm.Reply, error) {
+func (f *fakeChat) Chat(_ context.Context, msgs []llm.Message, tools []llm.Tool, opts llm.Options) (*llm.Reply, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.opts = opts
 	if f.err != nil {
 		return nil, f.err
 	}

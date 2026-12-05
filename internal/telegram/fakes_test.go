@@ -139,6 +139,8 @@ func (r *memUsers) Create(_ context.Context, u *domain.User) error {
 	u.Language = u.Lang()
 	u.DigestHour = domain.DefaultDigestHour
 	u.DigestParts = append([]domain.DigestPart(nil), domain.DefaultDigestParts...)
+	u.EveningHour = domain.DefaultEveningHour
+	u.EveningParts = append([]domain.DigestPart(nil), domain.DefaultEveningParts...)
 	r.db.nextUser++
 	u.ID = r.db.nextUser
 	// Registered well before the fixed bot clock (newTestBot: 2026-03-10),
@@ -218,6 +220,17 @@ func (r *memUsers) SetProfile(_ context.Context, id, chatID int64, name, usernam
 
 func (r *memUsers) SetRole(_ context.Context, id int64, role domain.Role) error {
 	return r.member(id, func(u *domain.User) { u.Role = role })
+}
+
+func (r *memUsers) SetEvening(_ context.Context, id int64, on bool, hour int, parts []domain.DigestPart) error {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	u, ok := r.db.users[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	u.EveningEnabled, u.EveningHour, u.EveningParts = on, hour, parts
+	return nil
 }
 
 func (r *memUsers) SetDigest(_ context.Context, id int64, on bool, hour int, parts []domain.DigestPart) error {

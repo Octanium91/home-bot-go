@@ -75,5 +75,9 @@
   "notify.digest.fun": "🎲 {{.Text}}",
   "notify.digest.holidays": "🎉 {{.Text}}",
   "notify.digest.plans": "📅 Сьогодні у нас: {{.Items}}",
-  "notify.digest.shopping": "🛒 Не забути купити: {{.Items}}"
+  "notify.digest.shopping": "🛒 Не забути купити: {{.Items}}",
+  "notify.evening.title": "🌙 Добрий вечір! Завтра {{.Weekday}}, {{.Date}}",
+  "notify.evening.plans": "📅 Завтра у нас: {{.Items}}",
+  "notify.evening.nothing": "На завтра нічого — на добраніч!",
+  "notify.digest.events": "🏙 {{.Text}}"
 }

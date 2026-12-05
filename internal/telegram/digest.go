@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -31,6 +32,7 @@ const adviseTimeout = 2 * time.Minute
 var digestLabels = map[domain.DigestPart]string{
 	domain.DigestTip:      "TIP",
 	domain.DigestHolidays: "HOLIDAYS",
+	domain.DigestEvents:   "EVENTS",
 	domain.DigestFun:      "FUN",
 }
 
@@ -45,9 +47,23 @@ func (b *Bot) Advise(ctx context.Context, home, person *domain.User, lang domain
 	if !ok || len(parts) == 0 {
 		return nil
 	}
+	opts := askOptions
 	if model.Name() == ocr.ReaderOllama {
 		b.gpu.Lock()
 		defer b.gpu.Unlock()
+		// The events of the city need a search on the web, which the home
+		// server has not.
+		kept := parts[:0:0]
+		for _, p := range parts {
+			if p != domain.DigestEvents {
+				kept = append(kept, p)
+			}
+		}
+		if parts = kept; len(parts) == 0 {
+			return nil
+		}
+	} else if slices.Contains(parts, domain.DigestEvents) {
+		opts.Search = true
 	}
 	ctx, cancel := context.WithTimeout(ctx, adviseTimeout)
 	defer cancel()
@@ -56,7 +72,7 @@ func (b *Bot) Advise(ctx context.Context, home, person *domain.User, lang domain
 		{Role: llm.RoleSystem, Content: digestPrompt(lang, parts)},
 		{Role: llm.RoleUser, Content: facts},
 	}
-	reply, err := model.Chat(ctx, msgs, nil, askOptions)
+	reply, err := model.Chat(ctx, msgs, nil, opts)
 	q := &domain.AssistantRequest{
 		UserID: home.ID, ActorID: person.ID, Role: person.Role, Language: lang, AskedAt: start,
 		Question: "[digest] " + joinParts(parts), Provider: model.Name(), Model: model.Model(), Rounds: 1,
@@ -89,26 +105,32 @@ func (b *Bot) Advise(ctx context.Context, home, person *domain.User, lang domain
 // digestLanguages name the languages of the answers.
 var digestLanguages = map[domain.Language]string{domain.LangEN: "English", domain.LangUK: "Ukrainian", domain.LangRU: "Russian"}
 
-// digestPrompt asks for the parts, one line each, in the person's language.
+// digestPrompt asks for the parts, one line each, in the person's language,
+// about the day of the digest (today or tomorrow: the facts say).
 func digestPrompt(lang domain.Language, parts []domain.DigestPart) string {
 	name := digestLanguages[lang]
 	if name == "" {
 		name = "English"
 	}
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "You write a few lines of the morning digest a home's Telegram bot sends to a person of the home. "+
-		"The facts of the home are in the message. Write in %s. Answer only with the lines asked for below, each on its own "+
-		"line and starting with its label; no other text, no Markdown.\n", name)
+	fmt.Fprintf(&sb, "You write a few lines of the digest a home's Telegram bot sends to a person of the home. "+
+		"The facts of the home are in the message, with the day the digest is about (today or tomorrow): everything "+
+		"you write is about that day. Write in %s. Answer only with the lines asked for below, each on its own line and "+
+		"starting with its label; no other text, no Markdown.\n", name)
 	for _, p := range parts {
 		switch p {
 		case domain.DigestTip:
-			sb.WriteString("TIP: one practical sentence for today from the facts: the weather hour by hour (say when rain, " +
-				"snow or strong wind come and go, with the hours), a blackout and the battery. Use only the facts given; " +
-				"do not invent times or numbers.\n")
+			sb.WriteString("TIP: one practical sentence for that day from the facts: the weather hour by hour (say when rain, " +
+				"snow or strong wind come and go, with the hours), the family's plans, a blackout and the battery. Use only " +
+				"the facts given; do not invent times or numbers.\n")
 		case domain.DigestHolidays:
-			sb.WriteString("HOLIDAYS: today's holidays and observances: of the country of the home, international, and the " +
-				"day of the city of the home if it is today; at most three, comma-separated. Only those you are sure fall on " +
-				"exactly this date; if none, or you are not sure, write HOLIDAYS: -\n")
+			sb.WriteString("HOLIDAYS: the holidays and observances of that day: of the country of the home, international, " +
+				"and the day of the city of the home if it is that day; at most three, comma-separated. Only those you are " +
+				"sure fall on exactly that date; if none, or you are not sure, write HOLIDAYS: -\n")
+		case domain.DigestEvents:
+			sb.WriteString("EVENTS: public events in the city of the home on that date that you find with Google Search: " +
+				"concerts, performances, fairs, exhibitions, city celebrations; at most three, each with its time and place " +
+				"when known, separated by \"; \". Only events you found for exactly that date in that city; if none, write EVENTS: -\n")
 		case domain.DigestFun:
 			sb.WriteString("FUN: one short interesting fact or a light joke for the family, at most two sentences; " +
 				"nothing about politics, war or blackouts.\n")
@@ -147,93 +169,135 @@ func joinParts(parts []domain.DigestPart) string {
 
 // --- the person's settings ---------------------------------------------------
 
-// digestHours are the hours offered for the digest.
-var digestHours = []int{6, 7, 8, 9, 10, 11, 12}
-
-// digestButton names the state of the caller's digest on the button of the
-// personal settings.
-func (b *Bot) digestButton(c *call) string {
-	state := b.t(c.lang, "bot.me.digest_off")
-	if c.actor.DigestEnabled {
-		state = fmt.Sprintf("%d:00", c.actor.DigestHour)
-	}
-	return b.t(c.lang, "bot.me.btn_digest", map[string]any{"State": state})
+// digestSide is the morning digest or the evening one in the settings.
+type digestSide struct {
+	// open is the callback of its screen, prefix that of its buttons
+	// ("me:dg:..." / "me:eg:...").
+	open, prefix string
+	// keys of its strings: the button, the title, the toggle.
+	btnKey, titleKey, toggleKey string
+	hours                       []int
+	all                         []domain.DigestPart
+	on                          func(*domain.User) bool
+	hour                        func(*domain.User) int
+	parts                       func(*domain.User) []domain.DigestPart
+	set                         func(b *Bot, ctx context.Context, u *domain.User, on bool, hour int, parts []domain.DigestPart) error
 }
 
-// digestMenu renders the caller's digest: on or off, the hour, the parts.
-func (b *Bot) digestMenu(ctx context.Context, c *call) (string, *models.InlineKeyboardMarkup) {
+var (
+	morningSide = digestSide{open: "digest", prefix: "dg", btnKey: "bot.me.btn_digest", titleKey: "bot.me.digest_title",
+		toggleKey: "bot.me.btn_digest_toggle", hours: []int{6, 7, 8, 9, 10, 11, 12}, all: domain.DigestParts,
+		on: func(u *domain.User) bool { return u.DigestEnabled }, hour: func(u *domain.User) int { return u.DigestHour },
+		parts: func(u *domain.User) []domain.DigestPart { return u.DigestParts },
+		set: func(b *Bot, ctx context.Context, u *domain.User, on bool, hour int, parts []domain.DigestPart) error {
+			return b.deps.Home.SetDigest(ctx, u, on, hour, parts)
+		}}
+	eveningSide = digestSide{open: "evening", prefix: "eg", btnKey: "bot.me.btn_evening", titleKey: "bot.me.evening_title",
+		toggleKey: "bot.me.btn_evening_toggle", hours: []int{18, 19, 20, 21, 22, 23}, all: domain.EveningParts,
+		on: func(u *domain.User) bool { return u.EveningEnabled }, hour: func(u *domain.User) int { return u.EveningHour },
+		parts: func(u *domain.User) []domain.DigestPart { return u.EveningParts },
+		set: func(b *Bot, ctx context.Context, u *domain.User, on bool, hour int, parts []domain.DigestPart) error {
+			return b.deps.Home.SetEvening(ctx, u, on, hour, parts)
+		}}
+)
+
+// has tells whether the side of the person has the part.
+func (d digestSide) has(u *domain.User, p domain.DigestPart) bool {
+	return slices.Contains(d.parts(u), p)
+}
+
+// digestButton names the state of a digest of the caller on the button of
+// the personal settings.
+func (b *Bot) digestButton(c *call, d digestSide) string {
+	state := b.t(c.lang, "bot.me.digest_off")
+	if d.on(c.actor) {
+		state = fmt.Sprintf("%d:00", d.hour(c.actor))
+	}
+	return b.t(c.lang, d.btnKey, map[string]any{"State": state})
+}
+
+// digestMenu renders a digest of the caller: on or off, the hour, the parts.
+func (b *Bot) digestMenu(ctx context.Context, c *call, d digestSide) (string, *models.InlineKeyboardMarkup) {
 	lang, u := c.lang, c.actor
 	state := b.t(lang, "bot.me.digest_off_state")
-	if u.DigestEnabled {
+	if d.on(u) {
 		state = b.t(lang, "bot.me.digest_on_state")
 	}
-	text := b.t(lang, "bot.me.digest_title", map[string]any{"State": state, "Hour": u.DigestHour})
+	text := b.t(lang, d.titleKey, map[string]any{"State": state, "Hour": d.hour(u)})
 	var notes []string
-	if u.DigestHas(domain.DigestWeather) {
+	if d.has(u, domain.DigestWeather) {
 		if l, err := b.deps.Home.Location(ctx, c.home.ID); err != nil || strings.TrimSpace(l.City) == "" {
 			notes = append(notes, b.t(lang, "bot.me.digest_no_city"))
 		}
 	}
 	ai := false
-	for _, p := range u.DigestParts {
+	for _, p := range d.parts(u) {
 		ai = ai || p.AI()
 	}
 	if ai {
 		if s, err := b.deps.Home.Settings(ctx, c.home.ID); err == nil {
-			if _, ok := b.assistantModel(s); !ok {
+			if m, ok := b.assistantModel(s); !ok {
 				notes = append(notes, b.t(lang, "bot.me.digest_ai_note"))
+			} else if d.has(u, domain.DigestEvents) && m.Name() == ocr.ReaderOllama {
+				notes = append(notes, b.t(lang, "bot.me.digest_events_note"))
 			}
 		}
 	}
 	if len(notes) > 0 {
 		text += "\n\n" + strings.Join(notes, "\n")
 	}
+	p := cbMe + d.prefix + ":"
 	rows := [][]models.InlineKeyboardButton{
-		row(toggleButton(u.DigestEnabled, b.t(lang, "bot.me.btn_digest_toggle"), cbMe+"dg:on"),
-			btn(b.t(lang, "bot.me.btn_digest_hour", map[string]any{"Hour": u.DigestHour}), cbMe+"dg:hours")),
+		row(toggleButton(d.on(u), b.t(lang, d.toggleKey), p+"on"),
+			btn(b.t(lang, "bot.me.btn_digest_hour", map[string]any{"Hour": d.hour(u)}), p+"hours")),
 	}
-	for _, p := range domain.DigestParts {
-		if p == domain.DigestToday && !u.Role.Records() {
+	for _, x := range d.all {
+		if x == domain.DigestToday && !u.Role.Records() {
 			continue // nothing is due today for whoever does not record
 		}
-		rows = append(rows, row(toggleButton(u.DigestHas(p), b.t(lang, "bot.me.part."+string(p)), cbMe+"dg:p:"+string(p))))
+		rows = append(rows, row(toggleButton(d.has(u, x), b.t(lang, "bot.me.part."+string(x)), p+"p:"+string(x))))
 	}
 	rows = append(rows, b.backRow(lang, cbMe+"menu"))
 	return text, keyboard(rows...)
 }
 
-// digestHourMenu offers the hours.
-func (b *Bot) digestHourMenu(c *call) (string, *models.InlineKeyboardMarkup) {
+// digestHourMenu offers the hours of a digest.
+func (b *Bot) digestHourMenu(c *call, d digestSide) (string, *models.InlineKeyboardMarkup) {
 	var r []models.InlineKeyboardButton
-	for _, h := range digestHours {
+	for _, h := range d.hours {
 		label := fmt.Sprintf("%d:00", h)
-		if h == c.actor.DigestHour {
+		if h == d.hour(c.actor) {
 			label = markOn + " " + label
 		}
-		r = append(r, btn(label, cbMe+"dg:h:"+strconv.Itoa(h)))
+		r = append(r, btn(label, cbMe+d.prefix+":h:"+strconv.Itoa(h)))
 	}
-	return b.t(c.lang, "bot.me.digest_hour_title"), keyboard(r[:4], r[4:], b.backRow(c.lang, cbMe+"digest"))
+	half := (len(r) + 1) / 2
+	return b.t(c.lang, "bot.me.digest_hour_title"), keyboard(r[:half], r[half:], b.backRow(c.lang, cbMe+d.open))
 }
 
-// cbDigest handles "me:digest" and "me:dg:<on|hours|h:<hour>|p:<part>>".
+// cbDigest handles "me:digest" / "me:evening" and "me:<dg|eg>:<on|hours|h:<hour>|p:<part>>".
 func (b *Bot) cbDigest(ctx context.Context, c *call, parts []string) {
 	lang, u := c.lang, c.actor
+	d := morningSide
+	if parts[0] == "evening" || parts[0] == "eg" {
+		d = eveningSide
+	}
 	show := func(toast string) {
-		text, kb := b.digestMenu(ctx, c)
+		text, kb := b.digestMenu(ctx, c, d)
 		b.answer(ctx, c, toast, false)
 		b.edit(ctx, c, text, kb)
 	}
-	if parts[0] == "digest" {
+	if parts[0] == d.open {
 		show("")
 		return
 	}
-	enabled, hour := u.DigestEnabled, u.DigestHour
-	chosen := append([]domain.DigestPart(nil), u.DigestParts...)
+	enabled, hour := d.on(u), d.hour(u)
+	chosen := append([]domain.DigestPart(nil), d.parts(u)...)
 	switch part(parts, 1) {
 	case "on":
 		enabled = !enabled
 	case "hours":
-		text, kb := b.digestHourMenu(c)
+		text, kb := b.digestHourMenu(c, d)
 		b.answer(ctx, c, "", false)
 		b.edit(ctx, c, text, kb)
 		return
@@ -245,21 +309,21 @@ func (b *Bot) cbDigest(ctx context.Context, c *call, parts []string) {
 		}
 		hour = h
 	case "p":
-		p := domain.DigestPart(part(parts, 2))
-		if u.DigestHas(p) {
+		x := domain.DigestPart(part(parts, 2))
+		if d.has(u, x) {
 			kept := chosen[:0]
-			for _, x := range chosen {
-				if x != p {
-					kept = append(kept, x)
+			for _, y := range chosen {
+				if y != x {
+					kept = append(kept, y)
 				}
 			}
 			chosen = kept
 		} else {
 			// In the order the digest tells them.
 			var ordered []domain.DigestPart
-			for _, x := range domain.DigestParts {
-				if x == p || u.DigestHas(x) {
-					ordered = append(ordered, x)
+			for _, y := range d.all {
+				if y == x || d.has(u, y) {
+					ordered = append(ordered, y)
 				}
 			}
 			chosen = ordered
@@ -268,10 +332,10 @@ func (b *Bot) cbDigest(ctx context.Context, c *call, parts []string) {
 		b.answer(ctx, c, b.t(lang, "core.invalid_choice"), false)
 		return
 	}
-	if err := b.deps.Home.SetDigest(ctx, u, enabled, hour, chosen); err != nil {
+	if err := d.set(b, ctx, u, enabled, hour, chosen); err != nil {
 		b.reportError(ctx, c, err)
 		return
 	}
-	b.log.Info("telegram: digest set", "user", u.ID, "enabled", enabled, "hour", hour, "parts", joinParts(chosen))
+	b.log.Info("telegram: digest set", "user", u.ID, "kind", d.open, "enabled", enabled, "hour", hour, "parts", joinParts(chosen))
 	show(b.t(lang, "bot.settings.saved"))
 }

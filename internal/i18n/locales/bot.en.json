@@ -513,5 +513,10 @@
   "bot.menu.lists": "📝 Lists",
   "bot.help.line.lists": "📝 Lists — plans with a date (guests, birthdays), notes and the shopping list; the digest reminds of them",
   "bot.me.part.plans": "📅 Plans of the day",
-  "bot.me.part.shopping": "🛒 What to buy"
+  "bot.me.part.shopping": "🛒 What to buy",
+  "bot.me.btn_evening": "🌙 Evening digest: {{.State}}",
+  "bot.me.evening_title": "🌙 Evening digest\nEvery evening at the hour you choose, what tomorrow brings: the parts ticked below.\n\nState: {{.State}}\nHour: {{.Hour}}:00",
+  "bot.me.btn_evening_toggle": "🌙 Digest",
+  "bot.me.part.events": "🏙 Events in the city (AI)",
+  "bot.me.digest_events_note": "🏙 The events of the city are found by Google (Gemini) only: with the home server this part does not come."
 }
