@@ -25,7 +25,7 @@ devices) is recorded in an event journal kept for 1 to 24 months (3 by
 default, `/settings`), for later analysis of how stable the grid and the
 connection were.
 
-* Go 1.27.4 · PostgreSQL 18.6 · Alpine-only Docker images
+* Go 1.27.4 · PostgreSQL 18.7 · Alpine-only Docker images
 * Languages: English (default), Ukrainian, Russian
 
 ## Quick start
@@ -221,7 +221,7 @@ makes, a restart of the container, the database down at start-up (only the
 owner told, the bot back by itself), and the web panel switched off. `E2E_KEEP=1` leaves the stack (`homebot-e2e`) running.
 
 CI (`.github/workflows/ci.yml`) runs `make lint` (gofmt, vet) and every
-test with the race detector against a `postgres:18.6-alpine` service, the
+test with the race detector against a `postgres:18.7-alpine` service, the
 integration tests included, and the end-to-end test as a job of its own. Go sources are LF in every checkout
 (`.gitattributes`), so `gofmt -l` works on Windows too. Name a migration by
 what it does (`00010_clock_jump.sql`), not by the work that brought it.

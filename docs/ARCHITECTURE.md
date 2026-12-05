@@ -4,9 +4,9 @@ Telegram bot that manages household finance routines (rent, utility meters and
 bills, reports) and monitors solar/hybrid inverters on the local network.
 
 * **Language:** Go 1.27.4 (`go.mod` pins the toolchain).
-* **Database:** PostgreSQL 18.6 (`postgres:18.6-alpine`).
+* **Database:** PostgreSQL 18.7 (`postgres:18.7-alpine`).
 * **Containers:** Alpine images only (`golang:1.27.4-alpine` build stage,
-  `alpine:3.23` runtime, `postgres:18.6-alpine`).
+  `alpine:3.25` runtime, `postgres:18.7-alpine`).
 * **OCR (optional):** a local Ollama vision model first, Google Gemini
   second, each switched on per home (§6).
 
@@ -55,7 +55,7 @@ Dependency rule: arrows only point downwards. `domain` imports nothing from
 the project; every other package may import `domain`, `i18n`, `fsm`, `config`,
 `journal` (which imports only `domain`) and `llm` (which imports nothing).
 
-## 2. Database schema (PostgreSQL 18.6)
+## 2. Database schema (PostgreSQL 18.7)
 
 See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 
