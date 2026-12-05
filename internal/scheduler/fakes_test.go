@@ -48,6 +48,9 @@ func (f *fakeUsers) SetProfile(context.Context, int64, int64, string, string) er
 }
 func (f *fakeUsers) SetRole(context.Context, int64, domain.Role) error { return errNotImplemented }
 func (f *fakeUsers) SetBlocked(context.Context, int64, bool) error     { return errNotImplemented }
+func (f *fakeUsers) SetEvening(context.Context, int64, bool, int, []domain.DigestPart) error {
+	return errNotImplemented
+}
 func (f *fakeUsers) SetDigest(context.Context, int64, bool, int, []domain.DigestPart) error {
 	return errNotImplemented
 }

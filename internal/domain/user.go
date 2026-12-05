@@ -47,8 +47,13 @@ type User struct {
 	DigestEnabled bool
 	DigestHour    int
 	DigestParts   []DigestPart
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	// EveningEnabled sends the person an evening digest about tomorrow at
+	// EveningHour with the parts they chose (EveningParts).
+	EveningEnabled bool
+	EveningHour    int
+	EveningParts   []DigestPart
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
 
 // Home is the id of the home the user belongs to: the superuser's own id.
@@ -184,9 +189,12 @@ type AssistantSettings struct {
 	Model    string
 }
 
-// DefaultDigestHour is the hour of the morning digest until the person
-// picks another.
-const DefaultDigestHour = 10
+// DefaultDigestHour and DefaultEveningHour are the hours of the digests
+// until the person picks others.
+const (
+	DefaultDigestHour  = 10
+	DefaultEveningHour = 21
+)
 
 // DigestPart is a part of the morning digest.
 type DigestPart string
@@ -203,6 +211,9 @@ const (
 	DigestTip      DigestPart = "tip"
 	DigestHolidays DigestPart = "holidays"
 	DigestFun      DigestPart = "fun"
+	// DigestEvents are the public events of the city of the home that day
+	// (concerts, fairs, celebrations), found by the model on the web.
+	DigestEvents DigestPart = "events"
 	// DigestPlans and DigestShopping tell the home's lists: the plans of
 	// the day (the person's own too) and what is still to buy.
 	DigestPlans    DigestPart = "plans"
@@ -211,18 +222,31 @@ const (
 
 // AI tells the parts a language model writes.
 func (p DigestPart) AI() bool {
-	return p == DigestTip || p == DigestHolidays || p == DigestFun
+	return p == DigestTip || p == DigestHolidays || p == DigestFun || p == DigestEvents
 }
 
 // DigestParts lists every part; DefaultDigestParts those of a new digest.
 var (
-	DigestParts        = []DigestPart{DigestWeather, DigestPlans, DigestShopping, DigestYesterday, DigestNow, DigestToday, DigestTip, DigestHolidays, DigestFun}
+	DigestParts        = []DigestPart{DigestWeather, DigestPlans, DigestShopping, DigestYesterday, DigestNow, DigestToday, DigestTip, DigestHolidays, DigestEvents, DigestFun}
 	DefaultDigestParts = []DigestPart{DigestWeather, DigestPlans, DigestShopping, DigestYesterday, DigestNow, DigestToday}
+	// EveningParts are the parts of the evening digest, about tomorrow.
+	EveningParts        = []DigestPart{DigestWeather, DigestPlans, DigestShopping, DigestTip, DigestHolidays, DigestEvents, DigestFun}
+	DefaultEveningParts = []DigestPart{DigestWeather, DigestPlans, DigestShopping}
 )
 
 // Valid reports whether p is a known part.
 func (p DigestPart) Valid() bool {
 	for _, x := range DigestParts {
+		if x == p {
+			return true
+		}
+	}
+	return false
+}
+
+// EveningHas reports whether the person's evening digest has the part.
+func (u *User) EveningHas(p DigestPart) bool {
+	for _, x := range u.EveningParts {
 		if x == p {
 			return true
 		}

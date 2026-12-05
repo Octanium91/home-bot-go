@@ -14,6 +14,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -79,9 +80,13 @@ type Client struct {
 }
 
 type cached struct {
-	f  *Forecast
-	at time.Time
+	days []*Forecast
+	at   time.Time
 }
+
+// forecastDays is how many days a forecast asks for: today and tomorrow
+// (the evening digest).
+const forecastDays = 2
 
 // New creates a client of the public Open-Meteo endpoints.
 func New() *Client {
@@ -102,6 +107,15 @@ func (c *Client) WithURLs(geo, forecast string) *Client {
 // Today returns today's forecast for the city. The day is the place's own
 // (timezone=auto).
 func (c *Client) Today(ctx context.Context, city string) (*Forecast, error) {
+	return c.Day(ctx, city, 0)
+}
+
+// Day returns the forecast of today (offset 0) or tomorrow (1) for the
+// city.
+func (c *Client) Day(ctx context.Context, city string, offset int) (*Forecast, error) {
+	if offset < 0 || offset >= forecastDays {
+		return nil, fmt.Errorf("weather: no forecast %d days ahead", offset)
+	}
 	city = strings.TrimSpace(city)
 	if city == "" {
 		return nil, ErrUnknownCity
@@ -112,21 +126,24 @@ func (c *Client) Today(ctx context.Context, city string) (*Forecast, error) {
 	}
 	key := fmt.Sprintf("%.3f,%.3f", place.Lat, place.Lon)
 	c.mu.Lock()
-	if hit, ok := c.forecasts[key]; ok && c.now().Sub(hit.at) < forecastTTL {
+	if hit, ok := c.forecasts[key]; ok && c.now().Sub(hit.at) < forecastTTL && offset < len(hit.days) {
 		c.mu.Unlock()
-		f := *hit.f
+		f := *hit.days[offset]
 		f.Place = place
 		return &f, nil
 	}
 	c.mu.Unlock()
-	f, err := c.forecast(ctx, place)
+	days, err := c.forecast(ctx, place)
 	if err != nil {
 		return nil, err
 	}
 	c.mu.Lock()
-	c.forecasts[key] = cached{f: f, at: c.now()}
+	c.forecasts[key] = cached{days: days, at: c.now()}
 	c.mu.Unlock()
-	return f, nil
+	if offset >= len(days) {
+		return nil, fmt.Errorf("weather: no forecast %d days ahead", offset)
+	}
+	return days[offset], nil
 }
 
 // geoLanguages are the languages a city name is looked up in, in turn:
@@ -197,8 +214,8 @@ func normalize(s string) string {
 	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(s)), "ё", "е")
 }
 
-// forecast asks for today's weather at a place.
-func (c *Client) forecast(ctx context.Context, p Place) (*Forecast, error) {
+// forecast asks for the weather of today and tomorrow at a place.
+func (c *Client) forecast(ctx context.Context, p Place) ([]*Forecast, error) {
 	q := url.Values{
 		"latitude":        {fmt.Sprintf("%.4f", p.Lat)},
 		"longitude":       {fmt.Sprintf("%.4f", p.Lon)},
@@ -206,7 +223,7 @@ func (c *Client) forecast(ctx context.Context, p Place) (*Forecast, error) {
 		"current":         {"temperature_2m,weather_code"},
 		"hourly":          {"temperature_2m,precipitation_probability,weather_code"},
 		"timezone":        {"auto"},
-		"forecast_days":   {"1"},
+		"forecast_days":   {strconv.Itoa(forecastDays)},
 		"wind_speed_unit": {"ms"},
 	}
 	var body struct {
@@ -221,6 +238,7 @@ func (c *Client) forecast(ctx context.Context, p Place) (*Forecast, error) {
 			Code   []*float64 `json:"weather_code"`
 		} `json:"hourly"`
 		Daily struct {
+			Time   []string   `json:"time"`
 			Code   []*float64 `json:"weather_code"`
 			Max    []*float64 `json:"temperature_2m_max"`
 			Min    []*float64 `json:"temperature_2m_min"`
@@ -231,50 +249,58 @@ func (c *Client) forecast(ctx context.Context, p Place) (*Forecast, error) {
 	if err := c.get(ctx, c.forecastURL+"?"+q.Encode(), &body); err != nil {
 		return nil, fmt.Errorf("weather: forecast: %w", err)
 	}
-	first := func(v []*float64) float64 {
-		if len(v) == 0 || v[0] == nil {
-			return math.NaN()
-		}
-		return *v[0]
-	}
-	d := body.Daily
-	f := &Forecast{Place: p, Code: int(first(d.Code)), TempMinC: first(d.Min), TempMaxC: first(d.Max),
-		WindMaxMS: first(d.Wind), NowTempC: body.Current.Temp, NowCode: body.Current.Code}
-	if v := first(d.Precip); !math.IsNaN(v) {
-		f.PrecipitationPct = int(math.Round(v))
-	}
-	if math.IsNaN(f.TempMinC) || math.IsNaN(f.TempMaxC) {
-		return nil, errors.New("weather: forecast: no temperatures for today")
-	}
-	if math.IsNaN(first(d.Code)) {
-		f.Code = f.NowCode
-	}
-	h := body.Hourly
 	at := func(v []*float64, i int) (float64, bool) {
 		if i >= len(v) || v[i] == nil {
 			return 0, false
 		}
 		return *v[i], true
 	}
-	for i, ts := range h.Time {
-		t, err := time.Parse("2006-01-02T15:04", ts)
-		if err != nil {
-			continue
+	d, h := body.Daily, body.Hourly
+	var days []*Forecast
+	for n := 0; n < len(d.Time) && n < forecastDays; n++ {
+		f := &Forecast{Place: p, NowTempC: body.Current.Temp, NowCode: body.Current.Code, Code: body.Current.Code}
+		lo, okLo := at(d.Min, n)
+		hi, okHi := at(d.Max, n)
+		if !okLo || !okHi {
+			break
 		}
-		temp, ok := at(h.Temp, i)
-		if !ok {
-			continue
+		f.TempMinC, f.TempMaxC = lo, hi
+		if v, ok := at(d.Code, n); ok {
+			f.Code = int(v)
 		}
-		hr := Hour{Hour: t.Hour(), TempC: temp}
-		if v, ok := at(h.Precip, i); ok {
-			hr.PrecipitationPct = int(math.Round(v))
+		if v, ok := at(d.Wind, n); ok {
+			f.WindMaxMS = v
 		}
-		if v, ok := at(h.Code, i); ok {
-			hr.Code = int(v)
+		if v, ok := at(d.Precip, n); ok {
+			f.PrecipitationPct = int(math.Round(v))
 		}
-		f.Hours = append(f.Hours, hr)
+		for i, ts := range h.Time {
+			if !strings.HasPrefix(ts, d.Time[n]) {
+				continue
+			}
+			t, err := time.Parse("2006-01-02T15:04", ts)
+			if err != nil {
+				continue
+			}
+			temp, ok := at(h.Temp, i)
+			if !ok {
+				continue
+			}
+			hr := Hour{Hour: t.Hour(), TempC: temp}
+			if v, ok := at(h.Precip, i); ok {
+				hr.PrecipitationPct = int(math.Round(v))
+			}
+			if v, ok := at(h.Code, i); ok {
+				hr.Code = int(v)
+			}
+			f.Hours = append(f.Hours, hr)
+		}
+		days = append(days, f)
 	}
-	return f, nil
+	if len(days) == 0 {
+		return nil, errors.New("weather: forecast: no temperatures for today")
+	}
+	return days, nil
 }
 
 // get fetches a JSON document.

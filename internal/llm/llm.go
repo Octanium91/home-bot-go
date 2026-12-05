@@ -72,6 +72,9 @@ type Options struct {
 	// (Gemini's thinkingLevel: "minimal", "low", "medium", "high"); ""
 	// leaves the model's default. Ollama never thinks (think: false).
 	Thinking string
+	// Search lets the model look things up on the web (Gemini's Google
+	// Search grounding); a model without it ignores it.
+	Search bool
 }
 
 // Usage counts the tokens of one request.

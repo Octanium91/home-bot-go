@@ -34,15 +34,16 @@ func TestToday(t *testing.T) {
 	}, func(w http.ResponseWriter, r *http.Request) {
 		fcCalls.Add(1)
 		q := r.URL.Query()
-		if q.Get("latitude") != "50.4501" || q.Get("timezone") != "auto" || q.Get("wind_speed_unit") != "ms" || q.Get("forecast_days") != "1" {
+		if q.Get("latitude") != "50.4501" || q.Get("timezone") != "auto" || q.Get("wind_speed_unit") != "ms" || q.Get("forecast_days") != "2" {
 			t.Errorf("forecast query = %v", q)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"current": map[string]any{"temperature_2m": -1.4, "weather_code": 3},
 			"hourly": map[string]any{"time": []any{"2026-12-05T00:00", "2026-12-05T13:00"}, "temperature_2m": []any{-3.1, 0.8},
 				"precipitation_probability": []any{10, 70}, "weather_code": []any{3, 71}},
-			"daily": map[string]any{"weather_code": []any{71}, "temperature_2m_max": []any{1.2}, "temperature_2m_min": []any{-3.6},
-				"precipitation_probability_max": []any{65}, "wind_speed_10m_max": []any{7.3}},
+			"daily": map[string]any{"time": []any{"2026-12-05", "2026-12-06"}, "weather_code": []any{71, 0},
+				"temperature_2m_max": []any{1.2, 4}, "temperature_2m_min": []any{-3.6, -1},
+				"precipitation_probability_max": []any{65, 5}, "wind_speed_10m_max": []any{7.3, 2}},
 		})
 	})
 	now := time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC)
@@ -104,7 +105,7 @@ func TestLookupPrefersTheExactName(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"results": res})
 	}, func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"daily": map[string]any{"weather_code": []any{0},
+		_ = json.NewEncoder(w).Encode(map[string]any{"daily": map[string]any{"time": []any{"2026-12-05"}, "weather_code": []any{0},
 			"temperature_2m_max": []any{1}, "temperature_2m_min": []any{0}}})
 	})
 	f, err := c.Today(context.Background(), "Березань")
@@ -121,7 +122,7 @@ func TestLookupPrefersTheExactName(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"results": res})
 	}, func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"daily": map[string]any{"weather_code": []any{0},
+		_ = json.NewEncoder(w).Encode(map[string]any{"daily": map[string]any{"time": []any{"2026-12-05"}, "weather_code": []any{0},
 			"temperature_2m_max": []any{1}, "temperature_2m_min": []any{0}}})
 	})
 	if f, err := c.Today(context.Background(), "Abc"); err != nil || f.Place.Lat != 2 {
@@ -135,5 +136,25 @@ func TestKind(t *testing.T) {
 		if got, _ := Kind(code); got != want {
 			t.Errorf("Kind(%d) = %s, want %s", code, got, want)
 		}
+	}
+}
+
+func TestTomorrow(t *testing.T) {
+	c := servers(t, func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"results": []any{map[string]any{"name": "X", "latitude": 1, "longitude": 2}}})
+	}, func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"hourly": map[string]any{"time": []any{"2026-12-05T13:00", "2026-12-06T13:00"}, "temperature_2m": []any{1, 7},
+				"precipitation_probability": []any{0, 90}, "weather_code": []any{0, 63}},
+			"daily": map[string]any{"time": []any{"2026-12-05", "2026-12-06"}, "weather_code": []any{0, 63},
+				"temperature_2m_max": []any{2, 8}, "temperature_2m_min": []any{-1, 3}},
+		})
+	})
+	f, err := c.Day(context.Background(), "X", 1)
+	if err != nil || f.Code != 63 || f.TempMaxC != 8 || len(f.Hours) != 1 || f.Hours[0].PrecipitationPct != 90 {
+		t.Errorf("tomorrow = %+v, %v", f, err)
+	}
+	if _, err := c.Day(context.Background(), "X", 2); err == nil {
+		t.Error("a forecast 2 days ahead")
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -107,6 +108,24 @@ func (h *Home) SetDigest(ctx context.Context, user *domain.User, enabled bool, h
 		return fmt.Errorf("set the digest of user %d: %w", user.ID, err)
 	}
 	user.DigestEnabled, user.DigestHour, user.DigestParts = enabled, hour, parts
+	return nil
+}
+
+// SetEvening switches the evening digest of user and sets its hour and
+// parts (domain.EveningParts).
+func (h *Home) SetEvening(ctx context.Context, user *domain.User, enabled bool, hour int, parts []domain.DigestPart) error {
+	if hour < 0 || hour > 23 {
+		return invalid(ReasonNotifyHour)
+	}
+	for _, p := range parts {
+		if !slices.Contains(domain.EveningParts, p) {
+			return invalid(ReasonDigestPart)
+		}
+	}
+	if err := h.repos.Users.SetEvening(ctx, user.ID, enabled, hour, parts); err != nil {
+		return fmt.Errorf("set the evening digest of user %d: %w", user.ID, err)
+	}
+	user.EveningEnabled, user.EveningHour, user.EveningParts = enabled, hour, parts
 	return nil
 }
 

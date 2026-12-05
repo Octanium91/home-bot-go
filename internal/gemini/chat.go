@@ -65,7 +65,7 @@ type thinkingConfig struct {
 type chatRequest struct {
 	SystemInstruction *chatContent         `json:"systemInstruction,omitempty"`
 	Contents          []chatContent        `json:"contents"`
-	Tools             []chatTools          `json:"tools,omitempty"`
+	Tools             []any                `json:"tools,omitempty"`
 	GenerationConfig  chatGenerationConfig `json:"generationConfig"`
 }
 
@@ -136,7 +136,10 @@ func (c *Client) Chat(ctx context.Context, messages []llm.Message, tools []llm.T
 		for _, t := range tools {
 			decls = append(decls, functionDeclaration{Name: t.Name, Description: t.Description, Parameters: t.Parameters})
 		}
-		req.Tools = []chatTools{{FunctionDeclarations: decls}}
+		req.Tools = append(req.Tools, chatTools{FunctionDeclarations: decls})
+	}
+	if opts.Search {
+		req.Tools = append(req.Tools, map[string]any{"google_search": map[string]any{}})
 	}
 
 	status, data, err := c.do(ctx, "chat", http.MethodPost, c.modelPath()+":generateContent", req)

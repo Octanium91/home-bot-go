@@ -47,9 +47,13 @@ func (f fakeStates) Get(context.Context, int64) (*domain.InverterState, error) {
 	return st, nil
 }
 
-type fakeWeather struct{ calls int }
+type fakeWeather struct {
+	calls   int
+	offsets []int
+}
 
-func (w *fakeWeather) Today(_ context.Context, city string) (*weather.Forecast, error) {
+func (w *fakeWeather) Day(_ context.Context, city string, offset int) (*weather.Forecast, error) {
+	w.offsets = append(w.offsets, offset)
 	w.calls++
 	return &weather.Forecast{Place: weather.Place{Name: city}, Code: 61, TempMinC: -2.4, TempMaxC: 3.1, PrecipitationPct: 70, WindMaxMS: 6.4,
 		Hours: []weather.Hour{{Hour: 9, TempC: 0}, {Hour: 13, TempC: 2, PrecipitationPct: 80, Code: 61}}}, nil
@@ -196,10 +200,13 @@ func (fakeItems) List(_ context.Context, f domain.ItemFilter) ([]*domain.HomeIte
 	if f.Kind == domain.ItemShopping {
 		return []*domain.HomeItem{{Text: "milk"}, {Text: "bread"}}, nil
 	}
-	if f.From.Day() != 5 || f.To.Day() != 5 {
-		return nil, nil
+	switch f.From.Day() {
+	case 5:
+		return []*domain.HomeItem{{Text: "Guests", Date: f.From, Time: 18 * 60}, {Text: "Call grandma", Date: f.From, Time: -1}}, nil
+	case 6:
+		return []*domain.HomeItem{{Text: "Movie night", Date: f.From, Time: 19 * 60}}, nil
 	}
-	return []*domain.HomeItem{{Text: "Guests", Date: f.From, Time: 18 * 60}, {Text: "Call grandma", Date: f.From, Time: -1}}, nil
+	return nil, nil
 }
 
 func TestDigestTellsTheLists(t *testing.T) {
@@ -221,7 +228,50 @@ func TestDigestTellsTheLists(t *testing.T) {
 			t.Errorf("digest lacks %q:\n%s", want, text)
 		}
 	}
-	if !strings.Contains(a.facts, "Today's plans of the family: 18:00 Guests; Call grandma.") {
+	if !strings.Contains(a.facts, "The family's plans that day: 18:00 Guests; Call grandma.") {
 		t.Errorf("the tip's facts lack the plans:\n%s", a.facts)
+	}
+}
+
+func TestEveningDigestIsAboutTomorrow(t *testing.T) {
+	f, w, a := digestFixture(t)
+	f.sched.repos.Items = fakeItems{}
+	for _, u := range f.users.users {
+		u.DigestEnabled = false
+	}
+	owner := f.users.users[0]
+	owner.EveningEnabled, owner.EveningHour = true, 21
+	owner.EveningParts = []domain.DigestPart{domain.DigestWeather, domain.DigestPlans, domain.DigestShopping, domain.DigestHolidays}
+	ctx := context.Background()
+	for _, h := range []int{20, 21, 22} {
+		if err := f.sched.RunOnce(ctx, at(t, "Europe/Kyiv", 2026, 12, 5, h, 5)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var evening []sentMsg
+	for _, m := range f.notifier.messages() {
+		if strings.Contains(m.Text, "Good evening") {
+			evening = append(evening, m)
+		}
+	}
+	if len(evening) != 1 || len(f.digests()) != 0 {
+		t.Fatalf("evening digests %d, morning %d", len(evening), len(f.digests()))
+	}
+	text := evening[0].Text
+	for _, want := range []string{"🌙 Good evening! Tomorrow is Sunday, ", "Kyiv: −2…+3 °C", "📅 Tomorrow: 19:00 Movie night",
+		"🛒 Don't forget to buy: milk, bread", "🎉 St. Nicholas Day"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("evening digest lacks %q:\n%s", want, text)
+		}
+	}
+	// No power of yesterday or now, nothing due today, in the evening.
+	if strings.Contains(text, "Yesterday") || strings.Contains(text, "Now") || strings.Contains(text, "rent") {
+		t.Errorf("evening digest tells today's things:\n%s", text)
+	}
+	if len(w.offsets) != 1 || w.offsets[0] != 1 {
+		t.Errorf("weather asked for %v, want tomorrow", w.offsets)
+	}
+	if !strings.Contains(a.facts, "The digest is about TOMORROW, Sunday 2026-12-06") || !strings.Contains(a.facts, "Movie night") {
+		t.Errorf("facts for the model:\n%s", a.facts)
 	}
 }

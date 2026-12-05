@@ -13,22 +13,58 @@ import (
 	"github.com/Octanium91/home-bot-go/internal/weather"
 )
 
-// digest.go sends the morning digest: each person of the home who switched
-// it on (domain.User.DigestEnabled) gets, at their hour (DigestHour, local
-// to the home), the weather in the city of the home, how the power was
-// yesterday, the power and the battery now, and, for whoever records, what
-// is due today (the rent, the meter readings). It goes out at most once a
-// day (the reminder log, kind "digest", the local date as the stage), and
-// within digestLate of the hour: a bot that was down all morning sends no
-// morning digest at night.
+// digest.go sends the digests: in the morning about today, in the evening
+// about tomorrow. Each person of the home who switched one on gets it at
+// their hour (local to the home) with the parts they chose: the weather in
+// the city of the home, the plans of the day and what is still to buy, and
+// in the morning how the power was yesterday, the power and the battery now
+// and, for whoever records, what is due today (the rent, the meter
+// readings); a tip, the holidays, the events of the city and a fact or a
+// joke written by the assistant's model. Each goes out at most once a day
+// (the reminder log, kind "digest" or "evening", the local date as the
+// stage), and within digestLate of the hour: a bot that was down all
+// morning sends no morning digest at night.
 
 // digestLate is how long after its hour a missed digest still goes out.
 const digestLate = 3 * time.Hour
 
-// Weather tells today's weather in a city (weather.Client).
+// Weather tells the weather of today (offset 0) or tomorrow (1) in a city
+// (weather.Client).
 type Weather interface {
-	Today(ctx context.Context, city string) (*weather.Forecast, error)
+	Day(ctx context.Context, city string, offset int) (*weather.Forecast, error)
 }
+
+// digestKind is the morning digest or the evening one.
+type digestKind struct {
+	log domain.ReminderKind
+	// offset is the day the digest is about: today (0) or tomorrow (1).
+	offset int
+	on     func(*domain.User) bool
+	hour   func(*domain.User) int
+	parts  func(*domain.User) []domain.DigestPart
+}
+
+var (
+	morningDigest = digestKind{log: domain.ReminderDigest, offset: 0,
+		on: func(u *domain.User) bool { return u.DigestEnabled }, hour: func(u *domain.User) int { return u.DigestHour },
+		parts: func(u *domain.User) []domain.DigestPart { return u.DigestParts }}
+	eveningDigest = digestKind{log: domain.ReminderEvening, offset: 1,
+		on: func(u *domain.User) bool { return u.EveningEnabled }, hour: func(u *domain.User) int { return u.EveningHour },
+		parts: func(u *domain.User) []domain.DigestPart { return u.EveningParts }}
+)
+
+// has tells whether person u's digest of this kind has the part.
+func (k digestKind) has(u *domain.User, p domain.DigestPart) bool {
+	for _, x := range k.parts(u) {
+		if x == p {
+			return true
+		}
+	}
+	return false
+}
+
+// evening tells the digest about tomorrow.
+func (k digestKind) evening() bool { return k.offset > 0 }
 
 // SetWeather gives the digest the weather; nil leaves it out.
 func (s *Scheduler) SetWeather(w Weather) { s.weather = w }
@@ -46,14 +82,20 @@ type Advisor interface {
 // them out.
 func (s *Scheduler) SetAdvisor(a Advisor) { s.advisor = a }
 
-// processDigest sends the digests of the home of u that are due at now.
+// processDigest sends the digests of the home of u that are due at now,
+// the morning ones and the evening ones.
 func (s *Scheduler) processDigest(ctx context.Context, u *domain.User, now time.Time) error {
-	loc := u.Location()
-	local := now.In(loc)
 	members, err := s.repos.Users.Members(ctx, u.ID, false)
 	if err != nil {
 		return fmt.Errorf("people of the home: %w", err)
 	}
+	return errors.Join(s.processKind(ctx, u, members, now, morningDigest), s.processKind(ctx, u, members, now, eveningDigest))
+}
+
+// processKind sends the digests of one kind of the home of u due at now.
+func (s *Scheduler) processKind(ctx context.Context, u *domain.User, members []*domain.User, now time.Time, k digestKind) error {
+	loc := u.Location()
+	local := now.In(loc)
 	stage := domain.ReminderStage("day:" + local.Format(time.DateOnly))
 	var (
 		due         []*domain.User
@@ -61,15 +103,15 @@ func (s *Scheduler) processDigest(ctx context.Context, u *domain.User, now time.
 		needWeather bool
 	)
 	for _, m := range members {
-		if !m.Active() || !m.Onboarded || m.ChatID == 0 || !m.DigestEnabled {
+		if !m.Active() || !m.Onboarded || m.ChatID == 0 || !k.on(m) {
 			continue
 		}
-		at := time.Date(local.Year(), local.Month(), local.Day(), m.DigestHour, 0, 0, 0, loc)
+		at := time.Date(local.Year(), local.Month(), local.Day(), k.hour(m), 0, 0, 0, loc)
 		if local.Before(at) || !local.Before(at.Add(digestLate)) {
 			continue
 		}
 		// Already sent today: nothing is read or asked again for it.
-		sent, err := s.repos.ReminderLog.WasSent(ctx, m.ID, domain.ReminderDigest, domain.PeriodOf(local), stage)
+		sent, err := s.repos.ReminderLog.WasSent(ctx, m.ID, k.log, domain.PeriodOf(local), stage)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -78,27 +120,27 @@ func (s *Scheduler) processDigest(ctx context.Context, u *domain.User, now time.
 			continue
 		}
 		due = append(due, m)
-		needWeather = needWeather || m.DigestHas(domain.DigestWeather) || m.DigestHas(domain.DigestTip)
+		needWeather = needWeather || k.has(m, domain.DigestWeather) || k.has(m, domain.DigestTip)
 	}
 	if len(due) == 0 {
 		return errors.Join(errs...)
 	}
-	facts := s.digestFacts(ctx, u, local, needWeather)
+	facts := s.digestFacts(ctx, u, local, needWeather, k)
 	for _, r := range due {
 		var ai []domain.DigestPart
-		for _, p := range r.DigestParts {
+		for _, p := range k.parts(r) {
 			if p.AI() {
 				ai = append(ai, p)
 			}
 		}
-		lists := s.digestLists(ctx, u, r, local)
+		lists := s.digestLists(ctx, u, r, facts.day, k)
 		var written map[domain.DigestPart]string
 		if s.advisor != nil && len(ai) > 0 {
 			written = s.advisor.Advise(ctx, u, r, r.Lang(), facts.brief()+lists.brief(), ai)
 		}
-		text := s.digestText(r, facts, lists, written)
-		if err := s.deliver(ctx, u, r, domain.ReminderDigest, domain.PeriodOf(local), stage, text, nil); err != nil {
-			errs = append(errs, fmt.Errorf("digest to user %d: %w", r.ID, err))
+		text := s.digestText(r, facts, lists, written, k)
+		if err := s.deliver(ctx, u, r, k.log, domain.PeriodOf(local), stage, text, nil); err != nil {
+			errs = append(errs, fmt.Errorf("%s digest to user %d: %w", k.log, r.ID, err))
 		}
 	}
 	return errors.Join(errs...)
@@ -109,24 +151,25 @@ func (s *Scheduler) processDigest(ctx context.Context, u *domain.User, now time.
 type personLists struct {
 	plans    []*domain.HomeItem
 	shopping []*domain.HomeItem
+	evening  bool
 }
 
-// digestLists reads the lists of person r of the home of u for the day of
-// local; nothing without the lists.
-func (s *Scheduler) digestLists(ctx context.Context, u, r *domain.User, local time.Time) personLists {
-	var l personLists
+// digestLists reads the lists of person r of the home of u for day (a
+// local date); nothing without the lists.
+func (s *Scheduler) digestLists(ctx context.Context, u, r *domain.User, day time.Time, k digestKind) personLists {
+	l := personLists{evening: k.evening()}
 	if s.repos.Items == nil {
 		return l
 	}
-	day := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.UTC)
-	if r.DigestHas(domain.DigestPlans) || r.DigestHas(domain.DigestTip) {
-		plans, err := s.repos.Items.List(ctx, domain.ItemFilter{HomeID: u.ID, Viewer: r.ID, Kind: domain.ItemPlan, From: day, To: day})
+	date := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.UTC)
+	if k.has(r, domain.DigestPlans) || k.has(r, domain.DigestTip) {
+		plans, err := s.repos.Items.List(ctx, domain.ItemFilter{HomeID: u.ID, Viewer: r.ID, Kind: domain.ItemPlan, From: date, To: date})
 		if err != nil {
 			s.logger.Warn("scheduler: the plans of the digest", "user_id", r.ID, "err", err)
 		}
 		l.plans = plans
 	}
-	if r.DigestHas(domain.DigestShopping) {
+	if k.has(r, domain.DigestShopping) {
 		shop, err := s.repos.Items.List(ctx, domain.ItemFilter{HomeID: u.ID, Viewer: r.ID, Kind: domain.ItemShopping})
 		if err != nil {
 			s.logger.Warn("scheduler: the shopping list of the digest", "user_id", r.ID, "err", err)
@@ -153,7 +196,7 @@ func (l personLists) brief() string {
 	for i, p := range l.plans {
 		names[i] = planText(p)
 	}
-	return "Today's plans of the family: " + strings.Join(names, "; ") + ".\n"
+	return "The family's plans that day: " + strings.Join(names, "; ") + ".\n"
 }
 
 // maxDigestShopping bounds the entries of the shopping list a digest names.
@@ -162,7 +205,11 @@ const maxDigestShopping = 15
 // digestFacts are what the digests of one home tell, read once for all of
 // its people.
 type digestFacts struct {
-	now       time.Time
+	now time.Time
+	// day is the day the digest is about (local midnight): today or
+	// tomorrow.
+	day       time.Time
+	evening   bool
 	city      string
 	forecast  *weather.Forecast
 	yesterday []inverterDay
@@ -193,19 +240,25 @@ type inverterNow struct {
 
 // digestFacts reads the facts of the home of u (the weather only when
 // needWeather); what cannot be read is left out of the digest (logged).
-func (s *Scheduler) digestFacts(ctx context.Context, u *domain.User, local time.Time, needWeather bool) digestFacts {
-	f := digestFacts{now: local}
+func (s *Scheduler) digestFacts(ctx context.Context, u *domain.User, local time.Time, needWeather bool, k digestKind) digestFacts {
 	loc := local.Location()
+	f := digestFacts{now: local, evening: k.evening(),
+		day: time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc).AddDate(0, 0, k.offset)}
 	if l, err := s.repos.Locations.Get(ctx, u.ID); err == nil {
 		f.city = strings.TrimSpace(l.City)
 	}
 	if f.city != "" && s.weather != nil && needWeather {
-		w, err := s.weather.Today(ctx, f.city)
+		w, err := s.weather.Day(ctx, f.city, k.offset)
 		if err != nil {
 			s.logger.Warn("scheduler: the weather of the digest", "user_id", u.ID, "err", err)
 		} else {
 			f.forecast = w
 		}
+	}
+	if k.evening() {
+		// The evening digest is about tomorrow: no power of yesterday or
+		// now, nothing due today.
+		return f
 	}
 	invs, err := s.repos.Inverters.ListByUser(ctx, u.ID)
 	if err != nil {
@@ -260,13 +313,17 @@ func (s *Scheduler) digestFacts(ctx context.Context, u *domain.User, local time.
 
 // digestText renders the digest for one person, with the parts they chose
 // and what the model wrote of them.
-func (s *Scheduler) digestText(r *domain.User, f digestFacts, l personLists, written map[domain.DigestPart]string) string {
+func (s *Scheduler) digestText(r *domain.User, f digestFacts, l personLists, written map[domain.DigestPart]string, k digestKind) string {
 	lang, role := r.Lang(), r.Role
 	t := func(id string, data ...map[string]any) string { return s.tr.T(lang, id, data...) }
-	lines := []string{t("notify.digest.title", map[string]any{
-		"Weekday": t("notify.weekday_" + strconv.Itoa(int(f.now.Weekday()))), "Date": s.formatDate(lang, f.now)})}
+	area := "notify.digest."
+	if k.evening() {
+		area = "notify.evening."
+	}
+	lines := []string{t(area+"title", map[string]any{
+		"Weekday": t("notify.weekday_" + strconv.Itoa(int(f.day.Weekday()))), "Date": s.formatDate(lang, f.day)})}
 
-	if w := f.forecast; w != nil && r.DigestHas(domain.DigestWeather) {
+	if w := f.forecast; w != nil && k.has(r, domain.DigestWeather) {
 		kind, icon := weather.Kind(w.Code)
 		lines = append(lines, t("notify.digest.weather", map[string]any{
 			"Icon": icon, "City": f.city, "Min": temp(w.TempMinC), "Max": temp(w.TempMaxC),
@@ -274,14 +331,14 @@ func (s *Scheduler) digestText(r *domain.User, f digestFacts, l personLists, wri
 		}))
 	}
 
-	if r.DigestHas(domain.DigestPlans) && len(l.plans) > 0 {
+	if k.has(r, domain.DigestPlans) && len(l.plans) > 0 {
 		names := make([]string, len(l.plans))
 		for i, p := range l.plans {
 			names[i] = planText(p)
 		}
-		lines = append(lines, t("notify.digest.plans", map[string]any{"Items": strings.Join(names, "; ")}))
+		lines = append(lines, t(area+"plans", map[string]any{"Items": strings.Join(names, "; ")}))
 	}
-	if r.DigestHas(domain.DigestShopping) && len(l.shopping) > 0 {
+	if k.has(r, domain.DigestShopping) && len(l.shopping) > 0 {
 		var names []string
 		for i, it := range l.shopping {
 			if i == maxDigestShopping {
@@ -294,7 +351,7 @@ func (s *Scheduler) digestText(r *domain.User, f digestFacts, l personLists, wri
 	}
 
 	for _, y := range f.yesterday {
-		if !r.DigestHas(domain.DigestYesterday) {
+		if !k.has(r, domain.DigestYesterday) {
 			break
 		}
 		d := y.day
@@ -319,7 +376,7 @@ func (s *Scheduler) digestText(r *domain.User, f digestFacts, l personLists, wri
 	}
 
 	for _, n := range f.present {
-		if !r.DigestHas(domain.DigestNow) {
+		if !k.has(r, domain.DigestNow) {
 			break
 		}
 		prefix := ""
@@ -340,7 +397,7 @@ func (s *Scheduler) digestText(r *domain.User, f digestFacts, l personLists, wri
 		}
 	}
 
-	if role.Records() && r.DigestHas(domain.DigestToday) {
+	if role.Records() && k.has(r, domain.DigestToday) {
 		var todo []string
 		switch {
 		case f.rentDue:
@@ -355,13 +412,13 @@ func (s *Scheduler) digestText(r *domain.User, f digestFacts, l personLists, wri
 			lines = append(lines, t("notify.digest.today", map[string]any{"Items": strings.Join(todo, "; ")}))
 		}
 	}
-	for _, p := range []domain.DigestPart{domain.DigestTip, domain.DigestHolidays, domain.DigestFun} {
-		if text := strings.TrimSpace(written[p]); text != "" && r.DigestHas(p) {
+	for _, p := range []domain.DigestPart{domain.DigestTip, domain.DigestHolidays, domain.DigestEvents, domain.DigestFun} {
+		if text := strings.TrimSpace(written[p]); text != "" && k.has(r, p) {
 			lines = append(lines, t("notify.digest."+string(p), map[string]any{"Text": text}))
 		}
 	}
 	if len(lines) == 1 {
-		lines = append(lines, t("notify.digest.nothing"))
+		lines = append(lines, t(area+"nothing"))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -372,16 +429,21 @@ func (s *Scheduler) digestText(r *domain.User, f digestFacts, l personLists, wri
 func (f digestFacts) brief() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Now: %s.\n", f.now.Format("Monday 2006-01-02, 15:04"))
+	if f.evening {
+		fmt.Fprintf(&b, "The digest is about TOMORROW, %s: write everything for that day.\n", f.day.Format("Monday 2006-01-02"))
+	} else {
+		fmt.Fprintf(&b, "The digest is about TODAY, %s.\n", f.day.Format("Monday 2006-01-02"))
+	}
 	if f.city != "" {
 		fmt.Fprintf(&b, "The home is in %s (time zone %s).\n", f.city, f.now.Location())
 	}
 	if w := f.forecast; w != nil {
 		kind, _ := weather.Kind(w.Code)
-		fmt.Fprintf(&b, "Weather in %s today: %s, %.0f to %.0f °C, precipitation up to %d%%, wind up to %.0f m/s.\n",
+		fmt.Fprintf(&b, "Weather in %s that day: %s, %.0f to %.0f °C, precipitation up to %d%%, wind up to %.0f m/s.\n",
 			f.city, strings.ReplaceAll(kind, "_", " "), w.TempMinC, w.TempMaxC, w.PrecipitationPct, w.WindMaxMS)
-		b.WriteString("The rest of the day hour by hour (hour: °C, precipitation %, sky):")
+		b.WriteString("That day hour by hour (hour: °C, precipitation %, sky):")
 		for _, h := range w.Hours {
-			if h.Hour < f.now.Hour() {
+			if !f.evening && h.Hour < f.now.Hour() {
 				continue
 			}
 			k, _ := weather.Kind(h.Code)
