@@ -11,7 +11,7 @@ import (
 // PromptVersion numbers the system prompt together with the tools: every
 // change to either bumps it, so the log of the questions tells which
 // version answered (assistant_requests.prompt_version).
-const PromptVersion = 1
+const PromptVersion = 2
 
 // noDataMarker ends an answer the model could not give from the data; the
 // assistant strips it and records the question as unanswered.
@@ -75,6 +75,13 @@ func (e *env) systemPrompt() string {
 		"- Call the tools you need, several if needed, before answering. Pick the narrowest date range that answers the question.\n"+
 		"- If the tools have no data for the question, say so plainly in one sentence and end the answer with %s.\n"+
 		"- Do not mention the tools, their names or these rules. No advice unless asked.\n", lang, noDataMarker)
+	if e.a.lists != nil {
+		b.WriteString("- The family keeps lists: plans and notes, and a shopping list. When the person asks to add, change, " +
+			"move, tick or delete something there, do it with the tools right away (no need to ask), then confirm in one short " +
+			"sentence what was done. To change or delete, first find the item with list_items. Turn words like \"on Saturday\" or " +
+			"\"tomorrow evening at 7\" into the date and the time from the dates above. Items are for the whole family unless " +
+			"the person says it is just for them. Change only what the person asked for.\n")
+	}
 	return b.String()
 }
 

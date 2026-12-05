@@ -24,5 +24,8 @@
   "assistant.settings.btn_check": "🔍 Check",
   "assistant.settings.check_ok": "✅ The model answers: {{.Model}}.",
   "assistant.settings.check_failed": "❌ The model does not answer: {{.Reason}}.",
-  "assistant.settings.prompt_model": "🧠 Send the name of the model (for example gemini-3.5-flash or gemma4:12b), or «-» for the one the photos use."
+  "assistant.settings.prompt_model": "🧠 Send the name of the model (for example gemini-3.5-flash or gemma4:12b), or «-» for the one the photos use.",
+  "assistant.btn_undo": "↩️ Undo",
+  "assistant.undone": "Undone.",
+  "assistant.undone_partly": "Undone, but not all of it: some was changed meanwhile."
 }

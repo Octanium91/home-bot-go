@@ -182,6 +182,15 @@ func (s *Items) Delete(ctx context.Context, home, actor *domain.User, id int64) 
 	return i, nil
 }
 
+// Put stores an earlier state of an item the actor sees (the undo of a
+// change).
+func (s *Items) Put(ctx context.Context, home, actor *domain.User, i *domain.HomeItem) error {
+	if _, err := s.Get(ctx, home, actor, i.ID); err != nil {
+		return err
+	}
+	return s.repos.Items.Update(ctx, i)
+}
+
 // Restore adds a deleted item back (the undo of Delete).
 func (s *Items) Restore(ctx context.Context, i *domain.HomeItem) error {
 	cp := *i

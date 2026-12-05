@@ -417,6 +417,10 @@ func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *p
 	// months ahead for hours).
 	mon.SetServerTime(serverTime)
 	restart := make(chan struct{}, 1)
+	// The lists, and the assistant that reads and changes them.
+	items := service.NewItems(repos)
+	ast := assistant.New(repos, mon, logger)
+	ast.SetLists(items)
 	bot, err := telegram.New(cfg, telegram.Deps{
 		Repos:         repos,
 		Translator:    tr,
@@ -429,8 +433,8 @@ func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *p
 		Monitor:       mon,
 		Photos:        photos,
 		Readers:       readerFactory{ollamaTimeout: cfg.OllamaTimeout},
-		Assistant:     assistant.New(repos, mon, logger),
-		Items:         service.NewItems(repos),
+		Assistant:     ast,
+		Items:         items,
 		Chats:         readerFactory{ollamaTimeout: cfg.OllamaTimeout},
 		ServerTime:    serverTime,
 		Settings:      store,
