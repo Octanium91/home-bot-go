@@ -1,5 +1,23 @@
 [
   {
+    "id": 21,
+    "date": "2026-12-05",
+    "lines": {
+      "en": [
+        "🔧 Under the hood: Go 1.27.4, PostgreSQL 18.7, Alpine 3.25.",
+        "Updated libraries: Telegram 1.31 (Bot API 10.5), the database driver pgx 5.13 (a security fix), goose 3.30, go-i18n 2.7."
+      ],
+      "uk": [
+        "🔧 Під капотом: Go 1.27.4, PostgreSQL 18.7, Alpine 3.25.",
+        "Оновлено бібліотеки: Telegram 1.31 (Bot API 10.5), драйвер бази pgx 5.13 (виправлення безпеки), goose 3.30, go-i18n 2.7."
+      ],
+      "ru": [
+        "🔧 Под капотом: Go 1.27.4, PostgreSQL 18.7, Alpine 3.25.",
+        "Обновлены библиотеки: Telegram 1.31 (Bot API 10.5), драйвер базы pgx 5.13 (исправление безопасности), goose 3.30, go-i18n 2.7."
+      ]
+    }
+  },
+  {
     "id": 20,
     "date": "2026-12-05",
     "lines": {

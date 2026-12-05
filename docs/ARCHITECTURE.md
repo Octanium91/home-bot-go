@@ -1033,7 +1033,9 @@ question.
 
 **Writing an entry.** A change people notice gets one: the next id, the
 day, one to three short points in English, Ukrainian and Russian, no build
-(the bot notes it). Fixes nobody sees and the inner work do not.
+(the bot notes it). Updates under the hood (Go, the libraries, the
+images) get one too, in a line or two, so the people see what changed;
+only the inner work of a change already told does not.
 
 ## 15. Web panel (`internal/web`)
 
