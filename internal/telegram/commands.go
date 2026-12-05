@@ -24,6 +24,7 @@ const (
 	cmdReport       = "report"
 	cmdSettings     = "settings"
 	cmdUsers        = "users"
+	cmdLists        = "lists"
 	cmdRescan       = "rescan"
 	cmdLanguage     = "language"
 	cmdReset        = "reset"
@@ -35,7 +36,7 @@ const (
 // commandList is every command the bot answers; each has a
 // "bot.cmd.<name>" description in the catalogues.
 var commandList = []string{
-	cmdStart, cmdStatus, cmdPay, cmdMeters, cmdCurrentMonth, cmdReport,
+	cmdStart, cmdStatus, cmdLists, cmdPay, cmdMeters, cmdCurrentMonth, cmdReport,
 	cmdSettings, cmdUsers, cmdRescan, cmdLanguage, cmdReset, cmdCancel, cmdAbout, cmdHelp,
 }
 
@@ -43,7 +44,7 @@ var commandList = []string{
 // a person uses; the rest (/current_month, /rescan, /reset, /about) are
 // buttons of the menus and still answer when typed.
 var publishedCommands = []string{
-	cmdStart, cmdStatus, cmdPay, cmdMeters, cmdReport, cmdUsers, cmdSettings, cmdLanguage, cmdHelp, cmdCancel,
+	cmdStart, cmdStatus, cmdLists, cmdPay, cmdMeters, cmdReport, cmdUsers, cmdSettings, cmdLanguage, cmdHelp, cmdCancel,
 }
 
 // wizardCommands are the commands of the "/" menu while the set-up runs:
@@ -163,6 +164,8 @@ func (b *Bot) handleCommand(ctx context.Context, c *call) {
 		b.cmdLanguage(ctx, c)
 	case cmdStatus:
 		b.cmdStatus(ctx, c)
+	case cmdLists:
+		b.cmdLists(ctx, c)
 	case cmdPay:
 		b.cmdPay(ctx, c)
 	case cmdMeters:

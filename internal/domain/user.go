@@ -203,6 +203,10 @@ const (
 	DigestTip      DigestPart = "tip"
 	DigestHolidays DigestPart = "holidays"
 	DigestFun      DigestPart = "fun"
+	// DigestPlans and DigestShopping tell the home's lists: the plans of
+	// the day (the person's own too) and what is still to buy.
+	DigestPlans    DigestPart = "plans"
+	DigestShopping DigestPart = "shopping"
 )
 
 // AI tells the parts a language model writes.
@@ -212,8 +216,8 @@ func (p DigestPart) AI() bool {
 
 // DigestParts lists every part; DefaultDigestParts those of a new digest.
 var (
-	DigestParts        = []DigestPart{DigestWeather, DigestYesterday, DigestNow, DigestToday, DigestTip, DigestHolidays, DigestFun}
-	DefaultDigestParts = []DigestPart{DigestWeather, DigestYesterday, DigestNow, DigestToday}
+	DigestParts        = []DigestPart{DigestWeather, DigestPlans, DigestShopping, DigestYesterday, DigestNow, DigestToday, DigestTip, DigestHolidays, DigestFun}
+	DefaultDigestParts = []DigestPart{DigestWeather, DigestPlans, DigestShopping, DigestYesterday, DigestNow, DigestToday}
 )
 
 // Valid reports whether p is a known part.

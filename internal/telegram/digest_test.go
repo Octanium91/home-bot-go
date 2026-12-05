@@ -40,7 +40,7 @@ func TestDigestSettings(t *testing.T) {
 		t.Errorf("screen = %q", last.text)
 	}
 	u := tb.user(t)
-	want := []domain.DigestPart{domain.DigestWeather, domain.DigestNow, domain.DigestToday, domain.DigestTip}
+	want := []domain.DigestPart{domain.DigestWeather, domain.DigestPlans, domain.DigestShopping, domain.DigestNow, domain.DigestToday, domain.DigestTip}
 	if !u.DigestEnabled || u.DigestHour != 8 || !slices.Equal(u.DigestParts, want) {
 		t.Errorf("stored = %v %d %v", u.DigestEnabled, u.DigestHour, u.DigestParts)
 	}

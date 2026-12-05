@@ -430,6 +430,7 @@ func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *p
 		Photos:        photos,
 		Readers:       readerFactory{ollamaTimeout: cfg.OllamaTimeout},
 		Assistant:     assistant.New(repos, mon, logger),
+		Items:         service.NewItems(repos),
 		Chats:         readerFactory{ollamaTimeout: cfg.OllamaTimeout},
 		ServerTime:    serverTime,
 		Settings:      store,

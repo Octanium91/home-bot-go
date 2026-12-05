@@ -95,6 +95,7 @@ in their Telegram language. The descriptions below are the English ones.
 |---------|-------------|
 | `/start` | the main menu (start or resume the setup wizard before that) |
 | `/status` | the home: the power (how long it has been out) and the battery (how long it lasts), the house load, then the rent, the utilities of the previous month, the meter readings and the last internet outage, with a Refresh button |
+| `/lists` | 📝 the home's plans and notes (a date and a time in the text: "Guests 20.12 18:00", "Movie tomorrow 19:00") and the shopping list, ticked when bought; for everybody or just for you; the digest reminds of them |
 | `/pay` | record the rent (a rented home only), the utilities as one sum, or a utility bill: the amount is all it takes ("850", "20$"), the card that follows changes the month, the date or the note, or undoes it; a bill is for the month before its payment and in the household currency unless switched at the amount |
 | `/meters` | a checklist of the month's meter readings (or, one button away, the previous month's): tap a meter and type its value, or send its photo; a value lower than last month's is asked about first, and the summary comes once every meter is in |
 | `/current_month` | the current month: the rent, the bills with their dates, the total; ◀️ / ▶️ walk the months, and a payment entered by mistake can be deleted there |

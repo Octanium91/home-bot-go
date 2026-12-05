@@ -107,6 +107,8 @@ type Deps struct {
 	// Readers creates the photo readers; nil means no photo is read
 	// (values are typed).
 	Readers ReaderFactory
+	// Items keeps the lists of the home (lists.go); nil hides them.
+	Items *service.Items
 	// Assistant answers questions about the home (assistant.go); nil turns
 	// the feature off. Chats creates the models it talks to.
 	Assistant *assistant.Assistant
@@ -233,6 +235,8 @@ type Bot struct {
 	// bounds the questions of a person.
 	askTurn chan struct{}
 	askRate *rateLimit
+	// undo keeps the list items deleted lately (lists.go).
+	undo undoBox
 	// gpu is held while the home server's model works (a photo read, an
 	// answer of the assistant): one at a time on one graphics chip.
 	gpu sync.Mutex

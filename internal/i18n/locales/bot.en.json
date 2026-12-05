@@ -508,5 +508,10 @@
   "bot.me.part.fun": "🎲 A fact or a joke (AI)",
   "bot.me.digest_ai_note": "🤖 The AI parts are written by the home's assistant: they come once the owner switches it on (⚙️ Settings → 🧰 More → 🤖 Assistant).",
   "bot.me.digest_no_city": "🌤 The weather needs the city of the home: the owner sets it in ⚙️ Settings → 🧰 More → 🏠 Change the address.",
-  "bot.me.part.holidays": "🎉 Holidays today (AI)"
+  "bot.me.part.holidays": "🎉 Holidays today (AI)",
+  "bot.cmd.lists": "Plans, notes and shopping",
+  "bot.menu.lists": "📝 Lists",
+  "bot.help.line.lists": "📝 Lists — plans with a date (guests, birthdays), notes and the shopping list; the digest reminds of them",
+  "bot.me.part.plans": "📅 Plans of the day",
+  "bot.me.part.shopping": "🛒 What to buy"
 }

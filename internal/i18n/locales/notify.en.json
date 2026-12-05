@@ -73,5 +73,7 @@
   "notify.digest.dur_m": "{{.M}} min",
   "notify.digest.tip": "🤖 {{.Text}}",
   "notify.digest.fun": "🎲 {{.Text}}",
-  "notify.digest.holidays": "🎉 {{.Text}}"
+  "notify.digest.holidays": "🎉 {{.Text}}",
+  "notify.digest.plans": "📅 Today: {{.Items}}",
+  "notify.digest.shopping": "🛒 Don't forget to buy: {{.Items}}"
 }

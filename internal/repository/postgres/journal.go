@@ -55,6 +55,10 @@ var sqlPrune = []string{
 	`DELETE FROM bot_outages
 	  WHERE reported
 	    AND ended_at < $1::timestamptz - make_interval(months => ` + sqlLongestRetention + `)`,
+	`DELETE FROM home_items i
+	  WHERE (i.kind = 'shopping' AND i.done AND i.done_at < $1::timestamptz - interval '7 days')
+	     OR (i.due_date IS NOT NULL AND i.due_date < ($1::timestamptz - make_interval(months => COALESCE(
+	          (SELECT s.history_months::int FROM home_settings s WHERE s.user_id = i.user_id), $2::int)))::date)`,
 	`DELETE FROM assistant_requests a
 	  WHERE a.asked_at < $1::timestamptz - make_interval(months => COALESCE(
 	          (SELECT s.history_months::int FROM home_settings s WHERE s.user_id = a.user_id), $2::int))`,
