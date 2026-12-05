@@ -176,7 +176,7 @@ type api interface {
 	DeleteMyCommands(ctx context.Context, params *bot.DeleteMyCommandsParams) (bool, error)
 	GetFile(ctx context.Context, params *bot.GetFileParams) (*models.File, error)
 	FileDownloadLink(f *models.File) string
-	GetMe(ctx context.Context) (*models.User, error)
+	GetMe(ctx context.Context) (*models.BotFullInfo, error)
 	Start(ctx context.Context)
 }
 

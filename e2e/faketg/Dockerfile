@@ -8,6 +8,6 @@ COPY go.mod go.sum ./
 COPY e2e/faketg ./e2e/faketg
 RUN CGO_ENABLED=0 go build -trimpath -o /out/faketg ./e2e/faketg
 
-FROM alpine:3.23
+FROM alpine:3.25
 COPY --from=build /out/faketg /usr/local/bin/faketg
 ENTRYPOINT ["/usr/local/bin/faketg"]

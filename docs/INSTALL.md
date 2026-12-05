@@ -161,7 +161,7 @@ Gemini key again (📷 Photos).
 
 ```bash
 docker compose exec -T db pg_dump -U homebot homebot | gzip > homebot-$(date +%F).sql.gz
-docker run --rm -v home-bot_botdata:/data:ro -v "$PWD":/backup alpine:3.23 \
+docker run --rm -v home-bot_botdata:/data:ro -v "$PWD":/backup alpine:3.25 \
   tar czf /backup/botdata-$(date +%F).tgz -C /data .
 ```
 

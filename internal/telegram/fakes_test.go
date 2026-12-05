@@ -797,13 +797,13 @@ func (f *fakeAPI) GetFile(context.Context, *bot.GetFileParams) (*models.File, er
 
 func (f *fakeAPI) FileDownloadLink(*models.File) string { return "" }
 
-func (f *fakeAPI) GetMe(context.Context) (*models.User, error) {
+func (f *fakeAPI) GetMe(context.Context) (*models.BotFullInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.getMeErr != nil {
 		return nil, f.getMeErr
 	}
-	return &models.User{ID: 1, Username: "home_test_bot"}, nil
+	return &models.BotFullInfo{ID: 1, Username: "home_test_bot"}, nil
 }
 
 func (f *fakeAPI) Start(ctx context.Context) { <-ctx.Done() }
