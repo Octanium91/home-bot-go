@@ -162,13 +162,17 @@ func Evaluate(prev *domain.InverterState, inv *domain.Inverter, t *domain.Teleme
 
 	// --- Battery drain forecast (outage: once, repeated below DrainLowSOC) --
 	// While the grid is absent the battery use of the last DrainWindow is
-	// kept per minute. Once the outage lasted that long and the battery gave
-	// more than DrainMinWatts on average, the forecast goes out; it is
-	// repeated once with fresh figures when the SOC falls below DrainLowSOC,
-	// whatever the drain is by then. Both re-arm only after the grid is back
-	// and the battery recharged to DrainRearmSOC.
+	// kept per minute. Each time the outage completes a whole DrainWindow
+	// (30, 60, 90 minutes, ...) the average of that window is checked, and
+	// above DrainMinWatts the forecast goes out with it: checked on every
+	// sample, the rolling average would be told the moment it crosses the
+	// limit, always a hair above it. It is repeated once with fresh figures
+	// when the SOC falls below DrainLowSOC, whatever the drain is by then.
+	// Both re-arm only after the grid is back and the battery recharged to
+	// DrainRearmSOC.
 	if gridPresent {
 		next.OffGridSince = nil
+		next.DrainCheckAt = nil
 		next.DrainWindow = nil
 		if t.BatterySOC >= cfg.DrainRearmSOC {
 			next.DrainAlerted = false
@@ -179,13 +183,25 @@ func Evaluate(prev *domain.InverterState, inv *domain.Inverter, t *domain.Teleme
 			since := now
 			next.OffGridSince = &since
 		}
+		if next.DrainCheckAt == nil {
+			at := next.OffGridSince.Add(cfg.DrainWindow)
+			next.DrainCheckAt = &at
+		}
 		next.DrainWindow = recordDrain(next.DrainWindow, prevSeen, now, t, cfg)
 		avg, measured := drainAverage(next.DrainWindow, cfg)
 		low := t.BatterySOC < cfg.DrainLowSOC
+		checkDue := !now.Before(*next.DrainCheckAt)
+		if checkDue {
+			at := *next.DrainCheckAt
+			for !at.After(now) {
+				at = at.Add(cfg.DrainWindow)
+			}
+			next.DrainCheckAt = &at
+		}
 		var details map[string]any
 		switch {
 		case !emit || !measured:
-		case !next.DrainAlerted && now.Sub(*next.OffGridSince) >= cfg.DrainWindow && avg > float64(cfg.DrainMinWatts):
+		case !next.DrainAlerted && checkDue && avg > float64(cfg.DrainMinWatts):
 			next.DrainAlerted = true
 			// Already below DrainLowSOC: this alert shows it, no repeat.
 			next.DrainLowAlerted = low
@@ -556,6 +572,7 @@ func cloneState(prev *domain.InverterState, inverterID int64) *domain.InverterSt
 	cp.PVStoppedSince = cloneTime(prev.PVStoppedSince)
 	cp.SolarFrom = cloneTime(prev.SolarFrom)
 	cp.OffGridSince = cloneTime(prev.OffGridSince)
+	cp.DrainCheckAt = cloneTime(prev.DrainCheckAt)
 	cp.ChargingSince = cloneTime(prev.ChargingSince)
 	if prev.DrainWindow != nil {
 		cp.DrainWindow = append(make([]domain.DrainSample, 0, len(prev.DrainWindow)), prev.DrainWindow...)

@@ -778,6 +778,27 @@ func TestEvaluate_BatteryDrainNeedsHighAverage(t *testing.T) {
 	}
 }
 
+func TestEvaluate_BatteryDrainTellsTheWholeWindow(t *testing.T) {
+	// The outage starts quietly (500 W) and the house turns heavy at minute
+	// 26 (2000 W). The rolling average crosses 1000 W around minute 36; the
+	// warning waits for the next whole half hour of the outage (minute 61)
+	// and tells that half hour's average, not a hair above the limit.
+	st, _ := drainRun(t, nil, 0, 0, charging(func(int) int { return 95 }))
+	_, drains := drainRun(t, st, 1, 70, func(m int) []func(*domain.Telemetry) {
+		w := 500
+		if m >= 26 {
+			w = 2000
+		}
+		return []func(*domain.Telemetry){gridOff, battery(-w), soc(95 - m/5)}
+	})
+	if len(drains) != 1 {
+		t.Fatalf("drain events = %d, want 1", len(drains))
+	}
+	if !drains[0].OccurredAt.Equal(base.Add(61*time.Minute)) || drains[0].Details[detailPowerW] != 2000 {
+		t.Errorf("drain = %v at %v, want 2000 W at minute 61", drains[0].Details, drains[0].OccurredAt)
+	}
+}
+
 func TestEvaluate_BatteryDrainRepeatsBelowLowSOC(t *testing.T) {
 	t.Run("repeat with fresh figures", func(t *testing.T) {
 		// 1% every 3 minutes from 80%: the forecast at minute 31 (70%), the

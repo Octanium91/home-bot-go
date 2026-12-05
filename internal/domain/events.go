@@ -163,7 +163,12 @@ type InverterState struct {
 	// once the forecast went out for the current discharge, DrainLowAlerted
 	// once its repeat below MonitorConfig.DrainLowSOC did; both are cleared
 	// when the grid is back and the SOC reached MonitorConfig.DrainRearmSOC.
+	// DrainCheckAt is when the outage completes its next whole
+	// MonitorConfig.DrainWindow: the forecast is decided only then, on the
+	// average of that window (checked on every sample, a rolling average
+	// would always be told the moment it crosses the limit, at the limit).
 	OffGridSince    *time.Time    `json:"off_grid_since,omitempty"`
+	DrainCheckAt    *time.Time    `json:"drain_check_at,omitempty"`
 	DrainWindow     []DrainSample `json:"drain_window,omitempty"`
 	DrainAlerted    bool          `json:"drain_alerted"`
 	DrainLowAlerted bool          `json:"drain_low_alerted"`
