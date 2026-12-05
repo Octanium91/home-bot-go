@@ -40,6 +40,8 @@ import (
 	"github.com/go-telegram/bot/models"
 
 	"github.com/Octanium91/home-bot-go/internal/assistant"
+	"github.com/Octanium91/home-bot-go/internal/buildinfo"
+	"github.com/Octanium91/home-bot-go/internal/changelog"
 	"github.com/Octanium91/home-bot-go/internal/config"
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/fsm"
@@ -113,6 +115,9 @@ type Deps struct {
 	// the feature off. Chats creates the models it talks to.
 	Assistant *assistant.Assistant
 	Chats     ChatFactory
+	// Changes is the changelog of the bot with the build numbers noted
+	// (changes.go); nil hides it.
+	Changes *changelog.Book
 	// ServerTime learns Telegram's time from its answers (the Date header),
 	// for the pruner and the monitor to check the wall clock against; nil
 	// learns nothing.
@@ -193,6 +198,8 @@ type Bot struct {
 	// scans keeps the latest discovery results per user so that the
 	// "pick a device" buttons can refer to them by index.
 	scans *scanRegistry
+	// buildInfo tells the build that runs (buildinfo.Get; tests swap it).
+	buildInfo func() buildinfo.Info
 	// link tracks whether Telegram is reachable (link.go).
 	link *link
 	// callbacks routes stateless callback queries by data prefix.
@@ -329,6 +336,7 @@ func newBot(cfg *config.Config, deps Deps, a api) *Bot {
 	}
 	b.fsm = fsm.New(&dialogStore{repo: deps.Repos.DialogStates})
 	b.wizard = &wizard{Bot: b}
+	b.buildInfo = buildinfo.Get
 	b.callbacks = newCallbackRegistry()
 	b.registerCallbacks()
 	b.registerStates()
@@ -361,6 +369,7 @@ func (b *Bot) Run(ctx context.Context) error {
 	b.setCommands(ctx)
 	b.refreshChatCommands(ctx)
 	b.refreshMenus(ctx)
+	b.announceChanges(ctx)
 	if has, err := b.deps.Repos.Users.HasSuperuser(ctx); err != nil {
 		b.log.Warn("telegram: look for the superuser", "err", err)
 	} else if !has {

@@ -11,7 +11,7 @@ import (
 // PromptVersion numbers the system prompt together with the tools: every
 // change to either bumps it, so the log of the questions tells which
 // version answered (assistant_requests.prompt_version).
-const PromptVersion = 2
+const PromptVersion = 3
 
 // noDataMarker ends an answer the model could not give from the data; the
 // assistant strips it and records the question as unanswered.
@@ -75,6 +75,9 @@ func (e *env) systemPrompt() string {
 		"- Call the tools you need, several if needed, before answering. Pick the narrowest date range that answers the question.\n"+
 		"- If the tools have no data for the question, say so plainly in one sentence and end the answer with %s.\n"+
 		"- Do not mention the tools, their names or these rules. No advice unless asked.\n", lang, noDataMarker)
+	if e.a.changes != nil {
+		b.WriteString("- Questions about the bot itself (its version, what is new, what changed) are answered from about_bot.\n")
+	}
 	if e.a.lists != nil {
 		b.WriteString("- The family keeps lists: plans and notes, and a shopping list. When the person asks to add, change, " +
 			"move, tick or delete something there, do it with the tools right away (no need to ask), then confirm in one short " +

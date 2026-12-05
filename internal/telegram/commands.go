@@ -30,6 +30,7 @@ const (
 	cmdReset        = "reset"
 	cmdCancel       = "cancel"
 	cmdAbout        = "about"
+	cmdChanges      = "changes"
 	cmdHelp         = "help"
 )
 
@@ -37,11 +38,11 @@ const (
 // "bot.cmd.<name>" description in the catalogues.
 var commandList = []string{
 	cmdStart, cmdStatus, cmdLists, cmdPay, cmdMeters, cmdCurrentMonth, cmdReport,
-	cmdSettings, cmdUsers, cmdRescan, cmdLanguage, cmdReset, cmdCancel, cmdAbout, cmdHelp,
+	cmdSettings, cmdUsers, cmdRescan, cmdLanguage, cmdReset, cmdCancel, cmdAbout, cmdChanges, cmdHelp,
 }
 
 // publishedCommands are the commands of the "/" menu of Telegram, the ones
-// a person uses; the rest (/current_month, /rescan, /reset, /about) are
+// a person uses; the rest (/current_month, /rescan, /reset, /about, /changes) are
 // buttons of the menus and still answer when typed.
 var publishedCommands = []string{
 	cmdStart, cmdStatus, cmdLists, cmdPay, cmdMeters, cmdReport, cmdUsers, cmdSettings, cmdLanguage, cmdHelp, cmdCancel,
@@ -158,6 +159,8 @@ func (b *Bot) handleCommand(ctx context.Context, c *call) {
 		b.cmdHelp(ctx, c)
 	case cmdAbout:
 		b.cmdAbout(ctx, c)
+	case cmdChanges:
+		b.cmdChanges(ctx, c)
 	case cmdCancel:
 		b.cmdCancel(ctx, c)
 	case cmdLanguage:

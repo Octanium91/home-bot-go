@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Octanium91/home-bot-go/internal/buildinfo"
+	"github.com/Octanium91/home-bot-go/internal/changelog"
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/llm"
 	"github.com/Octanium91/home-bot-go/internal/ocr"
@@ -69,6 +71,10 @@ type Assistant struct {
 	tools []*tool
 	// lists keeps the home's lists (SetLists); nil: no list tools.
 	lists ListKeeper
+	// changes is the changelog and build the build that runs
+	// (SetChanges); nil: no about_bot tool.
+	changes *changelog.Book
+	build   func() buildinfo.Info
 }
 
 // New creates an Assistant over the repositories; battery may be nil.
@@ -77,7 +83,7 @@ func New(repos *domain.Repositories, battery BatteryEstimator, logger *slog.Logg
 		logger = slog.Default()
 	}
 	return &Assistant{repos: repos, battery: battery, now: time.Now, sleep: sleepCtx, log: logger,
-		tools: append(tools(), listTools()...)}
+		tools: append(append(tools(), listTools()...), aboutTool())}
 }
 
 // Request is one question.
@@ -283,7 +289,7 @@ func (r *Result) finish(text string) {
 func (a *Assistant) offered(role domain.Role) []*tool {
 	var out []*tool
 	for _, t := range a.tools {
-		if (t.money && !role.SeesFinance()) || (t.list && a.lists == nil) {
+		if (t.money && !role.SeesFinance()) || (t.list && a.lists == nil) || (t.about && a.changes == nil) {
 			continue
 		}
 		out = append(out, t)

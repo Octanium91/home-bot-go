@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -87,6 +88,13 @@ type Config struct {
 	// (Telegram keeps a reply keyboard until the bot sends another).
 	MenuSent   map[string][]string
 	MenuLabels string
+
+	// ChangesSeen is the newest changelog entry the people were told about
+	// (internal/telegram/changes.go; 0: none yet), and ChangeBuilds the
+	// release build each new entry first ran in, by entry id
+	// (changelog.Stamp).
+	ChangesSeen  int
+	ChangeBuilds map[int]string
 }
 
 // Defaults returns the configuration of a bot nobody has set up yet (no
@@ -186,6 +194,7 @@ func (c Config) clone() Config {
 		}
 		c.MenuSent = menu
 	}
+	c.ChangeBuilds = maps.Clone(c.ChangeBuilds)
 	return c
 }
 
@@ -324,6 +333,9 @@ type file struct {
 
 	MenuSent   map[string][]string `json:"menu_sent,omitempty"`
 	MenuLabels string              `json:"menu_labels,omitempty"`
+
+	ChangesSeen  int            `json:"changes_seen,omitempty"`
+	ChangeBuilds map[int]string `json:"change_builds,omitempty"`
 }
 
 func toFile(c Config) file {
@@ -335,6 +347,7 @@ func toFile(c Config) file {
 		InverterPollInterval: c.InverterPollInterval.String(), InverterProlongedDuration: c.InverterProlongedDuration.String(),
 		DefaultTimezone: c.DefaultTimezone, LogLevel: c.LogLevel,
 		MenuSent: c.MenuSent, MenuLabels: c.MenuLabels,
+		ChangesSeen: c.ChangesSeen, ChangeBuilds: c.ChangeBuilds,
 	}
 }
 
@@ -375,6 +388,7 @@ func fromFile(f file) (Config, error) {
 		c.LogLevel = strings.ToLower(f.LogLevel)
 	}
 	c.MenuSent, c.MenuLabels = f.MenuSent, f.MenuLabels
+	c.ChangesSeen, c.ChangeBuilds = f.ChangesSeen, f.ChangeBuilds
 	if err := errors.Join(errs...); err != nil {
 		return c, err
 	}

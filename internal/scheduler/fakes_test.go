@@ -51,6 +51,7 @@ func (f *fakeUsers) SetBlocked(context.Context, int64, bool) error     { return 
 func (f *fakeUsers) SetEvening(context.Context, int64, bool, int, []domain.DigestPart) error {
 	return errNotImplemented
 }
+func (f *fakeUsers) SetNewsOff(context.Context, int64, bool) error { return errNotImplemented }
 func (f *fakeUsers) SetDigest(context.Context, int64, bool, int, []domain.DigestPart) error {
 	return errNotImplemented
 }

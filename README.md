@@ -89,7 +89,7 @@ the language a button away. Text the bot does not understand gets one line
 pointing at the menu, and a menu button pressed in the middle of a dialogue
 offers to drop it and go there. The "/" command menu is published in each
 person's language (English, Ukrainian, Russian) with the commands people
-use; `/current_month`, `/rescan`, `/reset` and `/about` answer when typed,
+use; `/current_month`, `/rescan`, `/reset`, `/about` and `/changes` answer when typed,
 and during the set-up it offers `/start`, `/language` and `/cancel` only.
 Anybody else sees `/start` only, and a stranger is told the bot is private
 in their Telegram language. The descriptions below are the English ones.
@@ -110,6 +110,7 @@ in their Telegram language. The descriptions below are the English ones.
 | `/reset` | factory reset (asked twice) |
 | `/cancel` | abort the current dialogue |
 | `/about` | the build that runs: its number, commit, date and who built it (a local or test build says so); also the ℹ️ button of ❓ Help |
+| `/changes` | what's new: the changelog of the bot, newest first (also 📜 under `/about`); after an update the bot tells what it brought, unless turned off in ⚙️ Settings → 🆕 Update news |
 | `/help` | how to use the bot: the buttons of your menu explained (also ❓ Help) |
 
 The bot is private and serves one home. Its first user is the superuser:

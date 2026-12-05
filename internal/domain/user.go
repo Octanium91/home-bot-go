@@ -52,8 +52,10 @@ type User struct {
 	EveningEnabled bool
 	EveningHour    int
 	EveningParts   []DigestPart
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	// NewsOff: the person is not told what a new build brought.
+	NewsOff   bool
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // Home is the id of the home the user belongs to: the superuser's own id.

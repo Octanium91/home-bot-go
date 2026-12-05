@@ -93,6 +93,16 @@ func (h *Home) SetAlerts(ctx context.Context, user *domain.User, level domain.Al
 	return nil
 }
 
+// SetNewsOff stops (or starts again) telling user what a new build of the
+// bot brought.
+func (h *Home) SetNewsOff(ctx context.Context, user *domain.User, off bool) error {
+	if err := h.repos.Users.SetNewsOff(ctx, user.ID, off); err != nil {
+		return fmt.Errorf("set the update news of user %d: %w", user.ID, err)
+	}
+	user.NewsOff = off
+	return nil
+}
+
 // SetDigest switches the morning digest of user and sets its hour (0..23)
 // and parts: each person of the home chooses their own.
 func (h *Home) SetDigest(ctx context.Context, user *domain.User, enabled bool, hour int, parts []domain.DigestPart) error {
