@@ -163,12 +163,12 @@ type InverterState struct {
 	// once the forecast went out for the current discharge, DrainLowAlerted
 	// once its repeat below MonitorConfig.DrainLowSOC did; both are cleared
 	// when the grid is back and the SOC reached MonitorConfig.DrainRearmSOC.
-	// DrainCheckAt is when the outage completes its next whole
-	// MonitorConfig.DrainWindow: the forecast is decided only then, on the
-	// average of that window (checked on every sample, a rolling average
-	// would always be told the moment it crosses the limit, at the limit).
+	// DrainOverSince is when the average of the window went above
+	// MonitorConfig.DrainMinWatts (nil while it is not): the forecast waits
+	// MonitorConfig.DrainSettle from then, so the load it tells is the
+	// house's pace and not the average a hair above the limit.
 	OffGridSince    *time.Time    `json:"off_grid_since,omitempty"`
-	DrainCheckAt    *time.Time    `json:"drain_check_at,omitempty"`
+	DrainOverSince  *time.Time    `json:"drain_over_since,omitempty"`
 	DrainWindow     []DrainSample `json:"drain_window,omitempty"`
 	DrainAlerted    bool          `json:"drain_alerted"`
 	DrainLowAlerted bool          `json:"drain_low_alerted"`
@@ -264,6 +264,10 @@ type MonitorConfig struct {
 	DrainRearmSOC int
 	// DrainLowSOC is the SOC below which the drain forecast is repeated once.
 	DrainLowSOC int
+	// DrainSettle is how long the average must stay above DrainMinWatts
+	// after it crossed it before the forecast goes out, and the span of
+	// the power it tells (the house's pace then, not the window's mean).
+	DrainSettle time.Duration
 	// OfflineAfterErrors is how many consecutive read failures mark offline.
 	OfflineAfterErrors int
 	// OfflineAlertAfter is how long an inverter must not answer before the
@@ -290,6 +294,7 @@ func DefaultMonitorConfig() MonitorConfig {
 		DrainMinWatts:           1000,
 		DrainRearmSOC:           90,
 		DrainLowSOC:             50,
+		DrainSettle:             5 * time.Minute,
 		OfflineAfterErrors:      3,
 		OfflineAlertAfter:       5 * time.Minute,
 		HistoryInterval:         time.Minute,
@@ -334,6 +339,9 @@ func (c MonitorConfig) WithDefaults() MonitorConfig {
 	}
 	if c.DrainRearmSOC <= 0 {
 		c.DrainRearmSOC = d.DrainRearmSOC
+	}
+	if c.DrainSettle <= 0 {
+		c.DrainSettle = d.DrainSettle
 	}
 	if c.DrainLowSOC <= 0 {
 		c.DrainLowSOC = d.DrainLowSOC

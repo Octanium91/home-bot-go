@@ -162,17 +162,19 @@ func Evaluate(prev *domain.InverterState, inv *domain.Inverter, t *domain.Teleme
 
 	// --- Battery drain forecast (outage: once, repeated below DrainLowSOC) --
 	// While the grid is absent the battery use of the last DrainWindow is
-	// kept per minute. Each time the outage completes a whole DrainWindow
-	// (30, 60, 90 minutes, ...) the average of that window is checked, and
-	// above DrainMinWatts the forecast goes out with it: checked on every
-	// sample, the rolling average would be told the moment it crosses the
-	// limit, always a hair above it. It is repeated once with fresh figures
+	// kept per minute. Once the outage lasted that long and the average of
+	// the window went above DrainMinWatts, the forecast waits DrainSettle
+	// (5 min) and goes out if the average is still above and the house
+	// takes more than the limit right now (the last two minutes): with the
+	// power of the last five, the house's pace (told the moment it crossed, the average was
+	// always a hair above the limit; a kettle long switched off keeps the
+	// average up but drains nothing now). It is repeated once with fresh figures
 	// when the SOC falls below DrainLowSOC, whatever the drain is by then.
 	// Both re-arm only after the grid is back and the battery recharged to
 	// DrainRearmSOC.
 	if gridPresent {
 		next.OffGridSince = nil
-		next.DrainCheckAt = nil
+		next.DrainOverSince = nil
 		next.DrainWindow = nil
 		if t.BatterySOC >= cfg.DrainRearmSOC {
 			next.DrainAlerted = false
@@ -183,28 +185,37 @@ func Evaluate(prev *domain.InverterState, inv *domain.Inverter, t *domain.Teleme
 			since := now
 			next.OffGridSince = &since
 		}
-		if next.DrainCheckAt == nil {
-			at := next.OffGridSince.Add(cfg.DrainWindow)
-			next.DrainCheckAt = &at
-		}
 		next.DrainWindow = recordDrain(next.DrainWindow, prevSeen, now, t, cfg)
 		avg, measured := drainAverage(next.DrainWindow, cfg)
 		low := t.BatterySOC < cfg.DrainLowSOC
-		checkDue := !now.Before(*next.DrainCheckAt)
-		if checkDue {
-			at := *next.DrainCheckAt
-			for !at.After(now) {
-				at = at.Add(cfg.DrainWindow)
-			}
-			next.DrainCheckAt = &at
+		over := measured && now.Sub(*next.OffGridSince) >= cfg.DrainWindow && avg > float64(cfg.DrainMinWatts)
+		switch {
+		case !over:
+			next.DrainOverSince = nil
+		case next.DrainOverSince == nil:
+			at := now
+			next.DrainOverSince = &at
 		}
-		var details map[string]any
+		// The pace of the last DrainSettle: a heavy load that already went
+		// (a kettle) keeps the window's average up for half an hour, but
+		// the battery no longer drains fast.
+		recent, recentOK := drainRecent(next.DrainWindow, now, cfg.DrainSettle)
+		// The house still takes that much right now (the last two minutes):
+		// the tail of a short peak is in the last five, not in these.
+		pace, paceOK := drainRecent(next.DrainWindow, now, drainNowSpan)
+		var (
+			details    map[string]any
+			recentSpan time.Duration
+		)
 		switch {
 		case !emit || !measured:
-		case !next.DrainAlerted && checkDue && avg > float64(cfg.DrainMinWatts):
+		case !next.DrainAlerted && over && now.Sub(*next.DrainOverSince) >= cfg.DrainSettle &&
+			recentOK && paceOK && pace > float64(cfg.DrainMinWatts):
 			next.DrainAlerted = true
 			// Already below DrainLowSOC: this alert shows it, no repeat.
 			next.DrainLowAlerted = low
+			// The pace of the last minutes, not the window's mean.
+			avg, recentSpan = recent, cfg.DrainSettle
 			details = map[string]any{detailThreshold: cfg.DrainMinWatts}
 		case next.DrainAlerted && !next.DrainLowAlerted && low:
 			next.DrainLowAlerted = true
@@ -214,6 +225,9 @@ func Evaluate(prev *domain.InverterState, inv *domain.Inverter, t *domain.Teleme
 			details[detailPowerW] = int(math.Round(avg))
 			details[detailSOC] = t.BatterySOC
 			details[detailMinutes] = drainSpanMinutes(next.DrainWindow, now, cfg)
+			if recentSpan > 0 {
+				details[detailMinutes] = int(math.Round(recentSpan.Minutes()))
+			}
 			if left, ok := drainMinutesLeft(next.DrainWindow, now, t.BatterySOC); ok {
 				details[detailLeft] = left
 			}
@@ -525,6 +539,27 @@ func drainAverage(window []domain.DrainSample, cfg domain.MonitorConfig) (float6
 	return wh * 3600 / secs, true
 }
 
+// drainNowSpan is how much of the end of the window counts as the house's
+// load right now, for the drain forecast.
+const drainNowSpan = 2 * time.Minute
+
+// drainRecent returns the mean battery discharge of the minutes of the
+// window within span before now, false without readings in them.
+func drainRecent(window []domain.DrainSample, now time.Time, span time.Duration) (float64, bool) {
+	var wh, secs float64
+	cutoff := now.Add(-span)
+	for _, s := range window {
+		if s.At.After(cutoff) {
+			wh += s.Wh
+			secs += s.Secs
+		}
+	}
+	if secs <= 0 {
+		return 0, false
+	}
+	return wh * 3600 / secs, true
+}
+
 // drainSpanMinutes returns how many minutes the window covers, rounded and at
 // most cfg.DrainWindow: a repeat early in a later outage may see less.
 func drainSpanMinutes(window []domain.DrainSample, now time.Time, cfg domain.MonitorConfig) int {
@@ -572,7 +607,7 @@ func cloneState(prev *domain.InverterState, inverterID int64) *domain.InverterSt
 	cp.PVStoppedSince = cloneTime(prev.PVStoppedSince)
 	cp.SolarFrom = cloneTime(prev.SolarFrom)
 	cp.OffGridSince = cloneTime(prev.OffGridSince)
-	cp.DrainCheckAt = cloneTime(prev.DrainCheckAt)
+	cp.DrainOverSince = cloneTime(prev.DrainOverSince)
 	cp.ChargingSince = cloneTime(prev.ChargingSince)
 	if prev.DrainWindow != nil {
 		cp.DrainWindow = append(make([]domain.DrainSample, 0, len(prev.DrainWindow)), prev.DrainWindow...)
