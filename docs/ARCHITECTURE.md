@@ -1115,3 +1115,18 @@ log's feedback). A failure says why in a line: the time ran out, the
 model cannot be reached, Google's quota is used up, Google refuses the key
 (to the owner). A person asks at most 30 questions an hour. ❓ Help adds a
 line about asking while the assistant is on.
+
+**Voice messages** (`internal/telegram/voice.go`, `gemini.Client.Transcribe`).
+A voice message becomes text before it is routed (`route`), so whatever
+takes text takes a voice too: a question, the value a dialogue waits for, a
+command. Google's model listens (the audio inline, Telegram's OGG/Opus, up
+to 90 s), with the photo reader's key, while the home's assistant is on;
+otherwise the person is told how to switch it on (the owner) or to write.
+The prompt names the languages the person most likely speaks (theirs
+first, then Ukrainian or Russian): without it a short message came back in
+another language (a Russian phrase heard as Polish). The bot quotes what it
+heard ("🎤 «…»") as a reply to the voice, then goes on with those words; the
+transcription is logged (`[voice] N s`) and counts against the person's
+questions an hour. A live check with synthesized speech (espeak-ng, a very
+robotic voice) gave 1.3 to 1.8 s and about 150 tokens a message, the words
+only approximately: real voices are the test.
