@@ -96,7 +96,7 @@ func TestAnnounceChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	tb.announceChanges(ctx)
-	if got := tb.api.last().text; !strings.Contains(got, "🏷 Build 30") || !strings.Contains(got, "🏷 Build 29") {
+	if got := tb.api.last().text; strings.Count(got, "🏷 Build 30") != 2 {
 		t.Errorf("two entries = %q", got)
 	}
 
