@@ -25,7 +25,7 @@ devices) is recorded in an event journal kept for 1 to 24 months (3 by
 default, `/settings`), for later analysis of how stable the grid and the
 connection were.
 
-* Go 1.27.1 · PostgreSQL 18.6 · Alpine-only Docker images
+* Go 1.27.4 · PostgreSQL 18.6 · Alpine-only Docker images
 * Languages: English (default), Ukrainian, Russian
 
 ## Quick start
@@ -183,7 +183,7 @@ the checkout). The Makefile stamps the commit, the date and the git user;
 ## Development
 
 ```bash
-go build ./...          # needs Go 1.27.1 (go.mod pins the toolchain)
+go build ./...          # needs Go 1.27.4 (go.mod pins the toolchain)
 go vet ./...
 go test ./...
 TELEGRAM_BOT_TOKEN=... go run ./cmd/bot -settings data/settings.json

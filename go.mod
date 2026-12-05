@@ -1,6 +1,6 @@
 module github.com/Octanium91/home-bot-go
 
-go 1.27.1
+go 1.27.4
 
 require (
 	github.com/go-telegram/bot v1.27.0

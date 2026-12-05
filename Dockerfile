@@ -5,7 +5,7 @@
 # one (TARGETOS / TARGETARCH, set by BuildKit for every platform of a
 # multi-platform build: linux/386, linux/amd64, linux/arm64), so Go never
 # runs under emulation.
-FROM --platform=$BUILDPLATFORM golang:1.27.1-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS build
 
 RUN apk add --no-cache ca-certificates tzdata git
 

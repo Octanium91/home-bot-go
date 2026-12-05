@@ -3,9 +3,9 @@
 Telegram bot that manages household finance routines (rent, utility meters and
 bills, reports) and monitors solar/hybrid inverters on the local network.
 
-* **Language:** Go 1.27.1 (`go.mod` pins the toolchain).
+* **Language:** Go 1.27.4 (`go.mod` pins the toolchain).
 * **Database:** PostgreSQL 18.6 (`postgres:18.6-alpine`).
-* **Containers:** Alpine images only (`golang:1.27.1-alpine` build stage,
+* **Containers:** Alpine images only (`golang:1.27.4-alpine` build stage,
   `alpine:3.23` runtime, `postgres:18.6-alpine`).
 * **OCR (optional):** a local Ollama vision model first, Google Gemini
   second, each switched on per home (§6).
