@@ -1672,3 +1672,25 @@ func TestAssistantLog(t *testing.T) {
 		t.Errorf("steps of the pruned question = %d", n)
 	}
 }
+
+func TestUserDigest(t *testing.T) {
+	db := newTestDB(t)
+	ctx, users := db.ctx, db.repos.Users
+	u := db.newUser(t, 1)
+	if u.DigestEnabled || u.DigestHour != domain.DefaultDigestHour || !reflect.DeepEqual(u.DigestParts, domain.DefaultDigestParts) {
+		t.Fatalf("a new user's digest = %v %d %v", u.DigestEnabled, u.DigestHour, u.DigestParts)
+	}
+	parts := []domain.DigestPart{domain.DigestWeather, domain.DigestTip, domain.DigestHolidays}
+	mustNoErr(t, "set digest", users.SetDigest(ctx, u.ID, true, 7, parts))
+	got, err := users.GetByID(ctx, u.ID)
+	mustNoErr(t, "get", err)
+	if !got.DigestEnabled || got.DigestHour != 7 || !reflect.DeepEqual(got.DigestParts, parts) {
+		t.Errorf("stored digest = %v %d %v", got.DigestEnabled, got.DigestHour, got.DigestParts)
+	}
+	mustNoErr(t, "no parts", users.SetDigest(ctx, u.ID, true, 7, nil))
+	if got, _ := users.GetByID(ctx, u.ID); len(got.DigestParts) != 0 {
+		t.Errorf("parts after clearing = %v", got.DigestParts)
+	}
+	mustErrIs(t, "hour 24", users.SetDigest(ctx, u.ID, true, 24, parts), domain.ErrValidation)
+	mustErrIs(t, "unknown user", users.SetDigest(ctx, 9999, true, 7, parts), domain.ErrNotFound)
+}

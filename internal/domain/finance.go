@@ -146,6 +146,8 @@ type ReminderKind string
 const (
 	ReminderRent  ReminderKind = "rent"
 	ReminderMeter ReminderKind = "meter"
+	// ReminderDigest is the morning digest; its stage is the local date.
+	ReminderDigest ReminderKind = "digest"
 )
 
 // ReminderStage is the phase of a reminder within a period.

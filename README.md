@@ -8,6 +8,12 @@ Telegram home-management bot: rent and utility reminders, meter readings
 read from photos (local Ollama, Gemini as the fallback, every value checked
 by you), bills, monthly reports, and inverter monitoring over the local
 network (Deye / Solarman / Modbus TCP).
+An optional morning digest, each person's own (⚙️ Settings → 🌅 Morning
+digest, off by default, at the hour they choose): the weather in the city
+of the home (Open-Meteo, only the city leaves the bot), how the power was
+yesterday, the power and the battery now, what is due today, and, written
+by the assistant's model when the home has it, a tip for the day, today's
+holidays and a fact or a joke; each part ticked or not.
 Notifications that cannot reach Telegram (no internet, the server restarting
 after a power cut) are kept in the database and delivered as one digest,
 with the outages and what happened meanwhile, once the connection is back.

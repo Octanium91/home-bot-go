@@ -92,6 +92,24 @@ func (h *Home) SetAlerts(ctx context.Context, user *domain.User, level domain.Al
 	return nil
 }
 
+// SetDigest switches the morning digest of user and sets its hour (0..23)
+// and parts: each person of the home chooses their own.
+func (h *Home) SetDigest(ctx context.Context, user *domain.User, enabled bool, hour int, parts []domain.DigestPart) error {
+	if hour < 0 || hour > 23 {
+		return invalid(ReasonNotifyHour)
+	}
+	for _, p := range parts {
+		if !p.Valid() {
+			return invalid(ReasonDigestPart)
+		}
+	}
+	if err := h.repos.Users.SetDigest(ctx, user.ID, enabled, hour, parts); err != nil {
+		return fmt.Errorf("set the digest of user %d: %w", user.ID, err)
+	}
+	user.DigestEnabled, user.DigestHour, user.DigestParts = enabled, hour, parts
+	return nil
+}
+
 // SetTimezone changes the user's IANA time zone ("Europe/Kyiv") after
 // checking that it can be loaded from the zone database; the pseudo-zone
 // "Local" is rejected like any unknown name.

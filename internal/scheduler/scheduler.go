@@ -65,6 +65,10 @@ type Scheduler struct {
 	running atomic.Bool
 	// now is time.Now unless overridden by tests.
 	now func() time.Time
+	// weather tells the weather of the morning digest (nil: none);
+	// advisor writes its tip and its fun (nil: none).
+	weather Weather
+	advisor Advisor
 }
 
 // New creates a Scheduler. The notifier is the Telegram bot; the logger may
@@ -156,6 +160,10 @@ func (s *Scheduler) RunOnce(ctx context.Context, now time.Time) error {
 		if err := s.processUser(ctx, u, now); err != nil {
 			s.logger.Error("scheduler: user pass failed", "user_id", u.ID, "err", err)
 			errs = append(errs, fmt.Errorf("scheduler: user %d: %w", u.ID, err))
+		}
+		if err := s.processDigest(ctx, u, now); err != nil {
+			s.logger.Error("scheduler: digest pass failed", "user_id", u.ID, "err", err)
+			errs = append(errs, fmt.Errorf("scheduler: digest of user %d: %w", u.ID, err))
 		}
 	}
 	return errors.Join(errs...)

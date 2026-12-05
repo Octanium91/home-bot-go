@@ -75,6 +75,10 @@ func (f *fakeUsers) SetProfile(context.Context, int64, int64, string, string) er
 }
 func (f *fakeUsers) SetRole(context.Context, int64, domain.Role) error { return nil }
 func (f *fakeUsers) SetBlocked(context.Context, int64, bool) error     { return nil }
+func (f *fakeUsers) SetDigest(context.Context, int64, bool, int, []domain.DigestPart) error {
+	return nil
+}
+
 func (f *fakeUsers) SetAlerts(context.Context, int64, domain.AlertLevel, bool) error {
 	return nil
 }

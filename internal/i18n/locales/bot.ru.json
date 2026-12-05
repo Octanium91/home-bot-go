@@ -493,5 +493,22 @@
   "bot.validation.role": "Такой роли у участника быть не может.",
   "bot.validation.member": "Этот человек не участник дома.",
   "bot.validation.ttl": "Приглашение может действовать 1 час, 1 сутки или 7 дней.",
-  "bot.validation.invite": "Это приглашение уже не ждёт."
+  "bot.validation.invite": "Это приглашение уже не ждёт.",
+  "bot.me.btn_digest": "🌅 Утренняя сводка: {{.State}}",
+  "bot.me.digest_off": "выключена",
+  "bot.me.digest_title": "🌅 Утренняя сводка\nКаждое утро в выбранный час: отмеченные ниже пункты.\n\nСостояние: {{.State}}\nЧас: {{.Hour}}:00",
+  "bot.me.digest_on_state": "✅ включена",
+  "bot.me.digest_off_state": "⏸ выключена",
+  "bot.me.btn_digest_toggle": "🌅 Сводка",
+  "bot.me.digest_hour_title": "🕙 В котором часу присылать сводку?",
+  "bot.me.btn_digest_hour": "🕙 Час: {{.Hour}}:00",
+  "bot.me.part.weather": "🌤 Погода",
+  "bot.me.part.yesterday": "💡 Свет вчера",
+  "bot.me.part.now": "⚡ Свет сейчас",
+  "bot.me.part.today": "📅 Дела на сегодня",
+  "bot.me.part.tip": "🤖 Совет на день (ИИ)",
+  "bot.me.part.fun": "🎲 Факт или анекдот (ИИ)",
+  "bot.me.digest_ai_note": "🤖 Пункты ИИ пишет помощник дома: они появятся, когда владелец его включит (⚙️ Настройки → 🧰 Дополнительно → 🤖 Помощник).",
+  "bot.me.digest_no_city": "🌤 Для погоды нужен город дома: владелец указывает его в ⚙️ Настройки → 🧰 Дополнительно → 🏠 Изменить адрес.",
+  "bot.me.part.holidays": "🎉 Праздники сегодня (ИИ)"
 }
