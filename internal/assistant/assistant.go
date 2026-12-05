@@ -67,6 +67,8 @@ type Assistant struct {
 	sleep func(ctx context.Context, d time.Duration) error
 	log   *slog.Logger
 	tools []*tool
+	// lists keeps the home's lists (SetLists); nil: no list tools.
+	lists ListKeeper
 }
 
 // New creates an Assistant over the repositories; battery may be nil.
@@ -74,7 +76,8 @@ func New(repos *domain.Repositories, battery BatteryEstimator, logger *slog.Logg
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Assistant{repos: repos, battery: battery, now: time.Now, sleep: sleepCtx, log: logger, tools: tools()}
+	return &Assistant{repos: repos, battery: battery, now: time.Now, sleep: sleepCtx, log: logger,
+		tools: append(tools(), listTools()...)}
 }
 
 // Request is one question.
@@ -123,6 +126,9 @@ type Result struct {
 	Err error
 	// ID is the question's row in the log (0: not logged).
 	ID int64
+	// Changes are the changes of the lists the answer made, in order (to
+	// undo them).
+	Changes []Change
 }
 
 // logTimeout bounds writing the log, also after the question ran out of
@@ -206,6 +212,7 @@ func (a *Assistant) ask(ctx context.Context, req Request, start time.Time) *Resu
 	if err != nil {
 		return fail(err)
 	}
+	defer func() { res.Changes = e.changes }()
 	offered := a.offered(req.Actor.Role)
 	defs := make([]llm.Tool, len(offered))
 	for i, t := range offered {
@@ -276,7 +283,7 @@ func (r *Result) finish(text string) {
 func (a *Assistant) offered(role domain.Role) []*tool {
 	var out []*tool
 	for _, t := range a.tools {
-		if t.money && !role.SeesFinance() {
+		if (t.money && !role.SeesFinance()) || (t.list && a.lists == nil) {
 			continue
 		}
 		out = append(out, t)

@@ -24,6 +24,9 @@ type fakeChat struct {
 	answer    string
 	err       error
 	questions []string
+	// calls, when set, are the tool calls of the first answer (home_now
+	// otherwise).
+	calls []llm.ToolCall
 }
 
 func (f *fakeChat) Name() string  { return f.name }
@@ -37,7 +40,11 @@ func (f *fakeChat) Chat(_ context.Context, msgs []llm.Message, tools []llm.Tool,
 	last := msgs[len(msgs)-1]
 	if last.Role == llm.RoleUser && len(tools) > 0 {
 		f.questions = append(f.questions, last.Content)
-		return &llm.Reply{Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{Name: "home_now"}}}}, nil
+		calls := f.calls
+		if len(calls) == 0 {
+			calls = []llm.ToolCall{{Name: "home_now"}}
+		}
+		return &llm.Reply{Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: calls}}, nil
 	}
 	return &llm.Reply{Message: llm.Message{Role: llm.RoleAssistant, Content: f.answer}}, nil
 }

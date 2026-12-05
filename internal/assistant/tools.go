@@ -34,8 +34,10 @@ const (
 type tool struct {
 	def llm.Tool
 	// money marks a tool with the money of the home: offered only to the
-	// roles that see it (domain.Role.SeesFinance).
+	// roles that see it (domain.Role.SeesFinance); list a tool of the
+	// home's lists, offered when the assistant has them (SetLists).
 	money bool
+	list  bool
 	run   func(ctx context.Context, e *env, args map[string]any) (*table, error)
 }
 
@@ -144,6 +146,9 @@ type env struct {
 	inverters []*domain.Inverter
 	states    map[int64]*domain.InverterState
 	loaded    bool
+
+	// changes are the changes of the lists this question made.
+	changes []Change
 }
 
 // load reads the inverters of the home and their states once.

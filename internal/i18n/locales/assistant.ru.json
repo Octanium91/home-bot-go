@@ -24,5 +24,8 @@
   "assistant.settings.btn_check": "🔍 Проверить",
   "assistant.settings.check_ok": "✅ Модель отвечает: {{.Model}}.",
   "assistant.settings.check_failed": "❌ Модель не отвечает: {{.Reason}}.",
-  "assistant.settings.prompt_model": "🧠 Пришлите название модели (например, gemini-3.5-flash или gemma4:12b) или «-» для той, что читает фото."
+  "assistant.settings.prompt_model": "🧠 Пришлите название модели (например, gemini-3.5-flash или gemma4:12b) или «-» для той, что читает фото.",
+  "assistant.btn_undo": "↩️ Отменить",
+  "assistant.undone": "Отменено.",
+  "assistant.undone_partly": "Отменено, но не всё: что-то уже изменили."
 }

@@ -1163,3 +1163,18 @@ the ticked ones go anyway a week later (the pruner).
 is still to buy (`plans`, `shopping`, ticked by default; a person's own
 items only to them), and the tip for the day sees the plans.
 
+**By text and by voice.** The assistant reads and changes the lists
+(`assistant.ListKeeper`, `service.Items`, `SetLists`; prompt version 2):
+`list_items` (with the ids), `add_plan` (the text, the date `YYYY-MM-DD`
+and the time `HH:MM` the model works out from the dates of the prompt),
+`add_shopping`, `update_item` (the text, the day, no day), `mark_bought`,
+`delete_item`; for the whole family unless the person says it is just for
+them, only what was asked. Every change is kept in `Result.Changes` (the
+item before and after), and the answer gets "↩️ Undo" (`ask:undo:<token>`,
+`changesBox`, an hour), which takes them back, the last first: an added
+item is deleted, a deleted one restored, a changed one put back. With a
+voice message this is the voice control of the lists. A live run with
+Gemini (2026-12-05): "add milk, bread and cheese, and guests on Saturday at
+18:00" made three entries and the plan (Saturday being today, the answer
+said so), "the milk is bought, move the guests to Sunday at 17:00" found the
+items and changed them; 2 to 4 s and 5,000 to 9,000 tokens a question.

@@ -6,6 +6,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/Octanium91/home-bot-go/internal/llm"
+	"github.com/Octanium91/home-bot-go/internal/ocr"
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/service"
@@ -171,4 +175,43 @@ func TestListsMenuButton(t *testing.T) {
 	withLists(tb)
 	tb.text(t, "📝 Lists")
 	tb.expectLast(t, "📝 Lists of the home")
+}
+
+func TestAssistantChangesTheListsWithUndo(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	mem := withLists(tb)
+	chats, _ := withAssistant(tb)
+	tb.deps.Assistant.SetLists(tb.deps.Items)
+	tb.setSettings(t, func(s *domain.HomeSettings) {
+		s.Assistant = domain.AssistantSettings{Enabled: true, Provider: ocr.ReaderOllama}
+	})
+	chats.ollama.calls = []llm.ToolCall{
+		{Name: "add_shopping", Args: map[string]any{"items": []any{"milk", "bread"}}},
+		{Name: "add_plan", Args: map[string]any{"text": "Guests", "date": "2026-12-20", "time": "18:00"}},
+	}
+	chats.ollama.answer = "Added milk and bread, and the guests on the 20th at 18:00."
+
+	tb.text(t, "add milk and bread, and guests on the 20th at six")
+	answer := tb.waitAnswer(t, tb.api.last().messageID)
+	if !answer.hasButton(cbAsk + "undo:1") {
+		t.Fatalf("no undo: %v", answer.inlineData())
+	}
+	if len(mem.items) != 3 {
+		t.Fatalf("items = %d, want 3", len(mem.items))
+	}
+	for _, i := range mem.items {
+		if i.Kind == domain.ItemPlan && (i.Text != "Guests" || i.Date.Format(time.DateOnly) != "2026-12-20" || i.Time != 18*60 || !i.Shared()) {
+			t.Errorf("plan = %+v", i)
+		}
+	}
+	tb.press(t, answer.messageID, cbAsk+"undo:1")
+	if len(mem.items) != 0 || tb.lastAnswer() != "Undone." {
+		t.Errorf("after the undo: %d items, toast %q", len(mem.items), tb.lastAnswer())
+	}
+	// A second press is late.
+	tb.press(t, answer.messageID, cbAsk+"undo:1")
+	if tb.lastAnswer() != "It can no longer be brought back." {
+		t.Errorf("second undo toast = %q", tb.lastAnswer())
+	}
 }

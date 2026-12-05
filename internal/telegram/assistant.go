@@ -172,10 +172,18 @@ func (b *Bot) answerQuestion(ctx context.Context, j askJob) {
 	if res.Status == assistant.StatusOK || res.Status == assistant.StatusNoData {
 		text, html = assistantHTML(res.Answer), true
 	}
-	var kb *models.InlineKeyboardMarkup
+	var rows [][]models.InlineKeyboardButton
+	if len(res.Changes) > 0 {
+		token := b.changes.put(j.home.ID, res.Changes, b.now())
+		rows = append(rows, row(btn(b.t(j.lang, "assistant.btn_undo"), cbAsk+"undo:"+token)))
+	}
 	if res.ID != 0 && (res.Status == assistant.StatusOK || res.Status == assistant.StatusNoData) {
 		id := strconv.FormatInt(res.ID, 10)
-		kb = keyboard(row(btn("👍", cbAsk+"fb:"+id+":1"), btn("👎", cbAsk+"fb:"+id+":-1")))
+		rows = append(rows, row(btn("👍", cbAsk+"fb:"+id+":1"), btn("👎", cbAsk+"fb:"+id+":-1")))
+	}
+	var kb *models.InlineKeyboardMarkup
+	if len(rows) > 0 {
+		kb = keyboard(rows...)
 	}
 	if err := b.editRich(ctx, j.chatID, j.placeholder, text, html, kb); err != nil {
 		b.log.Warn("telegram: deliver the answer of the assistant", "chat", j.chatID, "err", err)
@@ -241,9 +249,14 @@ func (b *Bot) editRich(ctx context.Context, chatID int64, messageID int, text st
 	return err
 }
 
-// cbAskButton handles the buttons under an answer: "fb:<id>:<1|-1>".
+// cbAskButton handles the buttons under an answer: "fb:<id>:<1|-1>" and
+// "undo:<token>".
 func (b *Bot) cbAskButton(ctx context.Context, c *call, arg string) {
 	parts := strings.Split(arg, ":")
+	if len(parts) == 2 && parts[0] == "undo" {
+		b.undoChanges(ctx, c, parts[1])
+		return
+	}
 	if len(parts) != 3 || parts[0] != "fb" || b.deps.Assistant == nil {
 		b.answer(ctx, c, b.t(c.lang, "core.invalid_choice"), false)
 		return
@@ -459,3 +472,83 @@ func (r *rateLimit) allow(key int64, now time.Time) bool {
 
 // String renders the limit for logs.
 func (r *rateLimit) String() string { return fmt.Sprintf("%d per %s", r.n, r.span) }
+
+// changesBox keeps the changes of the lists the answers made lately, to
+// undo them from the button under an answer.
+type changesBox struct {
+	mu   sync.Mutex
+	sets map[string]changeSet
+	next int
+}
+
+type changeSet struct {
+	home    int64
+	changes []assistant.Change
+	at      time.Time
+}
+
+// put keeps the changes of an answer and returns their token.
+func (cb *changesBox) put(home int64, changes []assistant.Change, now time.Time) string {
+	cb.mu.Lock()
+	defer cb.mu.Unlock()
+	if cb.sets == nil {
+		cb.sets = map[string]changeSet{}
+	}
+	for k, s := range cb.sets {
+		if now.Sub(s.at) > undoFor {
+			delete(cb.sets, k)
+		}
+	}
+	cb.next++
+	token := strconv.Itoa(cb.next)
+	cb.sets[token] = changeSet{home: home, changes: changes, at: now}
+	return token
+}
+
+// take returns and forgets the changes of a token of the home.
+func (cb *changesBox) take(token string, home int64, now time.Time) ([]assistant.Change, bool) {
+	cb.mu.Lock()
+	defer cb.mu.Unlock()
+	s, ok := cb.sets[token]
+	if !ok || s.home != home || now.Sub(s.at) > undoFor {
+		return nil, false
+	}
+	delete(cb.sets, token)
+	return s.changes, true
+}
+
+// undoChanges takes back what an answer changed in the lists, the last
+// change first.
+func (b *Bot) undoChanges(ctx context.Context, c *call, token string) {
+	lang := c.lang
+	changes, ok := b.changes.take(token, c.home.ID, b.now())
+	if !ok || b.deps.Items == nil {
+		b.answer(ctx, c, b.t(lang, "lists.undo_late"), false)
+		b.setKeyboard(ctx, c.chatID, c.in.messageID, nil)
+		return
+	}
+	failed := 0
+	for n := len(changes) - 1; n >= 0; n-- {
+		ch := changes[n]
+		var err error
+		switch ch.Kind {
+		case assistant.ChangeAdded:
+			_, err = b.deps.Items.Delete(ctx, c.home, c.actor, ch.After.ID)
+		case assistant.ChangeDeleted:
+			err = b.deps.Items.Restore(ctx, ch.Before)
+		case assistant.ChangeUpdated:
+			err = b.deps.Items.Put(ctx, c.home, c.actor, ch.Before)
+		}
+		if err != nil {
+			failed++
+			b.log.Warn("telegram: undo a change of the lists", "home", c.home.ID, "kind", ch.Kind, "err", err)
+		}
+	}
+	b.log.Info("telegram: changes of the lists undone", "home", c.home.ID, "changes", len(changes), "failed", failed)
+	key := "assistant.undone"
+	if failed > 0 {
+		key = "assistant.undone_partly"
+	}
+	b.answer(ctx, c, b.t(lang, key), false)
+	b.setKeyboard(ctx, c.chatID, c.in.messageID, nil)
+}

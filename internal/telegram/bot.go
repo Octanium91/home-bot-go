@@ -235,8 +235,10 @@ type Bot struct {
 	// bounds the questions of a person.
 	askTurn chan struct{}
 	askRate *rateLimit
-	// undo keeps the list items deleted lately (lists.go).
-	undo undoBox
+	// undo keeps the list items deleted lately (lists.go); changes the
+	// changes of the lists the assistant's answers made (assistant.go).
+	undo    undoBox
+	changes changesBox
 	// gpu is held while the home server's model works (a photo read, an
 	// answer of the assistant): one at a time on one graphics chip.
 	gpu sync.Mutex
