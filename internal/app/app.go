@@ -18,6 +18,7 @@ import (
 
 	"github.com/Octanium91/home-bot-go/internal/assistant"
 	"github.com/Octanium91/home-bot-go/internal/buildinfo"
+	"github.com/Octanium91/home-bot-go/internal/changelog"
 	"github.com/Octanium91/home-bot-go/internal/config"
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/gemini"
@@ -421,6 +422,9 @@ func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *p
 	items := service.NewItems(repos)
 	ast := assistant.New(repos, mon, logger)
 	ast.SetLists(items)
+	// The changelog, with the build that first runs a new entry noted.
+	changes := loadChanges(store, logger)
+	ast.SetChanges(changes, buildinfo.Get)
 	bot, err := telegram.New(cfg, telegram.Deps{
 		Repos:         repos,
 		Translator:    tr,
@@ -436,6 +440,7 @@ func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *p
 		Assistant:     ast,
 		Items:         items,
 		Chats:         readerFactory{ollamaTimeout: cfg.OllamaTimeout},
+		Changes:       changes,
 		ServerTime:    serverTime,
 		Settings:      store,
 		CheckDatabase: postgres.Check,
@@ -512,6 +517,23 @@ func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *p
 // noteOwner keeps the superuser's Telegram id and language with the
 // settings, for the set-up to know whom to ask while the database cannot be
 // reached (the bot notes it again whenever they write).
+// loadChanges reads the changelog of this build; a release build notes
+// itself for the entries no build brought before (changelog.Stamp).
+func loadChanges(store *config.Store, logger *slog.Logger) *changelog.Book {
+	current := ""
+	if i := buildinfo.Get(); i.Release {
+		current = i.Number
+	}
+	noted, changed := changelog.Stamp(store.Get().ChangeBuilds, current)
+	if changed {
+		if err := store.Update(func(c *config.Config) { c.ChangeBuilds = noted }); err != nil {
+			logger.Warn("note the build of the changelog", "err", err)
+		}
+	}
+	book := changelog.Load(noted)
+	return &book
+}
+
 func noteOwner(ctx context.Context, repos *domain.Repositories, store *config.Store, logger *slog.Logger) {
 	homes, err := repos.Users.ListHomes(ctx)
 	if err != nil {

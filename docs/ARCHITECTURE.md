@@ -61,7 +61,7 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 
 | Table | Purpose |
 |-------|---------|
-| `users` | Telegram user, chat id, language, time zone, `onboarded` flag; the people of the home (§13): `role` (`superuser`, `admin`, `observer`), `home_id` (the superuser whose home a member belongs to, NULL for the superuser), Telegram `name` / `username`, `blocked`, `removed_at` (the row of a removed member stays), `invited_by`; the inverter alerts the person wants (`alerts`: `all`, `important`, `none`) and `quiet_night` (migration 00011) ; the morning digest (`digest_enabled`, `digest_hour` 0..23, default 10, `digest_parts` TEXT[], migration 00016, §5.1) ; the evening digest (`evening_enabled`, `evening_hour` default 21, `evening_parts`, migration 00018) |
+| `users` | Telegram user, chat id, language, time zone, `onboarded` flag; the people of the home (§13): `role` (`superuser`, `admin`, `observer`), `home_id` (the superuser whose home a member belongs to, NULL for the superuser), Telegram `name` / `username`, `blocked`, `removed_at` (the row of a removed member stays), `invited_by`; the inverter alerts the person wants (`alerts`: `all`, `important`, `none`) and `quiet_night` (migration 00011) ; the morning digest (`digest_enabled`, `digest_hour` 0..23, default 10, `digest_parts` TEXT[], migration 00016, §5.1) ; the evening digest (`evening_enabled`, `evening_hour` default 21, `evening_parts`, migration 00018) ; `news_off`: not told what a new build brought (migration 00019, §14) |
 | `invites` | invitations to a home: the SHA-256 of a one-time token, the role, `expires_at`, `used_at` / `used_by`, `revoked_at` |
 | `bot_secrets` | the secrets of the bot itself, sealed (`internal/secret`): `telegram_token` (migration 00013) |
 | `home_items` | the lists of a home (§17): `kind` `plan` (with `due_date` and maybe `due_time`: a plan; without: a note) or `shopping`, `text`, `owner_id` (NULL: the home's, the default; else one person's own), `done` / `done_at`, `created_by`; bought entries go a week after the tick, past plans with the journal (migration 00017) |
@@ -928,7 +928,7 @@ hides the money and the settings buttons accordingly. The menu of a chat
 without one of its own is `/start` only: a stranger can do nothing else,
 and a member who is blocked or removed loses the chat's menu and gets that
 one. The "/" menu of a member lists the commands people use
-(`publishedCommands`; `/current_month`, `/rescan`, `/reset`, `/about` are
+(`publishedCommands`; `/current_month`, `/rescan`, `/reset`, `/about`, `/changes` are
 menu buttons and still answer when typed), `/start`, `/language` and
 `/cancel` while the set-up runs. Navigation (`nav.go`): ❓ Help explains the
 buttons of the role (`helpScreen`, with About and the language), text the
@@ -1010,6 +1010,31 @@ release `build-N` at the commit. Last,
 (an index and its platform manifests together): a private repository has
 a small packages quota.
 
+**The changelog** (`internal/changelog`, `internal/telegram/changes.go`)
+tells the people what each build brought. The entries are written by hand
+in `internal/changelog/changelog.json`, newest first, each with its id, its
+day and its points in every language of the bot (the package test checks
+the ids, the days and that every language has as many points as English).
+A build number is known only once CI made the release, after the commit
+that adds the entry, so a new entry is written without one:
+`changelog.Stamp` notes the number of the first release build that starts
+with it, kept with the settings of the bot (`config.Config.ChangeBuilds`);
+the older entries carry theirs in the file (`"-"`: the first versions,
+before the builds were numbered). `/changes` and ℹ️ About → 📜 What's new
+page through it, four entries a page. A release build that starts with
+entries newer than the last told (`config.Config.ChangesSeen`) sends every
+person of the home who did not turn it off (`users.news_off`: ⚙️ Settings →
+🆕 Update news, or 🔕 under the message) what they brought, once; the
+first build with the changelog tells only its own entry, a local or test
+build tells nothing, and a send that fails for want of a connection leaves
+the news to the next start. The assistant's `about_bot` tool (§16) reads
+the same book: the build that runs and the entries in the language of the
+question.
+
+**Writing an entry.** A change people notice gets one: the next id, the
+day, one to three short points in English, Ukrainian and Russian, no build
+(the bot notes it). Fixes nobody sees and the inner work do not.
+
 ## 15. Web panel (`internal/web`)
 
 A small web server of the bot (`-web-addr`, else `web_addr`, `:8080`;
@@ -1069,6 +1094,7 @@ the numbers right. The tools:
 | `journal` | `event_log`, by category and type, most recent first |
 | `payments` | the payments for the months asked or paid in them (a bill is paid the month after) |
 | `meter_readings` | the readings by month with the consumption |
+| `about_bot` | the build that runs and the changelog (§14), in the language of the question; prompt version 3 |
 
 The money tools (`payments`, `meter_readings`) are offered only to the roles
 that see the money; the journal hides the finance entries from them and the

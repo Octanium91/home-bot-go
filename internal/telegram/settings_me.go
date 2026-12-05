@@ -15,7 +15,7 @@ import (
 // from the full menu.
 
 // cbMe is the prefix of the personal settings.
-const cbMe = "me:" // + menu | alerts | lvl:<level> | night | digest | dg:... | close
+const cbMe = "me:" // + menu | alerts | lvl:<level> | night | digest | dg:... | evening | eg:... | news | close
 
 // alertLevelIcons mark the levels on their buttons.
 var alertLevelIcons = map[domain.AlertLevel]string{
@@ -41,6 +41,7 @@ func (b *Bot) memberSettings(c *call) (string, *models.InlineKeyboardMarkup) {
 		row(btn(b.alertsButton(c), cbMe+"alerts")),
 		row(btn(b.digestButton(c, morningSide), cbMe+"digest")),
 		row(btn(b.digestButton(c, eveningSide), cbMe+"evening")),
+		row(toggleButton(!c.actor.NewsOff, b.t(lang, "bot.me.btn_news"), cbMe+"news")),
 		row(btn(languageName(lang), cbHelp+"lang")),
 		row(btn(b.t(lang, "bot.settings.btn_close"), cbMe+"close")),
 	)
@@ -102,6 +103,14 @@ func (b *Bot) cbPersonal(ctx context.Context, c *call, arg string) {
 		}
 		b.log.Info("telegram: alerts set", "user", c.actor.ID, "level", level, "quiet_night", night)
 		text, kb := b.alertsMenu(c)
+		show(b.t(lang, "bot.settings.saved"), text, kb)
+	case "news":
+		if err := b.deps.Home.SetNewsOff(ctx, c.actor, !c.actor.NewsOff); err != nil {
+			b.reportError(ctx, c, err)
+			return
+		}
+		b.log.Info("telegram: update news set", "user", c.actor.ID, "off", c.actor.NewsOff)
+		text, kb := b.settingsScreen(ctx, c)
 		show(b.t(lang, "bot.settings.saved"), text, kb)
 	case "digest", "dg", "evening", "eg":
 		b.cbDigest(ctx, c, parts)

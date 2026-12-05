@@ -38,6 +38,8 @@ type tool struct {
 	// home's lists, offered when the assistant has them (SetLists).
 	money bool
 	list  bool
+	// about marks about_bot, offered when the assistant has the changelog.
+	about bool
 	run   func(ctx context.Context, e *env, args map[string]any) (*table, error)
 }
 

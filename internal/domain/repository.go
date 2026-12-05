@@ -42,6 +42,9 @@ type UserRepository interface {
 	SetDigest(ctx context.Context, id int64, enabled bool, hour int, parts []DigestPart) error
 	// SetEvening does the same for the evening digest.
 	SetEvening(ctx context.Context, id int64, enabled bool, hour int, parts []DigestPart) error
+	// SetNewsOff stops (or starts again) telling the user what a new build
+	// brought (ErrNotFound for an unknown id).
+	SetNewsOff(ctx context.Context, id int64, off bool) error
 	// Rejoin makes a removed user a member again with u's role, home,
 	// inviter, names, chat and language (not blocked, onboarded).
 	Rejoin(ctx context.Context, u *User) error

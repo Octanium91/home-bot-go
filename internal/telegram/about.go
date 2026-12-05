@@ -14,11 +14,12 @@ import (
 // about.go is /about and the "About" button of the main menu: which build
 // of the bot runs (internal/buildinfo). A release build names its number,
 // commit, date and who started it; any other build says it is a local or
-// test one and shows what is known, "unknown" for the rest.
+// test one and shows what is known, "unknown" for the rest. 📜 What's new
+// opens the changelog (changes.go).
 
 // cmdAbout handles /about.
 func (b *Bot) cmdAbout(ctx context.Context, c *call) {
-	text, kb := b.aboutText(c.lang, c.home.Location(), buildinfo.Get())
+	text, kb := b.aboutText(c.lang, c.home.Location(), b.buildInfo())
 	b.reply(ctx, c, text, kb)
 }
 
@@ -64,9 +65,15 @@ func (b *Bot) aboutText(lang domain.Language, loc *time.Location, i buildinfo.In
 		sb.WriteString("\n")
 		sb.WriteString(line)
 	}
-	var kb *models.InlineKeyboardMarkup
+	var rows [][]models.InlineKeyboardButton
 	if url := i.CommitURL(); url != "" {
-		kb = keyboard(row(models.InlineKeyboardButton{Text: b.t(lang, "bot.about.btn_commit"), URL: url}))
+		rows = append(rows, row(models.InlineKeyboardButton{Text: b.t(lang, "bot.about.btn_commit"), URL: url}))
 	}
-	return sb.String(), kb
+	if b.deps.Changes != nil {
+		rows = append(rows, row(btn(b.t(lang, "bot.about.btn_changes"), cbChanges+"open")))
+	}
+	if len(rows) == 0 {
+		return sb.String(), nil
+	}
+	return sb.String(), keyboard(rows...)
 }

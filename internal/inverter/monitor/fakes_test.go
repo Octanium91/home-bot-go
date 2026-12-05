@@ -79,6 +79,8 @@ func (f *fakeUsers) SetEvening(context.Context, int64, bool, int, []domain.Diges
 	return nil
 }
 
+func (f *fakeUsers) SetNewsOff(context.Context, int64, bool) error { return nil }
+
 func (f *fakeUsers) SetDigest(context.Context, int64, bool, int, []domain.DigestPart) error {
 	return nil
 }
