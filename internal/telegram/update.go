@@ -24,6 +24,9 @@ const (
 	inputCommand
 	inputCallback
 	inputPhoto
+	// inputVoice is a voice message: it becomes text (voice.go) before it
+	// is routed.
+	inputVoice
 )
 
 // input is the transport-independent view of one update.
@@ -50,6 +53,10 @@ type input struct {
 	groupID      string
 	// badImage marks an image file the readers cannot take (HEIC, GIF, ...).
 	badImage bool
+	// voiceSeconds and voiceMime describe a voice message (inputVoice; its
+	// file is fileID).
+	voiceSeconds int
+	voiceMime    string
 }
 
 // readableImages are the image files the readers take besides photos.
@@ -102,6 +109,12 @@ func parseUpdate(upd *models.Update) (in input, ok bool) {
 			in.fileID, in.fileUniqueID = d.FileID, d.FileUniqueID
 			in.text, in.groupID = strings.TrimSpace(m.Caption), m.MediaGroupID
 			in.badImage = !readableImages[strings.ToLower(d.MimeType)]
+			return in, true
+		}
+		if v := m.Voice; v != nil {
+			in.kind = inputVoice
+			in.fileID, in.fileUniqueID = v.FileID, v.FileUniqueID
+			in.voiceSeconds, in.voiceMime = v.Duration, v.MimeType
 			return in, true
 		}
 		text := strings.TrimSpace(m.Text)
@@ -360,6 +373,10 @@ func (b *Bot) refuse(ctx context.Context, in input, err error) {
 // onboarding wizard or the dialogue FSM; idle input falls through to the
 // idle handlers.
 func (b *Bot) route(ctx context.Context, c *call) {
+	// A voice message is its words from here on, or nothing.
+	if c.in.kind == inputVoice && !b.voiceToText(ctx, c) {
+		return
+	}
 	// The reply-keyboard main menu sends plain text; its labels are
 	// commands in disguise and must reach the same handlers.
 	if c.in.kind == inputText {

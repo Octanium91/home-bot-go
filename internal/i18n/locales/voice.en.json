@@ -1,0 +1,8 @@
+{
+  "voice.heard": "🎤 «{{.Text}}»",
+  "voice.unavailable": "🎤 I do not listen to voice messages yet: the owner of the home can switch on the assistant with a Google key. Please write it in text.",
+  "voice.unavailable_owner": "🎤 Voice messages need the assistant with a Google key: ⚙️ Settings → 🧰 More → 🤖 Assistant, and the key in 📷 Photos. Meanwhile, please write it in text.",
+  "voice.too_long": "🎤 That is a long one: I listen to voice messages up to {{.Seconds}} s. Please make it shorter.",
+  "voice.failed": "🎤 I could not make out the voice message. Try again or write it in text.",
+  "voice.empty": "🎤 I heard no words. Try again a bit closer to the microphone."
+}

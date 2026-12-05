@@ -128,6 +128,8 @@ question needs goes to Google, and a free key allows a few questions a
 day). The numbers are computed by the bot, the model only words them; the
 money only for those who see it. Every question is logged with what it
 took, to make the answers better (👍 / 👎 under each answer).
+Voice messages work too (Google's model listens, up to 90 s): the bot
+quotes what it heard and goes on as if it had been written.
 
 Photos of the meters (one or several at once) are stored as they arrive and
 read in the background: by the local Ollama first, by Gemini when Ollama is

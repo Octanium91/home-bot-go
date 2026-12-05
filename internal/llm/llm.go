@@ -111,3 +111,12 @@ func RetryAfter(err error) (time.Duration, bool) {
 	}
 	return 0, false
 }
+
+// Transcriber turns a voice message into text (Gemini).
+type Transcriber interface {
+	// Transcribe returns the words of the audio (mime: "audio/ogg", ...) in
+	// their own language, "" when nobody speaks; languages names the
+	// languages the speaker most likely speaks ("Ukrainian or Russian"),
+	// "" for no hint.
+	Transcribe(ctx context.Context, audio []byte, mime, languages string) (string, Usage, error)
+}
