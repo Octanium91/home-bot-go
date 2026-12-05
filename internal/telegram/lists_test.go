@@ -193,7 +193,7 @@ func TestAssistantChangesTheListsWithUndo(t *testing.T) {
 	chats.ollama.answer = "Added milk and bread, and the guests on the 20th at 18:00."
 
 	tb.text(t, "add milk and bread, and guests on the 20th at six")
-	answer := tb.waitAnswer(t, tb.api.last().messageID)
+	answer := tb.waitAnswer(t, tb.placeholder(t).messageID)
 	if !answer.hasButton(cbAsk + "undo:1") {
 		t.Fatalf("no undo: %v", answer.inlineData())
 	}
