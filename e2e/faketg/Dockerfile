@@ -2,7 +2,7 @@
 
 # The stand-in for api.telegram.org of the end-to-end test (e2e/), Alpine
 # only like the rest. Built from the repository root.
-FROM golang:1.27.1-alpine AS build
+FROM golang:1.27.4-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY e2e/faketg ./e2e/faketg
