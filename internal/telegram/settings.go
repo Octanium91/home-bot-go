@@ -64,6 +64,7 @@ func (b *Bot) settingsMenu(ctx context.Context, c *call) (string, *models.Inline
 		row(btn(b.t(lang, "bot.settings.btn_hour", map[string]any{"Hour": st.NotifyHour}), cbSet+"hour")),
 		row(btn(b.t(lang, "bot.settings.btn_inverters", map[string]any{"Count": inverters}), cbSet+"inv")),
 		row(btn(b.alertsButton(c), cbMe+"alerts")),
+		row(btn(b.digestButton(c), cbMe+"digest")),
 		row(btn(b.t(lang, "bot.settings.btn_users"), cbUsers+"list")),
 		row(btn(languageName(lang), cbSet+"lang"), btn("🕒 "+c.home.Timezone, cbSet+"tz")),
 		row(btn(b.t(lang, "bot.settings.btn_more"), cbSet+"more")),

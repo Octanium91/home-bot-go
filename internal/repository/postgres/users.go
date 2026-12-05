@@ -21,7 +21,7 @@ const defaultTimezone = "Europe/Kyiv"
 
 // userColumns is the column list every user query selects, in scanUser order.
 const userColumns = `id, telegram_id, chat_id, language, timezone, onboarded, role, home_id, name, username,
-       blocked, removed_at, invited_by, alerts, quiet_night, created_at, updated_at`
+       blocked, removed_at, invited_by, alerts, quiet_night, digest_enabled, digest_hour, digest_parts, created_at, updated_at`
 
 const (
 	sqlUserByTelegramID = `SELECT ` + userColumns + ` FROM users WHERE telegram_id = $1`
@@ -31,7 +31,7 @@ const (
 	sqlUserCreate = `
 INSERT INTO users (telegram_id, chat_id, language, timezone, onboarded, role, home_id, name, username, invited_by)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-RETURNING id, created_at, updated_at`
+RETURNING id, digest_hour, digest_parts, created_at, updated_at`
 
 	// onboarded is monotonic: "users.onboarded OR $4" means that a stale
 	// snapshot written back by a concurrent handler (every Telegram update
@@ -55,6 +55,7 @@ RETURNING onboarded, updated_at`
 	sqlUserSetRole       = `UPDATE users SET role = $2, updated_at = now() WHERE id = $1 AND home_id IS NOT NULL`
 	sqlUserSetBlocked    = `UPDATE users SET blocked = $2, updated_at = now() WHERE id = $1 AND home_id IS NOT NULL`
 	sqlUserSetAlerts     = `UPDATE users SET alerts = $2, quiet_night = $3, updated_at = now() WHERE id = $1`
+	sqlUserSetDigest     = `UPDATE users SET digest_enabled = $2, digest_hour = $3, digest_parts = $4, updated_at = now() WHERE id = $1`
 	sqlUserRemove        = `
 UPDATE users SET removed_at = $2, blocked = FALSE, updated_at = now() WHERE id = $1 AND home_id IS NOT NULL`
 	sqlUserRejoin = `
@@ -89,11 +90,13 @@ func scanUser(r rowScanner) (*domain.User, error) {
 		u                 domain.User
 		homeID, invitedBy *int64
 		removedAt         *time.Time
+		parts             []string
 	)
 	if err := r.Scan(&u.ID, &u.TelegramID, &u.ChatID, &u.Language, &u.Timezone, &u.Onboarded, &u.Role, &homeID,
-		&u.Name, &u.Username, &u.Blocked, &removedAt, &invitedBy, &u.Alerts, &u.QuietNight, &u.CreatedAt, &u.UpdatedAt); err != nil {
+		&u.Name, &u.Username, &u.Blocked, &removedAt, &invitedBy, &u.Alerts, &u.QuietNight, &u.DigestEnabled, &u.DigestHour, &parts, &u.CreatedAt, &u.UpdatedAt); err != nil {
 		return nil, err
 	}
+	u.DigestParts = digestParts(parts)
 	if homeID != nil {
 		u.HomeID = *homeID
 	}
@@ -104,6 +107,24 @@ func scanUser(r rowScanner) (*domain.User, error) {
 		u.RemovedAt = *removedAt
 	}
 	return &u, nil
+}
+
+// SetDigest implements domain.UserRepository.
+func (r *Users) SetDigest(ctx context.Context, id int64, enabled bool, hour int, parts []domain.DigestPart) error {
+	names := make([]string, 0, len(parts))
+	for _, p := range parts {
+		names = append(names, string(p))
+	}
+	return execAffecting(ctx, r.pool, "set user digest", sqlUserSetDigest, id, enabled, hour, names)
+}
+
+// digestParts converts the stored part names.
+func digestParts(names []string) []domain.DigestPart {
+	out := make([]domain.DigestPart, 0, len(names))
+	for _, n := range names {
+		out = append(out, domain.DigestPart(n))
+	}
+	return out
 }
 
 // SetAlerts implements domain.UserRepository.
@@ -139,11 +160,13 @@ func (r *Users) Create(ctx context.Context, u *domain.User) error {
 		u.Role = domain.RoleSuperuser
 	}
 	u.Language = u.Lang()
+	var parts []string
 	err := r.pool.QueryRow(ctx, sqlUserCreate, u.TelegramID, u.ChatID, u.Language, u.Timezone, u.Onboarded, u.Role,
-		nullableID(u.HomeID), u.Name, u.Username, nullableID(u.InvitedBy)).Scan(&u.ID, &u.CreatedAt, &u.UpdatedAt)
+		nullableID(u.HomeID), u.Name, u.Username, nullableID(u.InvitedBy)).Scan(&u.ID, &u.DigestHour, &parts, &u.CreatedAt, &u.UpdatedAt)
 	if err != nil {
 		return wrapErr("create user", err)
 	}
+	u.DigestParts = digestParts(parts)
 	return nil
 }
 

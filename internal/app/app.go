@@ -35,6 +35,7 @@ import (
 	"github.com/Octanium91/home-bot-go/internal/service"
 	"github.com/Octanium91/home-bot-go/internal/setup"
 	"github.com/Octanium91/home-bot-go/internal/telegram"
+	"github.com/Octanium91/home-bot-go/internal/weather"
 	"github.com/Octanium91/home-bot-go/internal/web"
 )
 
@@ -469,6 +470,10 @@ func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *p
 	}, *cfg)
 
 	sched := scheduler.New(repos, tr, bot, logger)
+	// The morning digest: the weather of the home's city (Open-Meteo), the
+	// parts the assistant's model writes.
+	sched.SetWeather(weather.New())
+	sched.SetAdvisor(bot)
 
 	// Before the workers start, so that the monitor has not replaced the
 	// inverter readings yet: a downtime since the last heartbeat is recorded

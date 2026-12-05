@@ -30,6 +30,7 @@ bills, reports) and monitors solar/hybrid inverters on the local network.
 │  internal/ocr                 photo reading: prompt, parsing, chain  │
 │  internal/ollama, gemini      the photo readers (ocr.Reader) and     │
 │                               the assistant's models (llm.Chatter)   │
+│  internal/weather             today's weather (Open-Meteo)           │
 │  internal/inverter/discovery  LAN scanner (domain.Scanner)           │
 │  internal/inverter/driver     driver factory (domain.DriverFactory)  │
 │  internal/inverter/deye       Deye register profiles → Telemetry     │
@@ -60,7 +61,7 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 
 | Table | Purpose |
 |-------|---------|
-| `users` | Telegram user, chat id, language, time zone, `onboarded` flag; the people of the home (§13): `role` (`superuser`, `admin`, `observer`), `home_id` (the superuser whose home a member belongs to, NULL for the superuser), Telegram `name` / `username`, `blocked`, `removed_at` (the row of a removed member stays), `invited_by`; the inverter alerts the person wants (`alerts`: `all`, `important`, `none`) and `quiet_night` (migration 00011) |
+| `users` | Telegram user, chat id, language, time zone, `onboarded` flag; the people of the home (§13): `role` (`superuser`, `admin`, `observer`), `home_id` (the superuser whose home a member belongs to, NULL for the superuser), Telegram `name` / `username`, `blocked`, `removed_at` (the row of a removed member stays), `invited_by`; the inverter alerts the person wants (`alerts`: `all`, `important`, `none`) and `quiet_night` (migration 00011) ; the morning digest (`digest_enabled`, `digest_hour` 0..23, default 10, `digest_parts` TEXT[], migration 00016, §5.1) |
 | `invites` | invitations to a home: the SHA-256 of a one-time token, the role, `expires_at`, `used_at` / `used_by`, `revoked_at` |
 | `bot_secrets` | the secrets of the bot itself, sealed (`internal/secret`): `telegram_token` (migration 00013) |
 | `assistant_requests` | every question to the assistant (§16): the home and who asked (role, language of the answer), the question, the answer, the status and error, provider, model, `prompt_version`, rounds, tokens, duration, the 👍/👎 `feedback`; pruned with the journal (`history_months`) (migration 00014) |
@@ -404,6 +405,50 @@ missed while it was down), it evaluates:
 
 `reminder_log` guarantees at-most-once delivery per `(user, kind, period, stage)`,
 which is what makes the at-or-after rule and the repeated passes safe.
+
+### 5.1 The morning digest (`internal/scheduler/digest.go`, `internal/weather`, `internal/telegram/digest.go`)
+
+Optional and off by default, each person's own: ⚙️ Settings (the owner's
+menu or a member's) → 🌅 Morning digest: on or off, the hour (6 to 12, local
+to the home) and the parts (`domain.DigestPart`), ticked by default the
+first four:
+
+| Part | What it tells |
+|------|---------------|
+| `weather` | today in the city of the home (its address, `locations.city`): the range of the temperature, the sky, the chance of precipitation, the strongest wind (Open-Meteo, `internal/weather`) |
+| `yesterday` | `inverter_days` of yesterday: hours with and without the grid, the outages and the longest; the lowest charge of yesterday's outages (`GridOutages`) |
+| `now` | the inverter's state: the grid and since when it is gone, the charge; that it does not answer |
+| `today` | for whoever records: the rent due today or overdue (unpaid), the last day of the meter readings (not submitted) |
+| `tip` | a tip for the day the assistant's model writes from the facts: the rest of the day hour by hour, yesterday, now |
+| `holidays` | today's holidays the model names: the country's, international, the city's day; only those it is sure of |
+| `fun` | a fact or a light joke the model writes |
+
+The scheduler's pass (every 15 minutes) sends it at or after the hour, at
+most `digestLate` (3 h) after it, once a day (`reminder_log`, kind `digest`,
+the local date as the stage; checked before anything is read, so a digest
+sent is never built again). The facts of a home are read once a pass for all
+its people, the weather only when somebody wants it or a tip.
+
+**Weather.** Open-Meteo, free and without a key; only the city leaves the
+bot, never the address. The geocoding matches names by their beginning, so a
+Ukrainian name looked up in Russian finds a village that starts like it
+("Березань" → "Березанка", far away): the city is looked up in
+Ukrainian, Russian and English in turn, the first language with a place of
+exactly that name wins (the most populous of them), otherwise the most
+populous place the first language found. Places are cached for good,
+forecasts for an hour; the forecast asks the day (`daily`) and the hours
+(`hourly`) in the place's time zone, the wind in m/s.
+
+**The AI parts** (`tip`, `holidays`, `fun`) need the home's assistant (§16)
+switched on: `scheduler.Advisor`, implemented by the bot (`Bot.Advise`),
+asks its model once a person a day for all the parts that person chose,
+without tools, in their language, as labelled lines (`TIP:`, `HOLIDAYS:`,
+`FUN:`; `-` for nothing sure), with the facts in English (`digestFacts.brief`:
+the hours of the rest of the day). The request is logged in
+`assistant_requests` (question `[digest] tip,holidays`). Without the model,
+or when it fails, the digest goes without those lines. A live run
+(2026-12-05, Gemini): about 1,100 tokens and 5 s, the holidays of the day
+right.
 
 ## 6. Photos (`internal/telegram/photos.go`, `internal/ocr`, `internal/ollama`, `internal/gemini`)
 

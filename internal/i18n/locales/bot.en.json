@@ -491,5 +491,22 @@
   "bot.validation.role": "That is not a role a member can have.",
   "bot.validation.member": "This person is not a member of the home.",
   "bot.validation.ttl": "An invitation can last 1 hour, 1 day or 7 days.",
-  "bot.validation.invite": "This invitation is no longer waiting."
+  "bot.validation.invite": "This invitation is no longer waiting.",
+  "bot.me.btn_digest": "🌅 Morning digest: {{.State}}",
+  "bot.me.digest_off": "off",
+  "bot.me.digest_title": "🌅 Morning digest\nEvery morning at the hour you choose: the parts ticked below.\n\nState: {{.State}}\nHour: {{.Hour}}:00",
+  "bot.me.digest_on_state": "✅ on",
+  "bot.me.digest_off_state": "⏸ off",
+  "bot.me.btn_digest_toggle": "🌅 Digest",
+  "bot.me.digest_hour_title": "🕙 At what hour should the digest come?",
+  "bot.me.btn_digest_hour": "🕙 Hour: {{.Hour}}:00",
+  "bot.me.part.weather": "🌤 Weather",
+  "bot.me.part.yesterday": "💡 Power yesterday",
+  "bot.me.part.now": "⚡ Power now",
+  "bot.me.part.today": "📅 Due today",
+  "bot.me.part.tip": "🤖 Tip for the day (AI)",
+  "bot.me.part.fun": "🎲 A fact or a joke (AI)",
+  "bot.me.digest_ai_note": "🤖 The AI parts are written by the home's assistant: they come once the owner switches it on (⚙️ Settings → 🧰 More → 🤖 Assistant).",
+  "bot.me.digest_no_city": "🌤 The weather needs the city of the home: the owner sets it in ⚙️ Settings → 🧰 More → 🏠 Change the address.",
+  "bot.me.part.holidays": "🎉 Holidays today (AI)"
 }

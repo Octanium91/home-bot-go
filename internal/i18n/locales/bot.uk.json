@@ -493,5 +493,22 @@
   "bot.validation.role": "Такої ролі в учасника бути не може.",
   "bot.validation.member": "Ця людина не є учасником дому.",
   "bot.validation.ttl": "Запрошення може діяти 1 годину, 1 добу або 7 днів.",
-  "bot.validation.invite": "Це запрошення вже не чекає."
+  "bot.validation.invite": "Це запрошення вже не чекає.",
+  "bot.me.btn_digest": "🌅 Ранкове зведення: {{.State}}",
+  "bot.me.digest_off": "вимкнено",
+  "bot.me.digest_title": "🌅 Ранкове зведення\nЩоранку о годині, яку ви оберете: позначені нижче пункти.\n\nСтан: {{.State}}\nГодина: {{.Hour}}:00",
+  "bot.me.digest_on_state": "✅ увімкнено",
+  "bot.me.digest_off_state": "⏸ вимкнено",
+  "bot.me.btn_digest_toggle": "🌅 Зведення",
+  "bot.me.digest_hour_title": "🕙 О котрій годині надсилати зведення?",
+  "bot.me.btn_digest_hour": "🕙 Година: {{.Hour}}:00",
+  "bot.me.part.weather": "🌤 Погода",
+  "bot.me.part.yesterday": "💡 Світло вчора",
+  "bot.me.part.now": "⚡ Світло зараз",
+  "bot.me.part.today": "📅 Справи на сьогодні",
+  "bot.me.part.tip": "🤖 Порада на день (ШІ)",
+  "bot.me.part.fun": "🎲 Факт або анекдот (ШІ)",
+  "bot.me.digest_ai_note": "🤖 Пункти ШІ пише помічник дому: вони з'являться, коли власник його увімкне (⚙️ Налаштування → 🧰 Додатково → 🤖 Помічник).",
+  "bot.me.digest_no_city": "🌤 Для погоди потрібне місто дому: власник вказує його в ⚙️ Налаштування → 🧰 Додатково → 🏠 Змінити адресу.",
+  "bot.me.part.holidays": "🎉 Свята сьогодні (ШІ)"
 }

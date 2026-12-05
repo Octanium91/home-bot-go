@@ -42,8 +42,13 @@ type User struct {
 	// unset); QuietNight makes them soundless at night (Night).
 	Alerts     AlertLevel
 	QuietNight bool
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	// DigestEnabled sends the person a morning digest at DigestHour (local
+	// to the home, 0..23) with the parts they chose (DigestParts).
+	DigestEnabled bool
+	DigestHour    int
+	DigestParts   []DigestPart
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 }
 
 // Home is the id of the home the user belongs to: the superuser's own id.
@@ -177,6 +182,58 @@ type AssistantSettings struct {
 	Enabled  bool
 	Provider string
 	Model    string
+}
+
+// DefaultDigestHour is the hour of the morning digest until the person
+// picks another.
+const DefaultDigestHour = 10
+
+// DigestPart is a part of the morning digest.
+type DigestPart string
+
+// The parts of the morning digest, in the order they are told.
+const (
+	DigestWeather   DigestPart = "weather"
+	DigestYesterday DigestPart = "yesterday"
+	DigestNow       DigestPart = "now"
+	DigestToday     DigestPart = "today"
+	// DigestTip, DigestHolidays and DigestFun are written by the
+	// assistant's model (when the home has it): a tip for the day from the
+	// digest's facts, today's holidays (the city's too), a fact or a joke.
+	DigestTip      DigestPart = "tip"
+	DigestHolidays DigestPart = "holidays"
+	DigestFun      DigestPart = "fun"
+)
+
+// AI tells the parts a language model writes.
+func (p DigestPart) AI() bool {
+	return p == DigestTip || p == DigestHolidays || p == DigestFun
+}
+
+// DigestParts lists every part; DefaultDigestParts those of a new digest.
+var (
+	DigestParts        = []DigestPart{DigestWeather, DigestYesterday, DigestNow, DigestToday, DigestTip, DigestHolidays, DigestFun}
+	DefaultDigestParts = []DigestPart{DigestWeather, DigestYesterday, DigestNow, DigestToday}
+)
+
+// Valid reports whether p is a known part.
+func (p DigestPart) Valid() bool {
+	for _, x := range DigestParts {
+		if x == p {
+			return true
+		}
+	}
+	return false
+}
+
+// DigestHas reports whether the person's digest has the part.
+func (u *User) DigestHas(p DigestPart) bool {
+	for _, x := range u.DigestParts {
+		if x == p {
+			return true
+		}
+	}
+	return false
 }
 
 // History retention bounds, in months.

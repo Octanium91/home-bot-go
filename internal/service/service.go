@@ -135,6 +135,8 @@ const (
 	ReasonEvent = "event"
 	// ReasonAlerts: an unknown level of the personal alerts.
 	ReasonAlerts = "alerts"
+	// ReasonDigestPart: an unknown part of the morning digest.
+	ReasonDigestPart = "digest_part"
 	// ReasonAlreadyExists: an inverter with the same host:port is configured.
 	ReasonAlreadyExists = "already_exists"
 	// ReasonUser: the user id is missing (programming error surfaced safely).
