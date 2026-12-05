@@ -128,6 +128,22 @@ func withAssistant(tb *testBot) (*fakeChats, *memAssistantLog) {
 	return chats, log
 }
 
+// placeholder returns the newest "thinking" message sent: the answer runs
+// in the background and may have replaced it already, so it is not
+// necessarily the last message.
+func (tb *testBot) placeholder(t *testing.T) sentMessage {
+	t.Helper()
+	tb.api.mu.Lock()
+	defer tb.api.mu.Unlock()
+	for i := len(tb.api.msgs) - 1; i >= 0; i-- {
+		if m := tb.api.msgs[i]; !m.edit && strings.Contains(m.text, "⏳ Thinking") {
+			return m
+		}
+	}
+	t.Fatal("no thinking message was sent")
+	return sentMessage{}
+}
+
 // waitAnswer waits for the placeholder to be replaced and returns that edit.
 func (tb *testBot) waitAnswer(t *testing.T, placeholder int) sentMessage {
 	t.Helper()
@@ -161,7 +177,7 @@ func TestAssistantAnswersFreeText(t *testing.T) {
 		s.OCR.GeminiKey = "AIzaTestKey0123456789abcdefghijklmnop"
 	})
 	tb.text(t, "how much power did we have yesterday?")
-	placeholder := tb.expectLast(t, "⏳ Thinking")
+	placeholder := tb.placeholder(t)
 	answer := tb.waitAnswer(t, placeholder.messageID)
 	if answer.parseMode != models.ParseModeHTML || !strings.Contains(answer.text, "<b>4</b> outages yesterday:") ||
 		!strings.Contains(answer.text, "<pre>day         outages\n2026-03-09  4</pre>") {
@@ -199,7 +215,7 @@ func TestAssistantFailuresAndLimit(t *testing.T) {
 	})
 	chats.ollama.err = fmt.Errorf("busy: %w", ocr.ErrModelNotFound)
 	tb.text(t, "is the power on?")
-	answer := tb.waitAnswer(t, tb.api.last().messageID)
+	answer := tb.waitAnswer(t, tb.placeholder(t).messageID)
 	if !strings.Contains(answer.text, "cannot be reached right now") || answer.parseMode != "" || len(answer.inlineData()) != 0 {
 		t.Errorf("failure = %+v", answer)
 	}
@@ -210,7 +226,7 @@ func TestAssistantFailuresAndLimit(t *testing.T) {
 	tb.askRate = newRateLimit(1, time.Hour)
 	chats.ollama.err = nil
 	tb.text(t, "and now?")
-	tb.waitAnswer(t, tb.api.last().messageID)
+	tb.waitAnswer(t, tb.placeholder(t).messageID)
 	tb.text(t, "and now again?")
 	tb.expectLast(t, "a lot of questions for one hour")
 }
