@@ -1694,3 +1694,82 @@ func TestUserDigest(t *testing.T) {
 	mustErrIs(t, "hour 24", users.SetDigest(ctx, u.ID, true, 24, parts), domain.ErrValidation)
 	mustErrIs(t, "unknown user", users.SetDigest(ctx, 9999, true, 7, parts), domain.ErrNotFound)
 }
+
+func TestItems(t *testing.T) {
+	db := newTestDB(t)
+	ctx, items := db.ctx, db.repos.Items
+	home := db.newUser(t, 1)
+	other := db.newUser(t, 2)
+	day := func(d int) time.Time { return time.Date(2026, 12, d, 0, 0, 0, 0, time.UTC) }
+	add := func(i *domain.HomeItem) *domain.HomeItem {
+		t.Helper()
+		i.HomeID, i.CreatedBy = home.ID, home.ID
+		mustNoErr(t, "add "+i.Text, items.Add(ctx, i))
+		return i
+	}
+	guests := add(&domain.HomeItem{Kind: domain.ItemPlan, Text: "Guests", Date: day(20), Time: 18 * 60})
+	add(&domain.HomeItem{Kind: domain.ItemPlan, Text: "New Year", Date: day(31), Time: -1})
+	add(&domain.HomeItem{Kind: domain.ItemPlan, Text: "Buy a tree", Time: -1})
+	add(&domain.HomeItem{Kind: domain.ItemPlan, Text: "Past", Date: day(1), Time: -1})
+	own := add(&domain.HomeItem{Kind: domain.ItemPlan, Text: "My doctor", Date: day(20), Time: 9 * 60, OwnerID: home.ID})
+	milk := add(&domain.HomeItem{Kind: domain.ItemShopping, Text: "Milk", Time: -1})
+	add(&domain.HomeItem{Kind: domain.ItemShopping, Text: "Bread", Time: -1})
+
+	names := func(l []*domain.HomeItem) string {
+		var s []string
+		for _, i := range l {
+			s = append(s, i.Text)
+		}
+		return strings.Join(s, ",")
+	}
+	plans, err := items.List(ctx, domain.ItemFilter{HomeID: home.ID, Viewer: home.ID, Kind: domain.ItemPlan, From: day(5), Undated: true})
+	mustNoErr(t, "plans", err)
+	if names(plans) != "My doctor,Guests,New Year,Buy a tree" {
+		t.Errorf("plans from the 5th = %s", names(plans))
+	}
+	if plans[1].Time != 18*60 || !plans[1].Date.Equal(day(20)) || plans[3].HasDate() || plans[0].OwnerID != home.ID {
+		t.Errorf("plan fields = %+v / %+v", plans[1], plans[3])
+	}
+	// Another person of the home does not see the owner's own plan.
+	theirs, _ := items.List(ctx, domain.ItemFilter{HomeID: home.ID, Viewer: other.ID, Kind: domain.ItemPlan, From: day(20), To: day(20)})
+	if names(theirs) != "Guests" {
+		t.Errorf("the 20th for another person = %s", names(theirs))
+	}
+
+	guests.Text, guests.Date, guests.Time = "Guests and a movie", day(21), -1
+	mustNoErr(t, "update", items.Update(ctx, guests))
+	got, err := items.Get(ctx, home.ID, guests.ID)
+	mustNoErr(t, "get", err)
+	if got.Text != "Guests and a movie" || !got.Date.Equal(day(21)) || got.HasTime() {
+		t.Errorf("updated = %+v", got)
+	}
+
+	milk.Done, milk.DoneAt = true, time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	mustNoErr(t, "tick", items.Update(ctx, milk))
+	open, _ := items.List(ctx, domain.ItemFilter{HomeID: home.ID, Viewer: home.ID, Kind: domain.ItemShopping})
+	all, _ := items.List(ctx, domain.ItemFilter{HomeID: home.ID, Viewer: home.ID, Kind: domain.ItemShopping, WithDone: true})
+	if names(open) != "Bread" || names(all) != "Milk,Bread" {
+		t.Errorf("shopping open %s, all %s", names(open), names(all))
+	}
+	if n, err := items.ClearDone(ctx, home.ID, home.ID, domain.ItemShopping); err != nil || n != 1 {
+		t.Errorf("cleared %d, %v", n, err)
+	}
+	mustNoErr(t, "delete", items.Delete(ctx, home.ID, own.ID))
+	if _, err := items.Get(ctx, home.ID, own.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("deleted item: %v", err)
+	}
+	if err := items.Delete(ctx, other.ID, guests.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("another home deleted it: %v", err)
+	}
+	mustErrIs(t, "empty text", items.Add(ctx, &domain.HomeItem{HomeID: home.ID, Kind: domain.ItemPlan, Time: -1}), domain.ErrValidation)
+
+	// Pruned: the past plan (3 months) and nothing else yet.
+	_, err = db.repos.Journal.Prune(ctx, time.Date(2027, 3, 15, 0, 0, 0, 0, time.UTC))
+	mustNoErr(t, "prune", err)
+	if n := db.count(t, "home_items", "text = 'Past'"); n != 0 {
+		t.Errorf("the past plan is kept")
+	}
+	if n := db.count(t, "home_items", "text = 'Bread'"); n != 1 {
+		t.Errorf("an open entry was pruned")
+	}
+}

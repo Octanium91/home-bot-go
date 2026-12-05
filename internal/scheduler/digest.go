@@ -91,17 +91,73 @@ func (s *Scheduler) processDigest(ctx context.Context, u *domain.User, now time.
 				ai = append(ai, p)
 			}
 		}
+		lists := s.digestLists(ctx, u, r, local)
 		var written map[domain.DigestPart]string
 		if s.advisor != nil && len(ai) > 0 {
-			written = s.advisor.Advise(ctx, u, r, r.Lang(), facts.brief(), ai)
+			written = s.advisor.Advise(ctx, u, r, r.Lang(), facts.brief()+lists.brief(), ai)
 		}
-		text := s.digestText(r, facts, written)
+		text := s.digestText(r, facts, lists, written)
 		if err := s.deliver(ctx, u, r, domain.ReminderDigest, domain.PeriodOf(local), stage, text, nil); err != nil {
 			errs = append(errs, fmt.Errorf("digest to user %d: %w", r.ID, err))
 		}
 	}
 	return errors.Join(errs...)
 }
+
+// personLists are a person's plans of the day and what is still to buy:
+// the home's items and their own.
+type personLists struct {
+	plans    []*domain.HomeItem
+	shopping []*domain.HomeItem
+}
+
+// digestLists reads the lists of person r of the home of u for the day of
+// local; nothing without the lists.
+func (s *Scheduler) digestLists(ctx context.Context, u, r *domain.User, local time.Time) personLists {
+	var l personLists
+	if s.repos.Items == nil {
+		return l
+	}
+	day := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.UTC)
+	if r.DigestHas(domain.DigestPlans) || r.DigestHas(domain.DigestTip) {
+		plans, err := s.repos.Items.List(ctx, domain.ItemFilter{HomeID: u.ID, Viewer: r.ID, Kind: domain.ItemPlan, From: day, To: day})
+		if err != nil {
+			s.logger.Warn("scheduler: the plans of the digest", "user_id", r.ID, "err", err)
+		}
+		l.plans = plans
+	}
+	if r.DigestHas(domain.DigestShopping) {
+		shop, err := s.repos.Items.List(ctx, domain.ItemFilter{HomeID: u.ID, Viewer: r.ID, Kind: domain.ItemShopping})
+		if err != nil {
+			s.logger.Warn("scheduler: the shopping list of the digest", "user_id", r.ID, "err", err)
+		}
+		l.shopping = shop
+	}
+	return l
+}
+
+// planText renders a plan of the day: its time first when it has one.
+func planText(i *domain.HomeItem) string {
+	if i.HasTime() {
+		return fmt.Sprintf("%02d:%02d %s", i.Time/60, i.Time%60, i.Text)
+	}
+	return i.Text
+}
+
+// brief tells the person's plans of the day to the model of the tip.
+func (l personLists) brief() string {
+	if len(l.plans) == 0 {
+		return ""
+	}
+	names := make([]string, len(l.plans))
+	for i, p := range l.plans {
+		names[i] = planText(p)
+	}
+	return "Today's plans of the family: " + strings.Join(names, "; ") + ".\n"
+}
+
+// maxDigestShopping bounds the entries of the shopping list a digest names.
+const maxDigestShopping = 15
 
 // digestFacts are what the digests of one home tell, read once for all of
 // its people.
@@ -204,7 +260,7 @@ func (s *Scheduler) digestFacts(ctx context.Context, u *domain.User, local time.
 
 // digestText renders the digest for one person, with the parts they chose
 // and what the model wrote of them.
-func (s *Scheduler) digestText(r *domain.User, f digestFacts, written map[domain.DigestPart]string) string {
+func (s *Scheduler) digestText(r *domain.User, f digestFacts, l personLists, written map[domain.DigestPart]string) string {
 	lang, role := r.Lang(), r.Role
 	t := func(id string, data ...map[string]any) string { return s.tr.T(lang, id, data...) }
 	lines := []string{t("notify.digest.title", map[string]any{
@@ -216,6 +272,25 @@ func (s *Scheduler) digestText(r *domain.User, f digestFacts, written map[domain
 			"Icon": icon, "City": f.city, "Min": temp(w.TempMinC), "Max": temp(w.TempMaxC),
 			"Kind": t("notify.weather." + kind), "Rain": w.PrecipitationPct, "Wind": number(lang, w.WindMaxMS),
 		}))
+	}
+
+	if r.DigestHas(domain.DigestPlans) && len(l.plans) > 0 {
+		names := make([]string, len(l.plans))
+		for i, p := range l.plans {
+			names[i] = planText(p)
+		}
+		lines = append(lines, t("notify.digest.plans", map[string]any{"Items": strings.Join(names, "; ")}))
+	}
+	if r.DigestHas(domain.DigestShopping) && len(l.shopping) > 0 {
+		var names []string
+		for i, it := range l.shopping {
+			if i == maxDigestShopping {
+				names = append(names, "…")
+				break
+			}
+			names = append(names, it.Text)
+		}
+		lines = append(lines, t("notify.digest.shopping", map[string]any{"Items": strings.Join(names, ", ")}))
 	}
 
 	for _, y := range f.yesterday {

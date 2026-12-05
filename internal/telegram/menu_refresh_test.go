@@ -26,7 +26,7 @@ func TestRefreshMenus(t *testing.T) {
 		t.Fatalf("sent %d messages, want 1", len(tb.api.msgs)-before)
 	}
 	m := tb.api.last()
-	if m.text != "🔄 The menu below is updated, new: 👥 People, ❓ Help." {
+	if m.text != "🔄 The menu below is updated, new: 📝 Lists, 👥 People, ❓ Help." {
 		t.Errorf("text = %q", m.text)
 	}
 	if kb, ok := m.markup.(*models.ReplyKeyboardMarkup); !ok || !strings.Contains(fmt.Sprint(kb.Keyboard), "❓ Help") {

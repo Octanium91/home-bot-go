@@ -328,6 +328,8 @@ type Repositories struct {
 	// AssistantLog keeps the questions to the assistant; nil records
 	// nothing (tests).
 	AssistantLog AssistantLogRepository
+	// Items are the lists of the homes (plans, notes, shopping).
+	Items ItemRepository
 }
 
 // AssistantLogRepository is the log of the assistant (assistant_log.go).

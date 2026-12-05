@@ -189,3 +189,39 @@ func TestDigestOffSendsNothing(t *testing.T) {
 		t.Errorf("digests %d, weather calls %d with the digest off", len(f.digests()), w.calls)
 	}
 }
+
+type fakeItems struct{ domain.ItemRepository }
+
+func (fakeItems) List(_ context.Context, f domain.ItemFilter) ([]*domain.HomeItem, error) {
+	if f.Kind == domain.ItemShopping {
+		return []*domain.HomeItem{{Text: "milk"}, {Text: "bread"}}, nil
+	}
+	if f.From.Day() != 5 || f.To.Day() != 5 {
+		return nil, nil
+	}
+	return []*domain.HomeItem{{Text: "Guests", Date: f.From, Time: 18 * 60}, {Text: "Call grandma", Date: f.From, Time: -1}}, nil
+}
+
+func TestDigestTellsTheLists(t *testing.T) {
+	f, _, a := digestFixture(t)
+	f.sched.repos.Items = fakeItems{}
+	owner := f.users.users[0]
+	owner.DigestParts = append(owner.DigestParts, domain.DigestPlans, domain.DigestShopping, domain.DigestTip)
+	if err := f.sched.RunOnce(context.Background(), at(t, "Europe/Kyiv", 2026, 12, 5, 10, 5)); err != nil {
+		t.Fatal(err)
+	}
+	var text string
+	for _, m := range f.digests() {
+		if m.ChatID == 100 {
+			text = m.Text
+		}
+	}
+	for _, want := range []string{"📅 Today: 18:00 Guests; Call grandma", "🛒 Don't forget to buy: milk, bread"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("digest lacks %q:\n%s", want, text)
+		}
+	}
+	if !strings.Contains(a.facts, "Today's plans of the family: 18:00 Guests; Call grandma.") {
+		t.Errorf("the tip's facts lack the plans:\n%s", a.facts)
+	}
+}

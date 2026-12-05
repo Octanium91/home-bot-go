@@ -622,5 +622,6 @@ func (b *Bot) registerSettingsStates() {
 	})
 	b.registerOCRStates()
 	b.registerAssistantStates()
+	b.registerListStates()
 	b.registerBotSettingsStates()
 }

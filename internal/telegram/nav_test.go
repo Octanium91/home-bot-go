@@ -28,19 +28,19 @@ func menuRows(kb *models.ReplyKeyboardMarkup) [][]string {
 func TestMainMenuLayout(t *testing.T) {
 	tb := newTestBot(t)
 	owner := tb.mainMenu(domain.LangRU, domain.RoleSuperuser)
-	want := [][]string{{"🏠 Дом"}, {"💸 Записать оплату", "🔢 Показания"}, {"📊 Отчёты", "👥 Люди"}, {"⚙️ Настройки", "❓ Помощь"}}
+	want := [][]string{{"🏠 Дом"}, {"📝 Списки"}, {"💸 Записать оплату", "🔢 Показания"}, {"📊 Отчёты", "👥 Люди"}, {"⚙️ Настройки", "❓ Помощь"}}
 	if got := menuRows(owner); !reflect.DeepEqual(got, want) {
 		t.Errorf("owner menu = %v", got)
 	}
 	if owner.InputFieldPlaceholder == "" {
 		t.Error("no hint in the input field")
 	}
-	admin := [][]string{{"🏠 Дом"}, {"💸 Записать оплату", "🔢 Показания"}, {"📊 Отчёты", "⚙️ Настройки"}, {"❓ Помощь"}}
+	admin := [][]string{{"🏠 Дом"}, {"📝 Списки"}, {"💸 Записать оплату", "🔢 Показания"}, {"📊 Отчёты", "⚙️ Настройки"}, {"❓ Помощь"}}
 	if got := menuRows(tb.mainMenu(domain.LangRU, domain.RoleAdmin)); !reflect.DeepEqual(got, admin) {
 		t.Errorf("helper menu = %v", got)
 	}
 	viewer := tb.mainMenu(domain.LangRU, domain.RoleObserver)
-	if got := menuRows(viewer); !reflect.DeepEqual(got, [][]string{{"🏠 Дом"}, {"⚙️ Настройки", "❓ Помощь"}}) {
+	if got := menuRows(viewer); !reflect.DeepEqual(got, [][]string{{"🏠 Дом"}, {"📝 Списки"}, {"⚙️ Настройки", "❓ Помощь"}}) {
 		t.Errorf("viewer menu = %v", got)
 	}
 	if viewer.InputFieldPlaceholder != "Нажмите «🏠 Дом»" {
@@ -138,7 +138,7 @@ func TestPublishedCommands(t *testing.T) {
 	}
 	tb2 := newTestBot(t)
 	onboardWithoutInverter(t, tb2)
-	want := []string{cmdStart, cmdStatus, cmdPay, cmdMeters, cmdReport, cmdUsers, cmdSettings, cmdLanguage, cmdHelp, cmdCancel}
+	want := []string{cmdStart, cmdStatus, cmdLists, cmdPay, cmdMeters, cmdReport, cmdUsers, cmdSettings, cmdLanguage, cmdHelp, cmdCancel}
 	if got := tb2.api.chatCommands(tgChat); !reflect.DeepEqual(got, want) {
 		t.Errorf("owner commands = %v", got)
 	}

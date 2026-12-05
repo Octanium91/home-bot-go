@@ -138,6 +138,7 @@ type menuEntry struct {
 // home and the help).
 var menuEntries = []menuEntry{
 	{key: "status", cmd: cmdStatus, wide: true},
+	{key: "lists", cmd: cmdLists, wide: true},
 	{key: "pay", cmd: cmdPay},
 	{key: "meters", cmd: cmdMeters},
 	{key: "reports", cmd: cmdReport},

@@ -64,6 +64,7 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 | `users` | Telegram user, chat id, language, time zone, `onboarded` flag; the people of the home (§13): `role` (`superuser`, `admin`, `observer`), `home_id` (the superuser whose home a member belongs to, NULL for the superuser), Telegram `name` / `username`, `blocked`, `removed_at` (the row of a removed member stays), `invited_by`; the inverter alerts the person wants (`alerts`: `all`, `important`, `none`) and `quiet_night` (migration 00011) ; the morning digest (`digest_enabled`, `digest_hour` 0..23, default 10, `digest_parts` TEXT[], migration 00016, §5.1) |
 | `invites` | invitations to a home: the SHA-256 of a one-time token, the role, `expires_at`, `used_at` / `used_by`, `revoked_at` |
 | `bot_secrets` | the secrets of the bot itself, sealed (`internal/secret`): `telegram_token` (migration 00013) |
+| `home_items` | the lists of a home (§17): `kind` `plan` (with `due_date` and maybe `due_time`: a plan; without: a note) or `shopping`, `text`, `owner_id` (NULL: the home's, the default; else one person's own), `done` / `done_at`, `created_by`; bought entries go a week after the tick, past plans with the journal (migration 00017) |
 | `assistant_requests` | every question to the assistant (§16): the home and who asked (role, language of the answer), the question, the answer, the status and error, provider, model, `prompt_version`, rounds, tokens, duration, the 👍/👎 `feedback`; pruned with the journal (`history_months`) (migration 00014) |
 | `assistant_steps` | the tool calls of a question in order: round, tool, arguments (`JSONB`), the result the model got, rows, whether rows were left out, error, duration |
 | `locations` | city + address (1:1 with user; set in `/settings` → More, the wizard does not ask) |
@@ -419,7 +420,9 @@ first four:
 | `yesterday` | `inverter_days` of yesterday: hours with and without the grid, the outages and the longest; the lowest charge of yesterday's outages (`GridOutages`) |
 | `now` | the inverter's state: the grid and since when it is gone, the charge; that it does not answer |
 | `today` | for whoever records: the rent due today or overdue (unpaid), the last day of the meter readings (not submitted) |
-| `tip` | a tip for the day the assistant's model writes from the facts: the rest of the day hour by hour, yesterday, now |
+| `plans` | the plans of the day from 📝 Lists (the home's and the person's own), their time first |
+| `shopping` | what is still to buy (up to 15 entries) |
+| `tip` | a tip for the day the assistant's model writes from the facts: the rest of the day hour by hour, the plans of the day, yesterday, now |
 | `holidays` | today's holidays the model names: the country's, international, the city's day; only those it is sure of |
 | `fun` | a fact or a light joke the model writes |
 
@@ -1130,3 +1133,33 @@ transcription is logged (`[voice] N s`) and counts against the person's
 questions an hour. A live check with synthesized speech (espeak-ng, a very
 robotic voice) gave 1.3 to 1.8 s and about 150 tokens a message, the words
 only approximately: real voices are the test.
+
+## 17. Lists (`internal/service/items.go`, `internal/telegram/lists.go`)
+
+📝 Lists (`/lists`, a button of the main menu of every role) are the home's
+plans and notes and its shopping list (`home_items`). An item is the home's
+(👥, the default: everybody of the home sees and changes it) or one person's
+own (👤, only they see it): "➕ For everybody" or "➕ Just for me" when it is
+added, "👥 / 👤" on its card later.
+
+**Plans and notes.** The text of a plan may carry its day and time:
+`service.ParseWhen` takes a date (`20.12`, `31.12`, `01.03.2027`; one that
+has passed this year is next year's), a time (`18:00`, `9.15`), today,
+tomorrow, the day after, a weekday (its next one, today when it is today's)
+in Russian, Ukrainian and English, with the prepositions before them ("в",
+"у", "о", "on", "at"), and keeps the rest as the text ("Лікар у середу о
+15:30" → "Лікар", Wednesday 15:30). A time alone is today's, tomorrow's once
+it has passed. Without a day it is a note. The list shows the plans from
+today on by day and time, then the notes; a card changes the text (a date
+in the new text moves the plan), the day ("-" makes it a note), whose it
+is, or deletes it, with "↩️ Bring it back" for an hour (`undoBox`, kept in
+memory).
+
+**Shopping.** Several entries at once (commas, lines, "- " markers), each a
+button: tapped, it is ticked (✅) and stays until "🧹 Remove the bought";
+the ticked ones go anyway a week later (the pruner).
+
+**In the digests.** The morning digest tells the plans of the day and what
+is still to buy (`plans`, `shopping`, ticked by default; a person's own
+items only to them), and the tip for the day sees the plans.
+

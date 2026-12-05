@@ -23,6 +23,7 @@ const (
 // helpLines are the lines of the help, by the menu entry they explain.
 var helpLines = []struct{ key, cmd string }{
 	{"status", cmdStatus},
+	{"lists", cmdLists},
 	{"pay", cmdPay},
 	{"meters", cmdMeters},
 	{"reports", cmdReport},
