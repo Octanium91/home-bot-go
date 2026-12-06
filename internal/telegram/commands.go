@@ -25,6 +25,7 @@ const (
 	cmdSettings     = "settings"
 	cmdUsers        = "users"
 	cmdLists        = "lists"
+	cmdDevices      = "devices"
 	cmdRescan       = "rescan"
 	cmdLanguage     = "language"
 	cmdReset        = "reset"
@@ -38,11 +39,11 @@ const (
 // "bot.cmd.<name>" description in the catalogues.
 var commandList = []string{
 	cmdStart, cmdStatus, cmdLists, cmdPay, cmdMeters, cmdCurrentMonth, cmdReport,
-	cmdSettings, cmdUsers, cmdRescan, cmdLanguage, cmdReset, cmdCancel, cmdAbout, cmdChanges, cmdHelp,
+	cmdSettings, cmdUsers, cmdDevices, cmdRescan, cmdLanguage, cmdReset, cmdCancel, cmdAbout, cmdChanges, cmdHelp,
 }
 
 // publishedCommands are the commands of the "/" menu of Telegram, the ones
-// a person uses; the rest (/current_month, /rescan, /reset, /about, /changes) are
+// a person uses; the rest (/current_month, /devices, /rescan, /reset, /about, /changes) are
 // buttons of the menus and still answer when typed.
 var publishedCommands = []string{
 	cmdStart, cmdStatus, cmdLists, cmdPay, cmdMeters, cmdReport, cmdUsers, cmdSettings, cmdLanguage, cmdHelp, cmdCancel,
@@ -169,6 +170,8 @@ func (b *Bot) handleCommand(ctx context.Context, c *call) {
 		b.cmdStatus(ctx, c)
 	case cmdLists:
 		b.cmdLists(ctx, c)
+	case cmdDevices:
+		b.cmdDevices(ctx, c)
 	case cmdPay:
 		b.cmdPay(ctx, c)
 	case cmdMeters:

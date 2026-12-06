@@ -63,7 +63,8 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 |-------|---------|
 | `users` | Telegram user, chat id, language, time zone, `onboarded` flag; the people of the home (§13): `role` (`superuser`, `admin`, `observer`), `home_id` (the superuser whose home a member belongs to, NULL for the superuser), Telegram `name` / `username`, `blocked`, `removed_at` (the row of a removed member stays), `invited_by`; the inverter alerts the person wants (`alerts`: `all`, `important`, `none`) and `quiet_night` (migration 00011) ; the morning digest (`digest_enabled`, `digest_hour` 0..23, default 10, `digest_parts` TEXT[], migration 00016, §5.1) ; the evening digest (`evening_enabled`, `evening_hour` default 21, `evening_parts`, migration 00018) ; `news_off`: not told what a new build brought (migration 00019, §14) |
 | `invites` | invitations to a home: the SHA-256 of a one-time token, the role, `expires_at`, `used_at` / `used_by`, `revoked_at` |
-| `bot_secrets` | the secrets of the bot itself, sealed (`internal/secret`): `telegram_token` (migration 00013) |
+| `bot_secrets` | the secrets of the bot itself, sealed (`internal/secret`): `telegram_token` (migration 00013), `mqtt_broker` (the address of the devices' broker with the bot's login, §18) |
+| `devices` | the devices of a home over MQTT (§18): `device_id` (unique, the MQTT id), `key` (sealed), the last `manifest` and `state` (JSONB, with their times), `online` / `status_at`, `helpers` (the actions helpers may use), `created_by` (migration 00020) |
 | `home_items` | the lists of a home (§17): `kind` `plan` (with `due_date` and maybe `due_time`: a plan; without: a note) or `shopping`, `text`, `owner_id` (NULL: the home's, the default; else one person's own), `done` / `done_at`, `created_by`; bought entries go a week after the tick, past plans with the journal (migration 00017) |
 | `assistant_requests` | every question to the assistant (§16): the home and who asked (role, language of the answer), the question, the answer, the status and error, provider, model, `prompt_version`, rounds, tokens, duration, the 👍/👎 `feedback`; pruned with the journal (`history_months`) (migration 00014) |
 | `assistant_steps` | the tool calls of a question in order: round, tool, arguments (`JSONB`), the result the model got, rows, whether rows were left out, error, duration |
@@ -784,6 +785,7 @@ repository is a no-op, a failure is logged).
 | `finance` | `photo_read` (every read of a photo or an album, failed ones included), `photo_deleted` | service Photos | `photo_id`, `purpose`, `kind`, `period`, `reader`, `model`, `meter`, `value`, a receipt's `amount`, `currency`, `items` and `photos` (of an album), `failures` (`reader:reason`), `seconds`; `status` of a deleted photo |
 | `settings` | `rent_enabled`, `rent_disabled`, `meters_changed` | service Home (`SaveSettings`) | the rent `amount`, `currency`, `day`; the `meters` of the home |
 | `device` | `inverter_added`, `inverter_removed`, `inverter_enabled`, `inverter_disabled`, `inverter_moved` | service Inverters | name, address, protocol, rated power; `from` / `to` of a moved one |
+| `device` | `device_added`, `device_removed`, `device_key_renewed`, `device_registered`, `device_online`, `device_offline`, `device_action`, `device_notified`, `device_rejected` | `devices.Hub` (§18) | `device` (its id) always; a manifest's `name`, `fw` and counts; an action's `action`, `params`, `req` and `ok` / `text` or `error`; a notification's `id`, `text`; a refused message's `kind`, `why` (at most once an hour per device and kind) |
 | `people` | `invite_created`, `invite_revoked`, `member_joined`, `member_role`, `member_blocked`, `member_unblocked`, `member_removed` | service Home (members.go) | `invite_id`, `role` and `expires_at`; the `member_id`, `name`, `role` (`from` / `to`), `again` for a member who came back |
 
 Every entry names who caused it (`actor_id`, from the context of the request:
@@ -1226,3 +1228,47 @@ Gemini (2026-12-05): "add milk, bread and cheese, and guests on Saturday at
 18:00" made three entries and the plan (Saturday being today, the answer
 said so), "the milk is bought, move the guests to Sunday at 17:00" found the
 items and changed them; 2 to 4 s and 5,000 to 9,000 tokens a question.
+
+## 18. Devices (`internal/devices`, `internal/telegram/devices.go`)
+
+The channel to the devices of the home (an ESP, a Raspberry Pi) over MQTT;
+the protocol is [DEVICES.md](DEVICES.md). The bot knows nothing of what a
+device does: it keeps what the device says it is (the manifest), shows its
+states, sends the actions it offers and passes its notifications on.
+
+**Hub.** `devices.Hub` holds the devices in memory (loaded from `devices` at
+start, every change written through `DeviceRepository`) and one connection to
+the broker (`devices.Dial`, Eclipse Paho: QoS 1, a clean session, it
+reconnects by itself; the bot's last will is `offline` on
+`homebot/bot/status`). It subscribes to `homebot/dev/+/+`; a message is
+taken only from a device that was added, with a good signature (HMAC-SHA256
+of the topic and the body with the device's key), and within the size
+limits. A manifest is validated whole (`ParseManifest`) or refused. Without
+a broker the hub only waits; the broker is set in the bot (sealed in
+`bot_secrets`, the bot restarts with it).
+
+**Actions.** `Hub.Act` checks that the action exists, that the person may
+use it (the owner always, a helper when the action is in `helpers`, a
+viewer never), the params against the manifest (`CheckParams`), and that
+the device is online. It signs the command (`exp` 30 s), publishes it
+without retain, and waits 10 s for the result with the same `req`; it never
+repeats it. Every press is journaled.
+
+**Notifications** go through `domain.Notifier` to the people of the home by
+their alert level (`info`: all; `important`: also those who want only the
+important ones; quiet nights make `info` silent), at most 6 a minute per
+device, with a button to the device.
+
+**State of the home.** Every 30 s the hub builds the state of the home
+(`app.homeState`: the inverters of the first home as the monitor knows
+them, the weather of its city today and tomorrow, asked hourly) and
+publishes it, retained, when it changed or 5 minutes passed.
+
+**In Telegram.** `/devices` (also 🧰 More and a line in /status when the home
+has devices): the list (🟢 online, ⚪ offline, ⏳ not registered yet), a card
+per device with its states and the actions the person may use. The params
+are asked one by one (`pendingBox`, 10 minutes): buttons for `bool`, `enum`
+and a `number` of at most 12 values, typed otherwise (`stDevParam`). The
+owner adds a device (`stDevAdd`: the id; the key is shown once), gives it a
+new key, removes it, ticks the actions helpers may use, and sets the broker
+(`stDevBroker`: the message with the password is deleted at once).

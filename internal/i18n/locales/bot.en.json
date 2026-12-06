@@ -459,6 +459,10 @@
   "bot.err.timeout": "The operation took too long. Please try again.",
 
   "bot.validation.amount": "Please enter a valid amount: a number with at most two decimals, e.g. 1200 or 1200.50.",
+  "bot.validation.device_param": "This value doesn't fit: check the limits above and type it again.",
+  "bot.validation.broker": "I don't understand the address. It looks like mqtt://user:password@host:1883 (mqtts:// for TLS). Send it again or cancel.",
+  "bot.validation.device_taken": "A device with this ID is already there.",
+  "bot.validation.device_id": "The ID is 3 to 32 characters: small Latin letters, digits and dashes, e.g. gate-pi.",
   "bot.validation.currency": "Unknown currency. Please pick one of the offered ones.",
   "bot.validation.category": "Unknown category. Please pick one of the offered ones.",
   "bot.validation.period": "Please enter the month as YYYY-MM, e.g. 2026-03.",
@@ -525,6 +529,7 @@
   "bot.me.digest_no_city": "🌤 The weather needs the city of the home: the owner sets it in ⚙️ Settings → 🧰 More → 🏠 Change the address.",
   "bot.me.part.holidays": "🎉 Holidays today (AI)",
   "bot.cmd.lists": "Plans, notes and shopping",
+  "bot.cmd.devices": "Devices of the home (MQTT)",
   "bot.menu.lists": "📝 Lists",
   "bot.help.line.lists": "📝 Lists — plans with a date (guests, birthdays), notes and the shopping list; the digest reminds of them",
   "bot.me.part.plans": "📅 Plans of the day",

@@ -128,6 +128,10 @@ func (b *Bot) homeStatus(ctx context.Context, c *call, refresh bool) (string, *m
 	if line := b.internetLine(ctx, c, now); line != "" {
 		home = append(home, line)
 	}
+	devLine := b.devicesLine(c)
+	if devLine != "" {
+		home = append(home, devLine)
+	}
 	if len(home) > 0 {
 		lines = append(append(lines, ""), home...)
 	}
@@ -137,6 +141,9 @@ func (b *Bot) homeStatus(ctx context.Context, c *call, refresh bool) (string, *m
 		buttons = append(buttons, btn(b.t(lang, "bot.home.btn_detail"), domain.CBInverterStatus+strconv.FormatInt(invs[0].ID, 10)))
 	}
 	rows := [][]models.InlineKeyboardButton{buttons}
+	if devLine != "" {
+		rows = append(rows, row(btn(b.t(lang, "devices.btn_status"), cbDevices+"list")))
+	}
 	if len(invs) == 0 && c.may(permConfigure) {
 		rows = append(rows, row(btn(b.t(lang, "bot.invset.btn_rescan"), cbInv+"rescan")))
 	}

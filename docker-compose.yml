@@ -4,6 +4,7 @@
 #   - postgres:18.7-alpine   (database)
 #   - golang:1.27.1-alpine   (build stage, see Dockerfile)
 #   - alpine:3.25            (runtime stage, see Dockerfile)
+#   - eclipse-mosquitto:2.1.4-alpine (the optional MQTT broker of the devices)
 #
 # `cp .env.example .env`, `docker compose up -d`, then open
 # http://<this machine>:8080 from the home network and paste the Telegram
@@ -95,6 +96,69 @@ services:
     #     recognition (host.docker.internal is the bridge IP, not loopback)
     # network_mode: host
 
+  # --- Devices (optional) ---------------------------------------------------
+  # The MQTT broker the devices of the home (an ESP, a Raspberry Pi) and the
+  # bot talk through, docs/DEVICES.md. Off unless asked for:
+  #   docker compose --profile devices up -d mqtt
+  # then a user for the bot and one per device (docs/INSTALL.md, Devices), and
+  # in the bot: /devices -> Broker -> mqtt://homebot:<password>@mqtt:1883
+  # (127.0.0.1:1883 with network_mode: host). Devices on the LAN reach it on
+  # port MQTT_PORT of this machine. The ACL lets a device write only its own
+  # topics; the user name of a device is its id.
+  mqtt:
+    image: eclipse-mosquitto:2.1.4-alpine
+    profiles: ["devices"]
+    restart: unless-stopped
+    # The image starts as root, hands /mosquitto to its user and drops to it;
+    # the password file is made empty at the first start.
+    command:
+      - sh
+      - -c
+      - >-
+        touch /mosquitto/data/passwd &&
+        chown mosquitto:mosquitto /mosquitto/data/passwd &&
+        chmod 0600 /mosquitto/data/passwd &&
+        exec mosquitto -c /mosquitto/config/mosquitto.conf
+    ports:
+      - "${MQTT_PORT:-1883}:1883"
+    volumes:
+      - mqttdata:/mosquitto/data
+    configs:
+      - source: mosquitto_conf
+        target: /mosquitto/config/mosquitto.conf
+      - source: mosquitto_acl
+        target: /mosquitto/config/acl
+
+configs:
+  mosquitto_conf:
+    content: |
+      listener 1883
+      allow_anonymous false
+      password_file /mosquitto/data/passwd
+      acl_file /mosquitto/config/acl
+      persistence true
+      persistence_location /mosquitto/data/
+      log_dest stdout
+      log_type error
+      log_type warning
+      log_type notice
+  mosquitto_acl:
+    content: |
+      # The bot: everything under homebot/.
+      user homebot
+      topic readwrite homebot/#
+
+      # Every device (its user name is its id): its own topics only.
+      pattern write homebot/dev/%u/manifest
+      pattern write homebot/dev/%u/state
+      pattern write homebot/dev/%u/status
+      pattern write homebot/dev/%u/result
+      pattern write homebot/dev/%u/notify
+      pattern read homebot/dev/%u/cmd
+      pattern read homebot/home/state
+      pattern read homebot/bot/status
+
 volumes:
   pgdata:
   botdata:
+  mqttdata:

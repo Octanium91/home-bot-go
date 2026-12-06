@@ -1,8 +1,6 @@
 # Devices: connecting an ESP or a Raspberry Pi to the bot
 
-> **Status: design.** This document describes the device channel as it is
-> planned. The bot does not implement it yet; firmware written against this
-> document will work once it does. Changes to the protocol bump `"v"`.
+> Protocol version 1. Changes to the protocol bump `"v"`.
 
 The bot can talk to devices of the home (an ESP32 or ESP8266 board, a
 Raspberry Pi, anything that speaks MQTT) through one small protocol:
@@ -36,24 +34,28 @@ off" as an action, and notifies "Heating on from the battery until 06:00".
 
 ## 2. Setting it up
 
-1. **The broker.** Start the `mqtt` service of the compose file (it comes
-   with the implementation) or use your own. Create a user for the bot and a
-   user per device (`mosquitto_passwd`). The ACL (§9) lets a device write only
-   its own topics.
-2. **The bot.** ⚙️ Settings → 🧰 More → 📡 Devices: the broker address, the
-   bot's user and password (stored sealed, like the Telegram token).
-3. **Add the device in the bot.** 📡 Devices → ➕ Add device, give it a name.
-   The bot answers with:
-   * the **device id**, e.g. `gate-1` (`[a-z0-9-]`, 3–32 characters);
-   * the **device key**: 32 random bytes in base64, shown once.
+1. **The broker.** Start the `mqtt` service of the compose file (see
+   [INSTALL.md](INSTALL.md#devices-mqtt)) or use your own. Create a user for
+   the bot and a user per device, named like the device
+   (`mosquitto_passwd`). The ACL (§9) lets a device write only its own topics.
+2. **The bot.** ⚙️ Settings → 🧰 More → 📡 Devices → 🔌 Broker → ✏️ Set the
+   address, one line with the bot's login:
+   `mqtt://homebot:password@192.168.1.10:1883` (`mqtts://` for TLS, port 8883
+   by default). The message is deleted at once, the address is stored sealed
+   like the Telegram token, and the bot restarts with it. Also `/devices`.
+3. **Add the device in the bot.** 📡 Devices → ➕ Add, send its **device id**,
+   e.g. `gate-1` (small Latin letters, digits and dashes, 3–32 characters, not
+   starting or ending with a dash). The bot answers with the **device key**:
+   32 random bytes in base64, shown once.
 4. **Flash the device** with the broker address, its MQTT user and password,
    the device id and the device key.
 5. The device connects and publishes its manifest. The bot checks the
-   signature with the key: a manifest it cannot verify is ignored (and
-   journaled once), so a device nobody added cannot appear.
+   signature with the key: a message it cannot verify is ignored (and
+   journaled at most once an hour), so a device nobody added cannot appear.
+   Until then the device is ⏳ in the list.
 
-The owner sees the device, chooses who may use each action (§7) and which
-notifications reach whom (the usual alert levels).
+The owner chooses in ⚙️ Manage which actions helpers may use (§7). The
+notifications reach each person by their alert level, like the inverter's.
 
 ## 3. Topics
 
@@ -114,10 +116,12 @@ the device publishes its manifest and state again.
   through `i18n.<lang>.values` (`{"open": "відчинено"}`).
 * State `type`: `number` (with an optional `unit`), `bool`, `enum`, `text`
   (up to 200 characters).
-* Param `type`: `bool`, `enum`, `number` (`min`, `max`, `step` required), `text`
-  (`max_len` up to 200). The bot asks for the params with buttons, a number or
-  a text after the press.
-* `confirm: true` makes the bot ask "Are you sure?" before sending. Use it for
+* Param `type`: `bool`, `enum`, `number` (`min`, `max`, `step` required,
+  optional `unit`), `text` (`max_len` up to 200). A param may have a `title`
+  (translated like the others); without one its `id` is shown. The bot asks
+  for the params one by one after the press: buttons for `bool`, `enum` and a
+  `number` of at most 12 values, typed otherwise.
+* `confirm: true` makes the bot ask "Send it?" before sending. Use it for
   everything that moves, opens or heats.
 * `level` of a notification: `info` or `important`, matched with each
   person's alert level (all / the important ones / none) and quiet nights.
@@ -133,8 +137,8 @@ choices stay for the ids that remain.
 ```
 
 The whole state each time, retained, at most once a second. The bot shows the
-values in the device's card and in 🏠 Home, and keeps the time of the last
-change. States are not journaled one by one: what matters is told with a
+values in the device's card (🏠 Home tells how many devices are online), and
+keeps the time of the last change. States are not journaled one by one: what matters is told with a
 notification.
 
 ## 6. Commands and results
@@ -147,7 +151,8 @@ The bot sends to `homebot/dev/<id>/cmd` (QoS 1, never retained):
 ```
 
 * `req`: a random id of the request; `ts`: when it was sent and `exp`: until
-  when it is valid (unix seconds); `by`: the role of the person who pressed.
+  when it is valid (unix seconds); `by`: the role of the person who pressed,
+  `owner` or `helper`.
 * The device **ignores** a command whose signature (§9) does not match, whose
   `exp` has passed or which is more than 60 s in the future, and a `req` it has
   already seen (keep the last 16).
@@ -159,9 +164,9 @@ The device answers on `homebot/dev/<id>/result` (QoS 1):
 ```
 
 `ok: false` with a `text` tells why not ("The door is blocked"). The bot shows
-the answer under the button and journals it with who pressed. Without an
-answer in 10 s the bot says "the device did not confirm" and does **not**
-repeat the command. The device publishes its new state as usual after it.
+the answer with the device's card and journals it with who pressed. Without an
+answer in 10 s the bot says the device did not answer in time and does **not**
+repeat the command. A device that is offline gets no command at all. The device publishes its new state as usual after it.
 
 A device must not do anything dangerous because a command repeats or arrives
 late: keep the safety on the device (a pulse is a pulse, the motor stops on
@@ -169,9 +174,8 @@ its limits, a heater has its own thermostat).
 
 ## 7. Who may do what
 
-* Each action has the roles that may use it, chosen by the owner in the
-  device's card: by default the owner only; helpers can be allowed; viewers
-  only see the states.
+* The owner may use every action. Helpers may use the actions the owner ticks
+  in the device's ⚙️ Manage (none by default). Viewers only see the states.
 * Each press, with its params, who pressed and the result, is recorded in the
   event journal.
 * The assistant may show the states; when asked to do an action it only
@@ -227,18 +231,20 @@ or VLAN if you can.
   as 64 lowercase hex characters.
 
 The topic is part of what is signed, so a message cannot be moved to another
-device or kind. The bot ignores (and journals once a minute) messages with a
-wrong signature. The `status` topic is not signed: the broker publishes the
+device or kind. The bot ignores (and journals at most once an hour per device
+and kind) messages with a wrong signature. The `status` topic is not signed: the broker publishes the
 last will itself.
 
 **The key.** It is made by the bot when the device is added and shown once.
-➕ Add device again for the same id gives a new key (the old device stops
-being trusted at once). Removing the device in the bot forgets its key.
+⚙️ Manage → 🔑 New key gives a new one (the old key stops being trusted at
+once). Removing the device in the bot forgets its key and clears its retained
+topics.
 
 ## 10. The state of the home
 
-The bot publishes on `homebot/home/state` (retained, on every change of the
-inverter's state and at least every 5 minutes). It is not signed: devices
+The bot publishes on `homebot/home/state` (retained; it looks every 30
+seconds and publishes when something changed, at least every 5 minutes, and
+after every connection to the broker). It is not signed: devices
 trust it through the ACL (only the bot may write it).
 
 ```json
@@ -247,13 +253,13 @@ trust it through the ACL (only the bot may write it).
  "inverters": [{"name": "Deye", "grid": true, "battery_soc": 87}],
  "weather": {
    "today":    {"min_c": -9, "max_c": -1, "code": 73, "precipitation_pct": 25, "wind_ms": 1.6},
-   "tomorrow": {"min_c": -6, "max_c": 2, "code": 1, "precipitation_pct": 5, "wind_ms": 3.1,
-                "sunshine_h": 6.2}
+   "tomorrow": {"min_c": -6, "max_c": 2, "code": 1, "precipitation_pct": 5, "wind_ms": 3.1}
  }}
 ```
 
 `code` is the WMO weather code (as Open-Meteo gives it). `weather` is there only
-when the home has a city. Fields the bot does not know are left out.
+when the home has a city, asked once an hour. The power fields are of the
+first inverter that answers; fields the bot does not know are left out.
 
 ## 11. Examples
 
