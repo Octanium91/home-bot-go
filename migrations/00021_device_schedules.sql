@@ -16,24 +16,27 @@ CREATE TABLE device_schedules (
     on_date     DATE,
     enabled     BOOLEAN NOT NULL DEFAULT TRUE,
     paused_why  TEXT NOT NULL DEFAULT '',
-    report      TEXT NOT NULL DEFAULT 'all',
+    report      TEXT NOT NULL DEFAULT 'all' CHECK (report IN ('all', 'failures')),
     created_by  BIGINT REFERENCES users(id) ON DELETE SET NULL,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CHECK (days > 0 OR on_date IS NOT NULL)
+    CHECK ((days = 0) = (on_date IS NOT NULL))
 );
 CREATE INDEX device_schedules_home_idx ON device_schedules (home_id);
+CREATE INDEX device_schedules_device_idx ON device_schedules (device_id);
 
 -- Every occurrence of a schedule, claimed before its command goes out: the
 -- unique key keeps a command from going out twice.
 CREATE TABLE device_schedule_runs (
     schedule_id BIGINT NOT NULL REFERENCES device_schedules(id) ON DELETE CASCADE,
     due_at      TIMESTAMPTZ NOT NULL,
-    status      TEXT NOT NULL,
+    status      TEXT NOT NULL
+                CHECK (status IN ('started', 'ok', 'failed', 'no_answer', 'missed', 'unknown')),
     text        TEXT NOT NULL DEFAULT '',
     at          TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (schedule_id, due_at)
 );
+CREATE INDEX device_schedule_runs_started_idx ON device_schedule_runs (at) WHERE status = 'started';
 
 -- +goose StatementEnd
 

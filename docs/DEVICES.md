@@ -195,7 +195,8 @@ weekday or once, at a time of the home. The bot sends the very same command
 then, with `by` the role of the schedule's author, and checks everything a
 press checks: the action is still in the manifest, the params still fit, the
 author may still use it. A schedule that can no longer run is paused and the
-author and the owner are told.
+author and the owner are told. Whoever changes or resumes a schedule becomes
+its author: it runs with their rights and reports to them from then on.
 
 * An occurrence goes out at most 5 minutes late (2 for an action with
   `confirm`); one that could not (the bot was down, the device or the broker
@@ -204,7 +205,8 @@ author and the owner are told.
 * It goes out at most once: the bot records it before sending. If the bot
   stops in between, the result is reported as unknown and nothing is sent
   again.
-* The bot runs schedules only on a wall clock Telegram's time confirms.
+* The bot runs schedules only on a wall clock Telegram's time confirms; a
+  time missed while it could not is reported as such.
 * **Conditions belong on the device.** "Water at 06:00 unless it rained" is
   a schedule at 06:00 and a device that answers
   `{"ok": false, "text": "Skipped: it rained 4 mm"}` when it did. The author

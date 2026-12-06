@@ -2,6 +2,8 @@ package telegram
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
@@ -82,11 +84,12 @@ type pendingAction struct {
 	sched *scheduleDraft
 }
 
-// pendingBox keeps the actions being filled in.
+// pendingBox keeps the actions being filled in, by a random token (a
+// stale button from before a restart must not match a new draft); each
+// step keeps one alive another pendingFor.
 type pendingBox struct {
 	mu    sync.Mutex
 	items map[string]*pendingAction
-	next  int
 }
 
 func (p *pendingBox) put(a *pendingAction) string {
@@ -100,8 +103,9 @@ func (p *pendingBox) put(a *pendingAction) string {
 			delete(p.items, k)
 		}
 	}
-	p.next++
-	token := strconv.Itoa(p.next)
+	var raw [6]byte
+	_, _ = rand.Read(raw[:])
+	token := hex.EncodeToString(raw[:])
 	p.items[token] = a
 	return token
 }
@@ -113,6 +117,7 @@ func (p *pendingBox) get(token string, actor int64, now time.Time) (*pendingActi
 	if !ok || a.actor != actor || now.Sub(a.at) > pendingFor {
 		return nil, false
 	}
+	a.at = now
 	return a, true
 }
 
@@ -128,7 +133,7 @@ func (b *Bot) cmdDevices(ctx context.Context, c *call) {
 		b.replyMenu(ctx, c, b.t(c.lang, "bot.unknown_command"))
 		return
 	}
-	text, kb := b.devicesScreen(c)
+	text, kb := b.devicesScreen(ctx, c)
 	b.reply(ctx, c, text, kb)
 }
 
@@ -144,7 +149,7 @@ func deviceMark(v *devices.View) string {
 }
 
 // devicesScreen lists the devices of the home.
-func (b *Bot) devicesScreen(c *call) (string, *models.InlineKeyboardMarkup) {
+func (b *Bot) devicesScreen(ctx context.Context, c *call) (string, *models.InlineKeyboardMarkup) {
 	lang := c.lang
 	hub := b.deps.Devices
 	list := hub.List(c.home.ID, lang)
@@ -172,6 +177,9 @@ func (b *Bot) devicesScreen(c *call) (string, *models.InlineKeyboardMarkup) {
 		v := &list[i]
 		rows = append(rows, row(btn(deviceMark(v)+" "+v.Name(lang), domain.CBDevice+strconv.FormatInt(v.ID, 10))))
 	}
+	if label := b.schedulesLine(ctx, c); label != "" {
+		rows = append(rows, row(btn(label, cbSchedules+"l")))
+	}
 	if owner {
 		rows = append(rows, row(btn(b.t(lang, "devices.btn_add"), cbDevices+"add"), btn(b.t(lang, "devices.btn_broker"), cbDevices+"broker")))
 	}
@@ -179,12 +187,7 @@ func (b *Bot) devicesScreen(c *call) (string, *models.InlineKeyboardMarkup) {
 }
 
 // formatNumber renders a number without a needless fraction.
-func formatNumber(f float64) string {
-	if f == math.Trunc(f) && math.Abs(f) < 1e15 {
-		return strconv.FormatInt(int64(f), 10)
-	}
-	return strconv.FormatFloat(f, 'f', -1, 64)
-}
+func formatNumber(f float64) string { return devices.FormatNumber(f) }
 
 // stateValue renders the value of a state.
 func (b *Bot) stateValue(lang domain.Language, d *devices.StateDef, v any) string {
@@ -371,7 +374,7 @@ func (b *Bot) cbDevice(ctx context.Context, c *call, arg string) {
 	device := func() (*devices.View, bool) {
 		v, ok := hub.Get(c.home.ID, id)
 		if !ok {
-			text, kb := b.devicesScreen(c)
+			text, kb := b.devicesScreen(ctx, c)
 			show(b.t(lang, "devices.gone"), text, kb)
 			return nil, false
 		}
@@ -386,7 +389,7 @@ func (b *Bot) cbDevice(ctx context.Context, c *call, arg string) {
 	}
 	switch parts[0] {
 	case "list":
-		text, kb := b.devicesScreen(c)
+		text, kb := b.devicesScreen(ctx, c)
 		show("", text, kb)
 	case "c":
 		if v, ok := device(); ok {
@@ -434,7 +437,7 @@ func (b *Bot) cbDevice(ctx context.Context, c *call, arg string) {
 	case "y":
 		token := part(parts, 1)
 		p, ok := b.pending.get(token, c.actor.ID, b.now())
-		if !ok {
+		if !ok || p.sched != nil { // a schedule is saved, never sent from here
 			b.answer(ctx, c, b.t(lang, "devices.expired"), true)
 			return
 		}
@@ -452,7 +455,7 @@ func (b *Bot) cbDevice(ctx context.Context, c *call, arg string) {
 				return
 			}
 		}
-		text, kb := b.devicesScreen(c)
+		text, kb := b.devicesScreen(ctx, c)
 		show(b.t(lang, "devices.cancelled"), text, kb)
 	case "m":
 		if v, ok := device(); ok {
@@ -522,7 +525,7 @@ func (b *Bot) cbDevice(ctx context.Context, c *call, arg string) {
 			b.reportError(ctx, c, err)
 			return
 		}
-		text, kb := b.devicesScreen(c)
+		text, kb := b.devicesScreen(ctx, c)
 		show(b.t(lang, "devices.removed", map[string]any{"Name": v.Name(lang)}), text, kb)
 	case "add":
 		b.answer(ctx, c, "", false)
@@ -618,25 +621,7 @@ func paramChoice(p *devices.Param, arg string) (any, bool) {
 
 // paramValue renders a value picked for a param.
 func (b *Bot) paramValue(lang domain.Language, p *devices.Param, v any) string {
-	switch x := v.(type) {
-	case bool:
-		if x {
-			return b.t(lang, "devices.yes")
-		}
-		return b.t(lang, "devices.no")
-	case float64:
-		s := formatNumber(x)
-		if p.Unit != "" {
-			s += " " + devices.Clean(p.Unit, 12)
-		}
-		return s
-	case string:
-		if p.Type == devices.TypeEnum {
-			return p.ValueIn(lang, x)
-		}
-		return x
-	}
-	return fmt.Sprint(v)
+	return devices.ParamText(b.tr, lang, p, v)
 }
 
 // askParam is nextParam for a button: a param to type starts the input.
@@ -665,6 +650,9 @@ func (b *Bot) nextParam(ctx context.Context, c *call, token string) bool {
 		return false
 	}
 	head := "📡 " + v.Name(lang) + " · " + def.TitleIn(lang)
+	if p.sched != nil {
+		head = "⏰ " + v.Name(lang) + " · " + def.TitleIn(lang)
+	}
 	cancel := b.cancelRow(lang, cbDevices+"x:"+token)
 	if param != nil {
 		prompt := head + "\n\n" + b.t(lang, "devices.param", map[string]any{"Param": param.TitleIn(lang)})

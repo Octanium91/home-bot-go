@@ -33,6 +33,8 @@ func TestDeviceSchedules(t *testing.T) {
 	once := &domain.DeviceSchedule{HomeID: home.ID, DeviceID: dev.ID, Action: "pulse", OnDate: time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC),
 		Minute: 60, Enabled: true, Report: domain.ReportFailures, UpdatedAt: now}
 	mustNoErr(t, "create once", repo.Create(ctx, once))
+	mustErrIs(t, "days and a date", repo.Create(ctx, &domain.DeviceSchedule{HomeID: home.ID, DeviceID: dev.ID, Action: "x",
+		Days: 1, OnDate: once.OnDate, Minute: 1, Report: domain.ReportAll, UpdatedAt: now}), domain.ErrValidation)
 	mustErrIs(t, "no days, no date", repo.Create(ctx, &domain.DeviceSchedule{HomeID: home.ID, DeviceID: dev.ID, Action: "x",
 		Minute: 1, Report: domain.ReportAll, UpdatedAt: now}), domain.ErrValidation)
 
@@ -44,12 +46,20 @@ func TestDeviceSchedules(t *testing.T) {
 	}
 	g, err := repo.Get(ctx, home.ID, once.ID)
 	mustNoErr(t, "get once", err)
-	if !g.OnDate.Equal(once.OnDate) || g.Report != domain.ReportFailures || g.CreatedBy != 0 {
+	if !g.OnDate.Equal(once.OnDate) || g.Report != domain.ReportFailures || g.CreatedBy != 0 || !g.UpdatedAt.Equal(now) {
 		t.Errorf("got once %+v", g)
 	}
 	_, err = repo.Get(ctx, other.ID, s.ID)
 	mustErrIs(t, "another home's", err, domain.ErrNotFound)
 
+	// Stop only what was not changed since it was read.
+	stopped, err := repo.Stop(ctx, once.ID, domain.PausedDone, now.Add(-time.Second))
+	mustNoErr(t, "stop a changed one", err)
+	if stopped {
+		t.Error("stopped a schedule changed meanwhile")
+	}
+	mustNoErr(t, "report", repo.SetReport(ctx, home.ID, once.ID, domain.ReportAll))
+	mustErrIs(t, "report of another home's", repo.SetReport(ctx, other.ID, once.ID, domain.ReportAll), domain.ErrNotFound)
 	got.Enabled, got.PausedWhy, got.Minute = false, domain.PausedByUser, 480
 	mustNoErr(t, "update", repo.Update(ctx, got))
 	enabled, err := repo.ListEnabled(ctx)
@@ -72,13 +82,13 @@ func TestDeviceSchedules(t *testing.T) {
 	if !ok || again {
 		t.Errorf("claimed %v, again %v", ok, again)
 	}
-	started, err := repo.Started(ctx)
+	started, err := repo.Started(ctx, now.Add(time.Hour))
 	mustNoErr(t, "started", err)
 	if len(started) != 1 || started[0].ScheduleID != s.ID || started[0].HomeID != home.ID || !started[0].DueAt.Equal(due) {
 		t.Errorf("started %+v", started)
 	}
 	mustNoErr(t, "finish", repo.Finish(ctx, s.ID, due, domain.RunOK, "Light on"))
-	started, _ = repo.Started(ctx)
+	started, _ = repo.Started(ctx, now.Add(time.Hour))
 	if len(started) != 0 {
 		t.Errorf("still started %+v", started)
 	}
@@ -88,15 +98,25 @@ func TestDeviceSchedules(t *testing.T) {
 	if r := last[s.ID]; r == nil || r.Status != domain.RunOK || r.Text != "Light on" || !r.DueAt.Equal(due) || len(last) != 1 {
 		t.Errorf("last runs %+v", last)
 	}
-	// The old runs go when a new one is claimed.
+	// A run started only now is not taken for a stale one.
+	if old, _ := repo.Started(ctx, now.Add(-time.Minute)); len(old) != 0 {
+		t.Errorf("stale runs %+v", old)
+	}
+	// Old runs are pruned.
 	_, _ = repo.Claim(ctx, s.ID, due.Add(-100*24*time.Hour), domain.RunMissed, now)
 	_, _ = repo.Claim(ctx, s.ID, due.Add(time.Hour), domain.RunStarted, now)
+	mustNoErr(t, "prune", repo.Prune(ctx, due.Add(-90*24*time.Hour)))
 	var n int
 	mustNoErr(t, "count", db.pool.QueryRow(ctx, `SELECT count(*) FROM device_schedule_runs`).Scan(&n))
 	if n != 3 {
 		t.Errorf("%d runs kept, want 3", n)
 	}
 
+	stopped, err = repo.Stop(ctx, once.ID, domain.PausedDone, g.UpdatedAt)
+	mustNoErr(t, "stop", err)
+	if g, _ = repo.Get(ctx, home.ID, once.ID); !stopped || g.Enabled || g.PausedWhy != domain.PausedDone {
+		t.Errorf("stopped %v: %+v", stopped, g)
+	}
 	mustNoErr(t, "delete", repo.Delete(ctx, home.ID, once.ID))
 	mustErrIs(t, "delete again", repo.Delete(ctx, home.ID, once.ID), domain.ErrNotFound)
 	mustNoErr(t, "remove the device", repos.Devices.Delete(ctx, home.ID, dev.ID))

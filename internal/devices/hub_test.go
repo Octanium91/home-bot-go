@@ -128,6 +128,8 @@ func (j *memJournal) last(typ string) *domain.JournalEntry {
 type memUsers struct {
 	domain.UserRepository
 	people []*domain.User
+	// fail makes GetByID fail.
+	fail error
 }
 
 func (u *memUsers) Members(context.Context, int64, bool) ([]*domain.User, error) {
@@ -135,6 +137,9 @@ func (u *memUsers) Members(context.Context, int64, bool) ([]*domain.User, error)
 }
 
 func (u *memUsers) GetByID(_ context.Context, id int64) (*domain.User, error) {
+	if u.fail != nil {
+		return nil, u.fail
+	}
 	for _, p := range u.people {
 		if p.ID == id {
 			return p, nil

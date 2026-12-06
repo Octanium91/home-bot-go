@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -42,7 +43,12 @@ const (
 	whyBotDown = "bot_down"
 	whyOffline = "offline"
 	whyBroker  = "broker"
+	whyClock   = "clock"
+	whyError   = "error"
 )
+
+// keepRuns is how long the runs of the schedules are kept.
+const keepRuns = 90 * 24 * time.Hour
 
 // The errors of the schedules.
 var (
@@ -74,12 +80,23 @@ type Schedules struct {
 	mu       sync.Mutex
 	notifier domain.Notifier
 	// waiting are the occurrences due that wait for the device or the
-	// broker, and why.
-	waiting map[runKey]string
-	// The wall clock: trusted once Telegram confirmed it, then guarded.
+	// broker, and why; settled the last occurrence of each schedule that
+	// is recorded; unfinished the outcomes not stored yet.
+	waiting    map[runKey]string
+	settled    map[int64]int64
+	unfinished map[runKey]outcome
+	// The wall clock: trusted once Telegram confirmed it, then guarded;
+	// the last time it was not, from heldFrom for heldFor, until backAt.
 	guard    domain.ClockGuard
 	trusted  bool
 	clockOff bool
+	heldFrom time.Duration
+	heldFor  time.Duration
+	backAt   time.Time
+	// reconciled: the runs a previous start left are told; prunedAt is
+	// when the old runs were deleted (monotonic).
+	reconciled bool
+	prunedAt   time.Duration
 
 	running atomic.Bool
 	now     func() time.Time
@@ -87,9 +104,17 @@ type Schedules struct {
 	start   time.Time
 }
 
+// runKey is an occurrence of a schedule: its id and the Unix time it is
+// due (a time.Time with its zone would not compare equal across passes).
 type runKey struct {
 	id  int64
-	due time.Time
+	due int64
+}
+
+// outcome is the outcome of a run to store.
+type outcome struct {
+	due          time.Time
+	status, text string
 }
 
 // NewSchedules returns the schedules of the devices of hub; server is
@@ -99,6 +124,7 @@ func NewSchedules(repos *domain.Repositories, hub *Hub, tr *i18n.Translator, ser
 		logger = slog.Default()
 	}
 	s := &Schedules{repos: repos, hub: hub, tr: tr, log: logger, server: server, waiting: map[runKey]string{},
+		settled: map[int64]int64{}, unfinished: map[runKey]outcome{},
 		guard: domain.ClockGuard{Tolerance: scheduleClockTolerance}, now: time.Now, start: time.Now()}
 	s.mono = func() time.Duration { return time.Since(s.start) }
 	return s
@@ -128,12 +154,13 @@ func (s *Schedules) LastRuns(ctx context.Context, homeID int64) (map[int64]*doma
 	return s.repos.DeviceSchedules.LastRuns(ctx, homeID)
 }
 
-// Location is the time zone of the home.
-func (s *Schedules) Location(ctx context.Context, homeID int64) *time.Location {
-	if u, err := s.repos.Users.GetByID(ctx, homeID); err == nil {
-		return u.Location()
+// location is the time zone of the home.
+func (s *Schedules) location(ctx context.Context, homeID int64) (*time.Location, error) {
+	u, err := s.repos.Users.GetByID(ctx, homeID)
+	if err != nil {
+		return nil, err
 	}
-	return time.UTC
+	return u.Location(), nil
 }
 
 // MayManage reports whether u may change the schedule: the owner any, a
@@ -183,7 +210,11 @@ func (s *Schedules) check(ctx context.Context, u *domain.User, sc *domain.Device
 		if sc.OnDate.IsZero() {
 			return v, fmt.Errorf("%w: the day of a schedule", domain.ErrValidation)
 		}
-		if _, ahead := sc.Next(s.now(), s.Location(ctx, sc.HomeID)); !ahead {
+		loc, err := s.location(ctx, sc.HomeID)
+		if err != nil {
+			return v, err
+		}
+		if _, ahead := sc.Next(s.stamp(), loc); !ahead {
 			return v, ErrPast
 		}
 	} else {
@@ -230,7 +261,7 @@ func (s *Schedules) Add(ctx context.Context, u *domain.User, sc *domain.DeviceSc
 	if _, err := s.check(ctx, u, sc); err != nil {
 		return err
 	}
-	sc.CreatedBy, sc.Enabled, sc.PausedWhy, sc.UpdatedAt = u.ID, true, "", s.now()
+	sc.CreatedBy, sc.Enabled, sc.PausedWhy, sc.UpdatedAt = u.ID, true, "", s.stamp()
 	if err := s.repos.DeviceSchedules.Create(ctx, sc); err != nil {
 		return err
 	}
@@ -251,7 +282,7 @@ func (s *Schedules) Change(ctx context.Context, u *domain.User, sc *domain.Devic
 	if _, err := s.check(ctx, u, sc); err != nil {
 		return err
 	}
-	sc.CreatedBy, sc.UpdatedAt = u.ID, s.now()
+	sc.CreatedBy, sc.UpdatedAt = u.ID, s.stamp()
 	if sc.PausedWhy == domain.PausedDone || !sc.Enabled && sc.PausedWhy != domain.PausedByUser {
 		sc.Enabled, sc.PausedWhy = true, ""
 	}
@@ -276,7 +307,7 @@ func (s *Schedules) SetEnabled(ctx context.Context, u *domain.User, homeID, id i
 		if _, err := s.check(ctx, u, sc); err != nil {
 			return nil, err
 		}
-		sc.Enabled, sc.PausedWhy, sc.CreatedBy, sc.UpdatedAt = true, "", u.ID, s.now()
+		sc.Enabled, sc.PausedWhy, sc.CreatedBy, sc.UpdatedAt = true, "", u.ID, s.stamp()
 		typ = domain.EntryScheduleResumed
 	} else {
 		sc.Enabled, sc.PausedWhy = false, domain.PausedByUser
@@ -301,8 +332,11 @@ func (s *Schedules) SetReport(ctx context.Context, u *domain.User, homeID, id in
 	if report != domain.ReportFailures {
 		report = domain.ReportAll
 	}
+	if err := s.repos.DeviceSchedules.SetReport(ctx, homeID, id, report); err != nil {
+		return nil, err
+	}
 	sc.Report = report
-	return sc, s.repos.DeviceSchedules.Update(ctx, sc)
+	return sc, nil
 }
 
 // Remove deletes a schedule.
@@ -327,7 +361,6 @@ func (s *Schedules) Remove(ctx context.Context, u *domain.User, homeID, id int64
 // it tells the runs the bot stopped in the middle of: their outcome is
 // unknown, and they are never sent again.
 func (s *Schedules) Run(ctx context.Context) error {
-	s.unknown(ctx)
 	t := time.NewTicker(scheduleEvery)
 	defer t.Stop()
 	for {
@@ -340,25 +373,31 @@ func (s *Schedules) Run(ctx context.Context) error {
 	}
 }
 
-// unknown finishes the runs claimed and never finished.
-func (s *Schedules) unknown(ctx context.Context) {
-	runs, err := s.repos.DeviceSchedules.Started(ctx)
+// unknown finishes, as unknown, the runs a previous start claimed and never
+// finished; false when they could not be read (the next pass tries again).
+func (s *Schedules) unknown(ctx context.Context) bool {
+	runs, err := s.repos.DeviceSchedules.Started(ctx, time.Now().AddDate(100, 0, 0))
 	if err != nil {
 		s.log.Warn("devices: the runs that did not finish", "err", err)
-		return
+		return false
 	}
 	for _, run := range runs {
-		if err := s.repos.DeviceSchedules.Finish(ctx, run.ScheduleID, run.DueAt, domain.RunUnknown, ""); err != nil {
-			s.log.Warn("devices: finish a run", "schedule", run.ScheduleID, "err", err)
+		if !s.finish(ctx, runKey{run.ScheduleID, run.DueAt.Unix()}, run.DueAt, domain.RunUnknown, "") {
 			continue
 		}
 		sc, err := s.repos.DeviceSchedules.Get(ctx, run.HomeID, run.ScheduleID)
 		if err != nil {
 			continue
 		}
+		loc, err := s.location(ctx, sc.HomeID)
+		if err != nil {
+			loc = time.UTC
+		}
 		s.record(ctx, sc, domain.EntryScheduleMissed, map[string]any{"due": run.DueAt.UTC().Format(time.RFC3339), "why": domain.RunUnknown})
-		s.report(ctx, sc, run.DueAt, domain.RunUnknown, "", "")
+		s.report(ctx, sc, loc, run.DueAt, domain.RunUnknown, "", "")
+		s.done(ctx, sc)
 	}
+	return true
 }
 
 // clockOK reports whether the wall clock may run the schedules: it agrees
@@ -378,12 +417,23 @@ func (s *Schedules) clockOK(now time.Time) bool {
 	}
 	switch {
 	case !ok && !s.clockOff:
+		s.heldFrom = mono
 		s.log.Warn("devices: the wall clock is not confirmed, the schedules wait", "now", now.Round(0), "telegram_known", known)
 	case ok && s.clockOff:
+		s.heldFor, s.backAt = mono-s.heldFrom, now
 		s.log.Info("devices: the wall clock is confirmed, the schedules run", "now", now.Round(0))
 	}
 	s.clockOff = !ok
 	return ok
+}
+
+// stamp is the time a change is saved at: Telegram's when it is known (a
+// wrong wall clock must not date a schedule into the future).
+func (s *Schedules) stamp() time.Time {
+	if t, ok := s.server.Now(); ok {
+		return t
+	}
+	return s.now()
 }
 
 // Pass looks at every enabled schedule once; the runs it starts finish
@@ -393,6 +443,10 @@ func (s *Schedules) Pass(ctx context.Context) {
 		return
 	}
 	defer s.running.Store(false)
+	if !s.reconciled {
+		s.reconciled = s.unknown(ctx)
+	}
+	s.retryFinish(ctx)
 	list, err := s.repos.DeviceSchedules.ListEnabled(ctx)
 	if err != nil {
 		s.log.Warn("devices: the schedules", "err", err)
@@ -402,12 +456,17 @@ func (s *Schedules) Pass(ctx context.Context) {
 	if len(list) == 0 || !s.clockOK(now) {
 		return
 	}
+	s.housekeep(ctx, now)
 	var wg sync.WaitGroup
 	locs := map[int64]*time.Location{}
 	for _, sc := range list {
 		loc, ok := locs[sc.HomeID]
 		if !ok {
-			loc = s.Location(ctx, sc.HomeID)
+			if loc, err = s.location(ctx, sc.HomeID); err != nil {
+				// Not UTC instead: a schedule must not run at another hour.
+				s.log.Warn("devices: the time zone of a home", "home", sc.HomeID, "err", err)
+				continue
+			}
 			locs[sc.HomeID] = loc
 		}
 		if run := s.consider(ctx, sc, now, loc); run != nil {
@@ -417,11 +476,48 @@ func (s *Schedules) Pass(ctx context.Context) {
 	wg.Wait()
 }
 
+// housekeep forgets the occurrences long past and, once a day, deletes the
+// runs older than keepRuns.
+func (s *Schedules) housekeep(ctx context.Context, now time.Time) {
+	old := now.Add(-8 * 24 * time.Hour).Unix()
+	s.mu.Lock()
+	for k := range s.waiting {
+		if k.due < old {
+			delete(s.waiting, k)
+		}
+	}
+	for id, due := range s.settled {
+		if due < old {
+			delete(s.settled, id)
+		}
+	}
+	s.mu.Unlock()
+	if mono := s.mono(); s.prunedAt == 0 || mono-s.prunedAt > 24*time.Hour {
+		if err := s.repos.DeviceSchedules.Prune(ctx, now.Add(-keepRuns)); err != nil {
+			s.log.Warn("devices: prune the runs of the schedules", "err", err)
+			return
+		}
+		s.prunedAt = mono
+	}
+}
+
 // consider decides about the latest occurrence of a schedule; it returns
 // the run to start, if any.
 func (s *Schedules) consider(ctx context.Context, sc *domain.DeviceSchedule, now time.Time, loc *time.Location) func() {
 	due, ok := sc.Due(now, loc)
-	if !ok || due.Before(sc.UpdatedAt) {
+	if !ok {
+		return nil
+	}
+	// An occurrence before the schedule was saved is not its own; a save
+	// dated ahead of the clock (it was wrong then) is not trusted.
+	if saved := sc.UpdatedAt; !saved.After(now.Add(scheduleClockTolerance)) && due.Before(saved) {
+		return nil
+	}
+	key := runKey{sc.ID, due.Unix()}
+	s.mu.Lock()
+	settled := s.settled[sc.ID] == key.due
+	s.mu.Unlock()
+	if settled {
 		return nil
 	}
 	v, ok := s.hub.Get(sc.HomeID, sc.DeviceID)
@@ -438,14 +534,17 @@ func (s *Schedules) consider(ctx context.Context, sc *domain.DeviceSchedule, now
 			}
 		}
 	}
-	key := runKey{sc.ID, due}
 	if now.Sub(due) > grace {
-		s.missed(ctx, sc, due, key)
+		s.missed(ctx, sc, loc, due, key)
 		return nil
 	}
 	creator, err := s.repos.Users.GetByID(ctx, sc.CreatedBy)
-	if err != nil || !creator.Active() || creator.Home() != sc.HomeID {
-		s.pause(ctx, sc, domain.PausedNotAllowed)
+	switch {
+	case errors.Is(err, domain.ErrNotFound) || err == nil && (!creator.Active() || creator.Home() != sc.HomeID):
+		s.pause(ctx, sc, loc, domain.PausedNotAllowed)
+		return nil
+	case err != nil:
+		s.log.Warn("devices: the author of a schedule", "schedule", sc.ID, "err", err)
 		return nil
 	}
 	if v.Manifest == nil {
@@ -453,15 +552,15 @@ func (s *Schedules) consider(ctx context.Context, sc *domain.DeviceSchedule, now
 		return nil
 	}
 	if def == nil {
-		s.pause(ctx, sc, domain.PausedNoAction)
+		s.pause(ctx, sc, loc, domain.PausedNoAction)
 		return nil
 	}
 	if _, err := def.CheckParams(sc.Params); err != nil {
-		s.pause(ctx, sc, domain.PausedParams)
+		s.pause(ctx, sc, loc, domain.PausedParams)
 		return nil
 	}
 	if !v.MayUse(creator, sc.Action) {
-		s.pause(ctx, sc, domain.PausedNotAllowed)
+		s.pause(ctx, sc, loc, domain.PausedNotAllowed)
 		return nil
 	}
 	if _, _, connected := s.hub.Broker(); !connected {
@@ -473,16 +572,16 @@ func (s *Schedules) consider(ctx context.Context, sc *domain.DeviceSchedule, now
 		return nil
 	}
 	claimed, err := s.repos.DeviceSchedules.Claim(ctx, sc.ID, due, domain.RunStarted, now)
-	if err != nil || !claimed {
-		if err != nil {
-			s.log.Warn("devices: claim a run", "schedule", sc.ID, "err", err)
-		}
+	if err != nil {
+		s.log.Warn("devices: claim a run", "schedule", sc.ID, "err", err)
 		return nil
 	}
-	s.mu.Lock()
-	delete(s.waiting, key)
-	s.mu.Unlock()
-	return func() { s.run(ctx, sc, creator, due) }
+	s.settle(key)
+	if !claimed {
+		s.done(ctx, sc)
+		return nil
+	}
+	return func() { s.run(ctx, sc, loc, creator, due, key) }
 }
 
 func (s *Schedules) wait(key runKey, why string) {
@@ -491,82 +590,175 @@ func (s *Schedules) wait(key runKey, why string) {
 	s.mu.Unlock()
 }
 
-// missed records an occurrence that did not go out in time, once.
-func (s *Schedules) missed(ctx context.Context, sc *domain.DeviceSchedule, due time.Time, key runKey) {
-	claimed, err := s.repos.DeviceSchedules.Claim(ctx, sc.ID, due, domain.RunMissed, s.now())
-	if err != nil || !claimed {
-		return
-	}
+// settle notes that the occurrence is recorded: the passes after it leave
+// it alone without asking the database.
+func (s *Schedules) settle(key runKey) {
 	s.mu.Lock()
-	why, ok := s.waiting[key]
+	s.settled[key.id] = key.due
 	delete(s.waiting, key)
 	s.mu.Unlock()
-	if !ok {
-		why = whyBotDown
+}
+
+// missedWhy is why an occurrence did not go out: what it waited for, the
+// clock that was not confirmed then, else the bot was not running.
+func (s *Schedules) missedWhy(key runKey, due time.Time, grace time.Duration) string {
+	s.mu.Lock()
+	why, ok := s.waiting[key]
+	s.mu.Unlock()
+	switch {
+	case ok:
+		return why
+	case s.heldFor > 2*scheduleEvery && !s.backAt.IsZero() &&
+		due.After(s.backAt.Add(-s.heldFor-grace)) && !due.After(s.backAt):
+		return whyClock
 	}
-	if err := s.repos.DeviceSchedules.Finish(ctx, sc.ID, due, domain.RunMissed, why); err != nil {
-		s.log.Warn("devices: finish a run", "schedule", sc.ID, "err", err)
+	return whyBotDown
+}
+
+// missed records an occurrence that did not go out in time, once.
+func (s *Schedules) missed(ctx context.Context, sc *domain.DeviceSchedule, loc *time.Location, due time.Time, key runKey) {
+	claimed, err := s.repos.DeviceSchedules.Claim(ctx, sc.ID, due, domain.RunMissed, s.now())
+	if err != nil {
+		s.log.Warn("devices: claim a run", "schedule", sc.ID, "err", err)
+		return
 	}
+	grace := scheduleGrace
+	if v, ok := s.hub.Get(sc.HomeID, sc.DeviceID); ok && v.Manifest != nil {
+		if d, found := v.Manifest.Action(sc.Action); found && d.Confirm {
+			grace = scheduleGraceConfirm
+		}
+	}
+	why := s.missedWhy(key, due, grace)
+	s.settle(key)
+	if !claimed {
+		s.done(ctx, sc)
+		return
+	}
+	s.finish(ctx, key, due, domain.RunMissed, why)
 	s.log.Info("devices: a schedule missed", "schedule", sc.ID, "due", due, "why", why)
 	s.record(ctx, sc, domain.EntryScheduleMissed, map[string]any{"due": due.UTC().Format(time.RFC3339), "why": why})
-	s.report(ctx, sc, due, domain.RunMissed, why, "")
+	s.report(ctx, sc, loc, due, domain.RunMissed, why, "")
 	s.done(ctx, sc)
+}
+
+// notSent is why a command of a run did not go out, by the error of Act
+// ("" when it went out).
+func notSent(err error) string {
+	switch {
+	case err == nil, errors.Is(err, ErrNoAnswer):
+		return ""
+	case errors.Is(err, ErrOffline):
+		return whyOffline
+	case errors.Is(err, ErrNotConnected):
+		return whyBroker
+	case errors.Is(err, ErrNotAllowed):
+		return domain.PausedNotAllowed
+	case errors.Is(err, ErrNoAction):
+		return domain.PausedNoAction
+	case errors.Is(err, ErrParam):
+		return domain.PausedParams
+	}
+	return whyError
 }
 
 // run sends the command of an occurrence claimed and tells its outcome. It
 // finishes on its own bounded context: a shutdown must not cut it between
 // the command and its record.
-func (s *Schedules) run(ctx context.Context, sc *domain.DeviceSchedule, creator *domain.User, due time.Time) {
+func (s *Schedules) run(ctx context.Context, sc *domain.DeviceSchedule, loc *time.Location, creator *domain.User, due time.Time, key runKey) {
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), runTimeout)
 	defer cancel()
-	rctx = domain.WithActor(withSchedule(rctx, sc.ID), creator.ID)
-	res, err := s.hub.Act(rctx, creator, sc.HomeID, sc.DeviceID, sc.Action, sc.Params)
+	actx := domain.WithActor(withSchedule(rctx, sc.ID), creator.ID)
+	res, err := s.hub.Act(actx, creator, sc.HomeID, sc.DeviceID, sc.Action, sc.Params)
+	if why := notSent(err); why != "" {
+		// Checked a moment ago, refused now: it did not go out.
+		s.log.Warn("devices: a scheduled action not sent", "schedule", sc.ID, "err", err)
+		s.finish(rctx, key, due, domain.RunMissed, why)
+		s.record(rctx, sc, domain.EntryScheduleMissed, map[string]any{"due": due.UTC().Format(time.RFC3339), "why": why})
+		s.report(rctx, sc, loc, due, domain.RunMissed, why, "")
+		s.done(rctx, sc)
+		return
+	}
 	status, text := domain.RunOK, Clean(res.Text, MaxText)
 	switch {
-	case err == nil && !res.OK:
-		status = domain.RunFailed
-	case errors.Is(err, ErrNoAnswer):
-		status = domain.RunNoAnswer
 	case err != nil:
-		status, text = domain.RunFailed, ""
-		s.log.Warn("devices: a scheduled action", "schedule", sc.ID, "err", err)
+		status, text = domain.RunNoAnswer, ""
+	case !res.OK:
+		status = domain.RunFailed
 	}
-	if err := s.repos.DeviceSchedules.Finish(rctx, sc.ID, due, status, text); err != nil {
-		s.log.Warn("devices: finish a run", "schedule", sc.ID, "err", err)
-	}
+	s.finish(rctx, key, due, status, text)
 	s.log.Info("devices: a schedule ran", "schedule", sc.ID, "due", due, "status", status)
-	s.report(rctx, sc, due, status, "", text)
+	s.report(rctx, sc, loc, due, status, "", text)
 	s.done(rctx, sc)
 }
 
-// done ends a once schedule after its occurrence.
-func (s *Schedules) done(ctx context.Context, sc *domain.DeviceSchedule) {
-	if !sc.Once() {
-		return
+// finish stores the outcome of a run, once more on a fresh context if it
+// fails; failing again, the passes after it retry (a run left started would
+// be told as unknown after a restart).
+func (s *Schedules) finish(ctx context.Context, key runKey, due time.Time, status, text string) bool {
+	err := s.repos.DeviceSchedules.Finish(ctx, key.id, due, status, text)
+	if err != nil {
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		err = s.repos.DeviceSchedules.Finish(fctx, key.id, due, status, text)
+		cancel()
 	}
-	sc.Enabled, sc.PausedWhy = false, domain.PausedDone
-	if err := s.repos.DeviceSchedules.Update(ctx, sc); err != nil {
-		s.log.Warn("devices: end a once schedule", "schedule", sc.ID, "err", err)
+	if err != nil {
+		s.log.Warn("devices: finish a run", "schedule", key.id, "err", err)
+		s.mu.Lock()
+		s.unfinished[key] = outcome{due, status, text}
+		s.mu.Unlock()
+		return false
+	}
+	return true
+}
+
+func (s *Schedules) retryFinish(ctx context.Context) {
+	s.mu.Lock()
+	todo := maps.Clone(s.unfinished)
+	s.mu.Unlock()
+	for key, o := range todo {
+		if err := s.repos.DeviceSchedules.Finish(ctx, key.id, o.due, o.status, o.text); err != nil && !errors.Is(err, domain.ErrNotFound) {
+			continue
+		}
+		s.mu.Lock()
+		delete(s.unfinished, key)
+		s.mu.Unlock()
 	}
 }
 
+// done ends a once schedule after its occurrence, unless it was changed
+// meanwhile.
+func (s *Schedules) done(ctx context.Context, sc *domain.DeviceSchedule) {
+	if !sc.Once() || !sc.Enabled {
+		return
+	}
+	if _, err := s.repos.DeviceSchedules.Stop(ctx, sc.ID, domain.PausedDone, sc.UpdatedAt); err != nil {
+		s.log.Warn("devices: end a once schedule", "schedule", sc.ID, "err", err)
+		return
+	}
+	sc.Enabled, sc.PausedWhy = false, domain.PausedDone
+}
+
 // pause stops a schedule that can no longer run as it was saved and tells
-// its author and the owner.
-func (s *Schedules) pause(ctx context.Context, sc *domain.DeviceSchedule, why string) {
-	sc.Enabled, sc.PausedWhy = false, why
-	if err := s.repos.DeviceSchedules.Update(ctx, sc); err != nil {
+// its author and the owner; not when it was changed meanwhile.
+func (s *Schedules) pause(ctx context.Context, sc *domain.DeviceSchedule, loc *time.Location, why string) {
+	stopped, err := s.repos.DeviceSchedules.Stop(ctx, sc.ID, why, sc.UpdatedAt)
+	if err != nil {
 		s.log.Warn("devices: pause a schedule", "schedule", sc.ID, "err", err)
 		return
 	}
+	if !stopped {
+		return
+	}
+	sc.Enabled, sc.PausedWhy = false, why
 	s.log.Info("devices: a schedule paused", "schedule", sc.ID, "why", why)
 	s.record(ctx, sc, domain.EntrySchedulePaused, map[string]any{"why": why})
-	s.report(ctx, sc, time.Time{}, "paused", why, "")
+	s.report(ctx, sc, loc, time.Time{}, "paused", why, "")
 }
 
 // report tells the outcome of a schedule: its author every run (or only
 // the failures), the owner the failures, misses and pauses by their alert
 // level. Successes are quiet, failures sound but in a quiet night.
-func (s *Schedules) report(ctx context.Context, sc *domain.DeviceSchedule, due time.Time, status, why, text string) {
+func (s *Schedules) report(ctx context.Context, sc *domain.DeviceSchedule, loc *time.Location, due time.Time, status, why, text string) {
 	s.mu.Lock()
 	notifier := s.notifier
 	s.mu.Unlock()
@@ -597,13 +789,13 @@ func (s *Schedules) report(ctx context.Context, sc *domain.DeviceSchedule, due t
 			continue
 		}
 		lang := u.Lang()
-		msg := s.reportText(lang, sc, &v, due, status, why, text)
+		msg := s.reportText(lang, sc, &v, loc, now, due, status, why, text)
 		id := strconv.FormatInt(sc.ID, 10)
 		buttons := [][]domain.InlineButton{{
 			{Text: s.tr.T(lang, "devices.btn_open"), Data: domain.CBDevice + strconv.FormatInt(v.ID, 10)},
 			{Text: s.tr.T(lang, "devices.sch_btn_open"), Data: domain.CBSchedule + id},
 		}}
-		if good && author {
+		if good && author && !sc.Once() {
 			buttons = append(buttons, []domain.InlineButton{{Text: s.tr.T(lang, "devices.sch_btn_failures_only"), Data: "sch:rq:" + id}})
 		}
 		sctx, cancel := context.WithTimeout(ctx, sendTimeout)
@@ -617,17 +809,17 @@ func (s *Schedules) report(ctx context.Context, sc *domain.DeviceSchedule, due t
 	}
 }
 
-// reportText is the message of a run.
-func (s *Schedules) reportText(lang domain.Language, sc *domain.DeviceSchedule, v *View, due time.Time, status, why, text string) string {
-	title := sc.Action
-	if v.Manifest != nil {
-		if d, ok := v.Manifest.Action(sc.Action); ok {
-			title = d.TitleIn(lang)
-		}
-	}
-	data := map[string]any{"Device": v.Name(lang), "Action": title}
+// reportText is the message of a run: the time it was due (with the date
+// when not today), the device, the action with its params.
+func (s *Schedules) reportText(lang domain.Language, sc *domain.DeviceSchedule, v *View, loc *time.Location, now, due time.Time, status, why, text string) string {
+	data := map[string]any{"Device": v.Name(lang), "Action": ActionLabel(s.tr, lang, v, sc.Action, sc.Params)}
 	if !due.IsZero() {
-		data["Time"] = due.In(s.Location(context.Background(), sc.HomeID)).Format("15:04")
+		local := due.In(loc)
+		layout := "15:04"
+		if n := now.In(loc); n.Year() != local.Year() || n.YearDay() != local.YearDay() {
+			layout = "02.01 15:04"
+		}
+		data["Time"] = local.Format(layout)
 	}
 	if why != "" {
 		data["Why"] = s.tr.T(lang, "devices.sch_why_"+why)
