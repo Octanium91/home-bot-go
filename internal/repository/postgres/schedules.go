@@ -15,9 +15,6 @@ import (
 // device_schedules and device_schedule_runs tables.
 type DeviceSchedules struct{ pool *pgxpool.Pool }
 
-// keepRuns is how long the runs of a schedule are kept.
-const keepRuns = 90 * 24 * time.Hour
-
 const (
 	scheduleColumns = `id, home_id, device_id, action, params, days, minute, on_date, enabled, paused_why, report,
        COALESCE(created_by, 0), created_at, updated_at`
@@ -35,16 +32,18 @@ UPDATE device_schedules SET action = $3, params = $4, days = $5, minute = $6, on
        paused_why = $9, report = $10, created_by = NULLIF($11, 0), updated_at = $12
 WHERE home_id = $1 AND id = $2`
 	sqlScheduleDelete = `DELETE FROM device_schedules WHERE home_id = $1 AND id = $2`
+	sqlScheduleStop   = `UPDATE device_schedules SET enabled = FALSE, paused_why = $2 WHERE id = $1 AND updated_at = $3`
+	sqlScheduleReport = `UPDATE device_schedules SET report = $3 WHERE home_id = $1 AND id = $2`
 
 	sqlRunClaim = `
 INSERT INTO device_schedule_runs (schedule_id, due_at, status, at) VALUES ($1, $2, $3, $4)
 ON CONFLICT DO NOTHING`
-	sqlRunPrune   = `DELETE FROM device_schedule_runs WHERE schedule_id = $1 AND due_at < $2`
+	sqlRunPrune   = `DELETE FROM device_schedule_runs WHERE due_at < $1`
 	sqlRunFinish  = `UPDATE device_schedule_runs SET status = $3, text = $4 WHERE schedule_id = $1 AND due_at = $2`
 	sqlRunStarted = `
 SELECT r.schedule_id, s.home_id, r.due_at, r.status, r.text, r.at
 FROM device_schedule_runs r JOIN device_schedules s ON s.id = r.schedule_id
-WHERE r.status = 'started'`
+WHERE r.status = 'started' AND r.at < $1`
 	sqlRunLast = `
 SELECT DISTINCT ON (r.schedule_id) r.schedule_id, s.home_id, r.due_at, r.status, r.text, r.at
 FROM device_schedule_runs r JOIN device_schedules s ON s.id = r.schedule_id
@@ -127,17 +126,33 @@ func (r *DeviceSchedules) Delete(ctx context.Context, homeID, id int64) error {
 	return execAffecting(ctx, r.pool, "delete schedule", sqlScheduleDelete, homeID, id)
 }
 
-// Claim implements domain.DeviceScheduleRepository; the runs of the
-// schedule older than keepRuns go with it.
+// Stop implements domain.DeviceScheduleRepository.
+func (r *DeviceSchedules) Stop(ctx context.Context, id int64, why string, updatedAt time.Time) (bool, error) {
+	tag, err := r.pool.Exec(ctx, sqlScheduleStop, id, why, updatedAt)
+	if err != nil {
+		return false, wrapErr("stop schedule", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// SetReport implements domain.DeviceScheduleRepository.
+func (r *DeviceSchedules) SetReport(ctx context.Context, homeID, id int64, report string) error {
+	return execAffecting(ctx, r.pool, "set the report of a schedule", sqlScheduleReport, homeID, id, report)
+}
+
+// Claim implements domain.DeviceScheduleRepository.
 func (r *DeviceSchedules) Claim(ctx context.Context, scheduleID int64, due time.Time, status string, at time.Time) (bool, error) {
 	tag, err := r.pool.Exec(ctx, sqlRunClaim, scheduleID, due, status, at)
 	if err != nil {
 		return false, wrapErr("claim a run", err)
 	}
-	if _, err := r.pool.Exec(ctx, sqlRunPrune, scheduleID, due.Add(-keepRuns)); err != nil {
-		return false, wrapErr("prune runs", err)
-	}
 	return tag.RowsAffected() == 1, nil
+}
+
+// Prune implements domain.DeviceScheduleRepository.
+func (r *DeviceSchedules) Prune(ctx context.Context, before time.Time) error {
+	_, err := r.pool.Exec(ctx, sqlRunPrune, before)
+	return wrapErr("prune runs", err)
 }
 
 // Finish implements domain.DeviceScheduleRepository.
@@ -152,8 +167,8 @@ func scanRun(row rowScanner) (*domain.ScheduleRun, error) {
 }
 
 // Started implements domain.DeviceScheduleRepository.
-func (r *DeviceSchedules) Started(ctx context.Context) ([]*domain.ScheduleRun, error) {
-	return queryAll(ctx, r.pool, "started runs", scanRun, sqlRunStarted)
+func (r *DeviceSchedules) Started(ctx context.Context, before time.Time) ([]*domain.ScheduleRun, error) {
+	return queryAll(ctx, r.pool, "started runs", scanRun, sqlRunStarted, before)
 }
 
 // LastRuns implements domain.DeviceScheduleRepository.

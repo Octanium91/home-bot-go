@@ -20,6 +20,9 @@ type memSchedules struct {
 	rows   map[int64]domain.DeviceSchedule
 	runs   map[runKey]domain.ScheduleRun
 	claims int
+	pruned time.Time
+	// failFinish fails that many Finish calls.
+	failFinish int
 }
 
 func newMemSchedules() *memSchedules {
@@ -86,10 +89,46 @@ func (m *memSchedules) Delete(_ context.Context, homeID, id int64) error {
 	return nil
 }
 
+func (m *memSchedules) Stop(_ context.Context, id int64, why string, updatedAt time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.rows[id]
+	if !ok || !s.UpdatedAt.Equal(updatedAt) {
+		return false, nil
+	}
+	s.Enabled, s.PausedWhy = false, why
+	m.rows[id] = s
+	return true, nil
+}
+
+func (m *memSchedules) SetReport(_ context.Context, homeID, id int64, report string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.rows[id]
+	if !ok || s.HomeID != homeID {
+		return domain.ErrNotFound
+	}
+	s.Report = report
+	m.rows[id] = s
+	return nil
+}
+
+func (m *memSchedules) Prune(_ context.Context, before time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.pruned = before
+	for k, r := range m.runs {
+		if r.DueAt.Before(before) {
+			delete(m.runs, k)
+		}
+	}
+	return nil
+}
+
 func (m *memSchedules) Claim(_ context.Context, id int64, due time.Time, status string, at time.Time) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	k := runKey{id, due.UTC()}
+	k := runKey{id, due.Unix()}
 	if _, ok := m.runs[k]; ok {
 		return false, nil
 	}
@@ -101,7 +140,11 @@ func (m *memSchedules) Claim(_ context.Context, id int64, due time.Time, status 
 func (m *memSchedules) Finish(_ context.Context, id int64, due time.Time, status, text string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	k := runKey{id, due.UTC()}
+	if m.failFinish > 0 {
+		m.failFinish--
+		return errors.New("the database is away")
+	}
+	k := runKey{id, due.Unix()}
 	run, ok := m.runs[k]
 	if !ok {
 		return domain.ErrNotFound
@@ -111,7 +154,7 @@ func (m *memSchedules) Finish(_ context.Context, id int64, due time.Time, status
 	return nil
 }
 
-func (m *memSchedules) Started(context.Context) ([]*domain.ScheduleRun, error) {
+func (m *memSchedules) Started(context.Context, time.Time) ([]*domain.ScheduleRun, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []*domain.ScheduleRun
@@ -539,5 +582,162 @@ func TestScheduleUnknownAfterRestart(t *testing.T) {
 	s.sch.Pass(ctx)
 	if n := len(s.broker.on(Topic("gate-1", KindCmd))); n != 0 {
 		t.Errorf("sent again after a restart: %d", n)
+	}
+}
+
+// TestScheduleInAZone: in a home east of UTC the occurrence waiting for its
+// device is the same one pass after pass, so a miss tells why.
+func TestScheduleInAZone(t *testing.T) {
+	s := newSrig(t)
+	s.owner.Timezone = "Europe/Kyiv" // UTC+2 in December
+	ctx := context.Background()
+	sc := s.add(t, s.owner, lightAt(14*60+1)) // 12:01 UTC
+	s.status(StatusOffline)
+	s.at(12, 1, 30)
+	s.sch.Pass(ctx)
+	s.at(12, 3, 0)
+	s.sch.Pass(ctx)
+	s.at(12, 7, 0)
+	s.sch.Pass(ctx)
+	runs := s.mem.runsOf(sc.ID)
+	if len(runs) != 1 || runs[0].Status != domain.RunMissed || runs[0].Text != whyOffline ||
+		!runs[0].DueAt.Equal(time.Date(2026, 12, 7, 12, 1, 0, 0, time.UTC)) {
+		t.Errorf("runs: %+v", runs)
+	}
+	if len(s.sch.waiting) != 0 {
+		t.Errorf("waiting left: %v", s.sch.waiting)
+	}
+	// The report names the params and the home's time.
+	if got := s.to(s.owner.ChatID); len(got) != 1 || !strings.Contains(got[0].text, "14:01") ||
+		!strings.Contains(got[0].text, "Light: Yes") || !strings.Contains(got[0].text, "offline") {
+		t.Errorf("report: %+v", got)
+	}
+}
+
+// TestScheduleDatabaseErrors: a failing read of a person neither moves the
+// time zone nor pauses the schedule; a failing write of an outcome is
+// retried.
+func TestScheduleDatabaseErrors(t *testing.T) {
+	s := newSrig(t)
+	ctx := context.Background()
+	users := s.repos.Users.(*memUsers)
+	cmds := s.answer(s.key, true, "")
+	sc := s.add(t, s.owner, lightAt(12*60+1))
+	users.fail = errors.New("the database is away")
+	s.at(12, 1, 0)
+	s.sch.Pass(ctx)
+	if got := s.get(t, sc.ID); !got.Enabled || len(s.mem.runsOf(sc.ID)) != 0 {
+		t.Fatalf("after a failed read: %+v, runs %+v", got, s.mem.runsOf(sc.ID))
+	}
+	users.fail = nil
+	s.mem.failFinish = 2
+	s.at(12, 2, 0)
+	s.sch.Pass(ctx)
+	<-cmds
+	if runs := s.mem.runsOf(sc.ID); len(runs) != 1 || runs[0].Status != domain.RunStarted {
+		t.Fatalf("runs: %+v", runs)
+	}
+	s.sch.Pass(ctx) // the outcome is stored now
+	if runs := s.mem.runsOf(sc.ID); runs[0].Status != domain.RunOK {
+		t.Errorf("runs: %+v", runs)
+	}
+	if n := len(s.broker.on(Topic("gate-1", KindCmd))); n != 1 {
+		t.Errorf("%d commands", n)
+	}
+}
+
+// TestScheduleChangedMeanwhile: the runner does not write back a schedule
+// somebody changed while it ran.
+func TestScheduleChangedMeanwhile(t *testing.T) {
+	s := newSrig(t)
+	ctx := context.Background()
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	sc := s.add(t, s.owner, domain.DeviceSchedule{Action: "light", Params: map[string]any{"on": true}, OnDate: day, Minute: 12*60 + 1})
+	s.answer(s.key, true, "")
+	s.broker.mu.Lock()
+	hook := s.broker.onPublish
+	s.broker.onPublish = func(p published) {
+		// While the command is out, the owner moves it to 13:00.
+		if p.topic == Topic("gate-1", KindCmd) {
+			moved := *s.get(t, sc.ID)
+			moved.Minute = 13 * 60
+			if err := s.sch.Change(ctx, s.owner, &moved); err != nil {
+				t.Error(err)
+			}
+		}
+		hook(p)
+	}
+	s.broker.mu.Unlock()
+	s.at(12, 1, 0)
+	s.sch.Pass(ctx)
+	if got := s.get(t, sc.ID); !got.Enabled || got.Minute != 13*60 {
+		t.Errorf("the change was lost: %+v", got)
+	}
+}
+
+// TestScheduleOnceAfterUnknown: a once schedule whose run was cut by a
+// restart ends.
+func TestScheduleOnceAfterUnknown(t *testing.T) {
+	s := newSrig(t)
+	ctx := context.Background()
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	sc := s.add(t, s.owner, domain.DeviceSchedule{Action: "pulse", OnDate: day, Minute: 12*60 + 1})
+	due := time.Date(2026, 12, 7, 12, 1, 0, 0, time.UTC)
+	_, _ = s.mem.Claim(ctx, sc.ID, due, domain.RunStarted, due)
+	s.at(12, 2, 0)
+	s.sch.Pass(ctx)
+	if got := s.get(t, sc.ID); got.Enabled || got.PausedWhy != domain.PausedDone {
+		t.Errorf("after unknown: %+v", got)
+	}
+	if n := len(s.broker.on(Topic("gate-1", KindCmd))); n != 0 {
+		t.Errorf("%d commands", n)
+	}
+}
+
+// TestScheduleSavedOnAWrongClock: a schedule saved while the wall clock ran
+// a year ahead takes Telegram's time; one dated ahead anyway still runs.
+func TestScheduleSavedOnAWrongClock(t *testing.T) {
+	s := newSrig(t)
+	ctx := context.Background()
+	cmds := s.answer(s.key, true, "")
+	s.now = s.now.AddDate(1, 0, 0) // Telegram still says 12:00 today
+	sc := s.add(t, s.owner, lightAt(12*60+1))
+	if sc.UpdatedAt.Year() != 2026 {
+		t.Errorf("stamped %v", sc.UpdatedAt)
+	}
+	ahead := s.get(t, sc.ID)
+	ahead.UpdatedAt = time.Date(2028, 1, 1, 0, 0, 0, 0, time.UTC)
+	_ = s.mem.Update(ctx, ahead)
+	s.at(12, 1, 0)
+	s.sch.Pass(ctx)
+	<-cmds
+	if runs := s.mem.runsOf(sc.ID); len(runs) != 1 || runs[0].Status != domain.RunOK {
+		t.Errorf("runs: %+v", runs)
+	}
+}
+
+// TestScheduleMissedOnTheClock: an occurrence missed while the clock was
+// not confirmed says so; the old runs are pruned.
+func TestScheduleMissedOnTheClock(t *testing.T) {
+	s := newSrig(t)
+	ctx := context.Background()
+	sc := s.add(t, s.owner, lightAt(12*60+5))
+	s.at(12, 0, 0)
+	s.sch.Pass(ctx) // confirmed at 12:00
+	mono := time.Duration(0)
+	s.sch.mono = func() time.Duration { return mono }
+	s.server = &domain.ServerTime{} // Telegram unreachable...
+	s.sch.server = s.server
+	s.now = time.Date(2026, 12, 7, 13, 0, 0, 0, time.UTC) // ...and the clock jumps
+	mono = time.Minute
+	s.sch.Pass(ctx)
+	s.at(12, 20, 0) // back, confirmed
+	mono = 20 * time.Minute
+	s.sch.Pass(ctx)
+	if runs := s.mem.runsOf(sc.ID); len(runs) != 1 || runs[0].Status != domain.RunMissed || runs[0].Text != whyClock {
+		t.Errorf("runs: %+v", runs)
+	}
+	if s.mem.pruned.IsZero() {
+		t.Error("old runs not pruned")
 	}
 }

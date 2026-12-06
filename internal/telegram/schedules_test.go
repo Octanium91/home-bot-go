@@ -3,9 +3,11 @@ package telegram
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Octanium91/home-bot-go/internal/devices"
 	"github.com/Octanium91/home-bot-go/internal/domain"
@@ -292,4 +294,138 @@ func TestSchedulesOthers(t *testing.T) {
 			t.Errorf("a helper schedules an action they may not use: %v", tb.lastTo(t, olga.id).inlineData())
 		}
 	}
+}
+
+func TestParseScheduleTime(t *testing.T) {
+	now := time.Date(2026, 12, 7, 14, 0, 0, 0, time.UTC)
+	day := func(m time.Month, d int) time.Time { return time.Date(2026, m, d, 0, 0, 0, 0, time.UTC) }
+	cases := []struct {
+		text   string
+		once   bool
+		minute int
+		day    time.Time
+		ok     bool
+	}{
+		{"7:30", false, 450, time.Time{}, true},
+		{"07.10", false, 430, time.Time{}, true}, // not the 7th of October
+		{"18.12", false, 18*60 + 12, time.Time{}, true},
+		{"25:99", false, 0, time.Time{}, false},
+		{"weekdays 7:30", false, 0, time.Time{}, false},
+		{"12.12 07.10", true, 430, day(12, 12), true},
+		{"tomorrow 7:30", true, 450, day(12, 8), true},
+		{"завтра 07.05", true, 425, day(12, 8), true},
+		{"7:30 завтра", true, 450, day(12, 8), true},
+		{"15:00", true, 900, day(12, 7), true},        // still ahead today
+		{"13:00", true, 780, day(12, 8), true},        // passed: tomorrow
+		{"12.12", true, 12*60 + 12, day(12, 8), true}, // a lone d.m is a time, as for a repeating one
+		{"soon 7:30", true, 0, time.Time{}, false},
+	}
+	for _, c := range cases {
+		minute, d, ok := parseScheduleTime(c.text, c.once, now)
+		if ok != c.ok || ok && (minute != c.minute || !d.Equal(c.day)) {
+			t.Errorf("%q (once %v) = %d %v %v, want %d %v %v", c.text, c.once, minute, d, ok, c.minute, c.day, c.ok)
+		}
+	}
+}
+
+// startDraft opens a new schedule of the mode action set to auto and
+// returns its when screen.
+func startDraft(t *testing.T, tb *testBot) sentMessage {
+	t.Helper()
+	tb.text(t, "/devices")
+	tb.press(t, tb.api.last().messageID, domain.CBDevice+"1")
+	tb.press(t, tb.api.last().messageID, cbSchedules+"n:1")
+	tb.press(t, tb.api.last().messageID, cbSchedules+"na:1:mode")
+	value := tb.api.last()
+	tb.press(t, value.messageID, buttonWith(t, value, cbDevices+"v:"))
+	return tb.expectLast(t, "When: every day")
+}
+
+func TestSchedulesDays(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	_, f := withSchedules(t, tb)
+	when := startDraft(t, tb)
+	if !strings.Contains(when.text, "⏰ Gate · Mode: auto") {
+		t.Errorf("draft head %q", when.text)
+	}
+	w := buttonWith(t, when, cbSchedules+"w:")
+	base := w[:strings.LastIndex(w, ":")+1]
+	token := strings.TrimSuffix(strings.TrimPrefix(base, cbSchedules+"w:"), ":")
+	day := func(d int) string { return cbSchedules + "wd:" + token + ":" + strconv.Itoa(d) }
+
+	// Down to one day; the last one stays.
+	tb.press(t, when.messageID, base+"we")
+	tb.press(t, when.messageID, day(int(time.Saturday)))
+	tb.expectLast(t, "When: Sun")
+	tb.press(t, when.messageID, day(int(time.Sunday)))
+	if a := tb.api.answers[len(tb.api.answers)-1]; !strings.Contains(a, "At least one day") {
+		t.Errorf("toast %q", a)
+	}
+	tb.expectLast(t, "When: Sun")
+
+	// Once, then a day: back to that weekday.
+	tb.press(t, when.messageID, base+"once")
+	tb.expectLast(t, "Press ⌨️ Time and type the day")
+	tb.press(t, when.messageID, day(int(time.Wednesday)))
+	tb.expectLast(t, "When: Wed")
+
+	// A once in the past is refused while typing.
+	tb.press(t, when.messageID, base+"once")
+	tb.press(t, when.messageID, cbSchedules+"t:"+token)
+	tb.expectLast(t, "Type the day and the time")
+	tb.text(t, "today 09:00") // the test clock is 14:00
+	tb.expectLast(t, "That time has passed")
+	tb.text(t, "today 18:00")
+	ready := tb.expectLast(t, "18:00")
+	tb.press(t, ready.messageID, cbSchedules+"y:"+token)
+	if len(f.rows) != 1 || f.rows[0].Days != 0 || f.rows[0].Minute != 18*60 {
+		t.Errorf("saved %+v", f.rows)
+	}
+	// The draft cannot be sent as an action.
+	tb.press(t, ready.messageID, cbDevices+"y:"+token)
+	if n := len(tb.deps.Devices.(*fakeHub).acts); n != 0 {
+		t.Errorf("a schedule draft was sent: %d", n)
+	}
+}
+
+func TestSchedulesHomeListAndRepair(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	_, f := withSchedules(t, tb)
+	owner := tb.user(t)
+	tb.join(t, olga, tb.invite(t, domain.RoleAdmin))
+	f.rows = []*domain.DeviceSchedule{
+		{ID: 1, HomeID: owner.ID, DeviceID: 1, Action: "level", Params: map[string]any{"n": float64(9)}, Days: domain.EveryDay,
+			Minute: 600, PausedWhy: domain.PausedParams, CreatedBy: 2},
+		{ID: 2, HomeID: owner.ID, DeviceID: 1, Action: "pulse", Params: map[string]any{}, Days: domain.EveryDay, Minute: 660, Enabled: true, CreatedBy: owner.ID},
+	}
+
+	tb.text(t, "/devices")
+	list := tb.expectLast(t, "📡 Devices of the home")
+	tb.press(t, list.messageID, buttonWith(t, list, cbSchedules+"l"))
+	all := tb.expectLast(t, "⏰ Schedules of the home")
+	if !all.hasButton(domain.CBSchedule+"1") || !all.hasButton(domain.CBSchedule+"2") || all.hasButton(cbSchedules+"n:1") {
+		t.Errorf("home list %v", all.inlineData())
+	}
+
+	// The device no longer takes level 9: changing asks the value again,
+	// and the owner takes it over.
+	tb.press(t, all.messageID, domain.CBSchedule+"1")
+	tb.press(t, all.messageID, cbSchedules+"e:1")
+	pick := tb.expectLast(t, "Level?")
+	tb.press(t, pick.messageID, pick.inlineData()[1])
+	when := tb.expectLast(t, "Level: 2")
+	tb.press(t, when.messageID, buttonWith(t, when, cbSchedules+"y:"))
+	if s := f.rows[0]; s.Params["n"] != float64(2) || s.CreatedBy != owner.ID {
+		t.Errorf("repaired %+v", s)
+	}
+	if a := tb.api.answers[len(tb.api.answers)-1]; !strings.Contains(a, "on your behalf") {
+		t.Errorf("toast %q", a)
+	}
+	// Cancel while changing goes back to the card.
+	tb.press(t, when.messageID, cbSchedules+"e:2")
+	edit := tb.api.last()
+	tb.press(t, edit.messageID, buttonWith(t, edit, cbSchedules+"x:"))
+	tb.expectLast(t, "Runs on behalf of")
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -37,7 +38,7 @@ type DeviceSchedules interface {
 
 // cbSchedules prefixes the buttons of the schedules:
 //
-//	sch:l:<device> (the schedules of a device) | sch:c:<id> (a card; domain.CBSchedule)
+//	sch:l (all of the home) | sch:l:<device> | sch:c:<id> (a card; domain.CBSchedule)
 //	sch:n:<device> (new: pick the action) | sch:na:<device>:<action>
 //	sch:w:<token>:d|wd|we|once (the days) | sch:wd:<token>:<0-6> (a day on or off)
 //	sch:t:<token> (type the time) | sch:y:<token> (save) | sch:x:<token> (cancel)
@@ -49,15 +50,19 @@ const cbSchedules = "sch:"
 // stSchTime is the time of a schedule being typed.
 const stSchTime fsm.State = "sch_time"
 
-// reasonScheduleTime: the time typed is not one ("bot.validation.<reason>").
-const reasonScheduleTime = "schedule_time"
+// Validation reasons of the schedules ("bot.validation.<reason>").
+const (
+	reasonScheduleTime = "schedule_time"
+	reasonSchedulePast = "schedule_past"
+)
 
-// scheduleDraft is when a schedule being made runs: its days (0 once on
-// onDate) and minute (-1: not typed yet); id is the schedule changed, 0 for
+// scheduleDraft is when a schedule being made runs: on days, or once on
+// onDate, at minute (-1: not typed yet); id is the schedule changed, 0 for
 // a new one.
 type scheduleDraft struct {
 	id     int64
 	days   int
+	once   bool
 	onDate time.Time
 	minute int
 }
@@ -105,27 +110,17 @@ func (b *Bot) scheduleWhen(lang domain.Language, days int, onDate time.Time, min
 	return day + ", " + hhmm(minute)
 }
 
+// draftWhen renders when a draft runs.
+func (b *Bot) draftWhen(lang domain.Language, d *scheduleDraft) string {
+	if d.once {
+		return b.scheduleWhen(lang, 0, d.onDate, d.minute)
+	}
+	return b.scheduleWhen(lang, d.days, time.Time{}, d.minute)
+}
+
 // actionTitle is the title of a schedule's action, with its params.
 func (b *Bot) actionTitle(lang domain.Language, v *devices.View, action string, params map[string]any) string {
-	if v == nil || v.Manifest == nil {
-		return action
-	}
-	def, ok := v.Manifest.Action(action)
-	if !ok {
-		return action
-	}
-	title := def.TitleIn(lang)
-	var vals []string
-	for i := range def.Params {
-		p := &def.Params[i]
-		if x, ok := params[p.ID]; ok {
-			vals = append(vals, b.paramValue(lang, p, x))
-		}
-	}
-	if len(vals) > 0 {
-		title += ": " + strings.Join(vals, ", ")
-	}
-	return title
+	return devices.ActionLabel(b.tr, lang, v, action, params)
 }
 
 // mayAddSchedule: whoever may use an action of the device may schedule it.
@@ -141,47 +136,69 @@ func mayAddSchedule(u *domain.User, v *devices.View) bool {
 	return false
 }
 
-// schedulesOf returns the schedules of the home, of one device when device
-// is not 0.
-func (b *Bot) schedulesOf(ctx context.Context, c *call, device int64) ([]*domain.DeviceSchedule, error) {
-	all, err := b.deps.Schedules.List(ctx, c.home.ID)
-	if err != nil || device == 0 {
-		return all, err
+// schedulesLine is the button of the schedules of the home on 📡 Devices:
+// "" without any.
+func (b *Bot) schedulesLine(ctx context.Context, c *call) string {
+	if b.deps.Schedules == nil {
+		return ""
 	}
-	var out []*domain.DeviceSchedule
-	for _, s := range all {
-		if s.DeviceID == device {
-			out = append(out, s)
-		}
+	list, err := b.deps.Schedules.List(ctx, c.home.ID)
+	if err != nil || len(list) == 0 {
+		return ""
 	}
-	return out, nil
+	return b.t(c.lang, "devices.sch_btn_all", map[string]any{"Count": len(list)})
 }
 
-// schedulesScreen lists the schedules of a device.
+// schedulesScreen lists the schedules of a device, or of the home (v nil),
+// with the next time of each.
 func (b *Bot) schedulesScreen(ctx context.Context, c *call, v *devices.View) (string, *models.InlineKeyboardMarkup, error) {
 	lang := c.lang
-	list, err := b.schedulesOf(ctx, c, v.ID)
+	all, err := b.deps.Schedules.List(ctx, c.home.ID)
 	if err != nil {
 		return "", nil, err
 	}
-	id := strconv.FormatInt(v.ID, 10)
-	lines := []string{b.t(lang, "devices.sch_title", map[string]any{"Device": v.Name(lang)})}
+	list := all
+	title := b.t(lang, "devices.sch_title_all")
+	back := cbDevices + "list"
+	if v != nil {
+		list = nil
+		for _, s := range all {
+			if s.DeviceID == v.ID {
+				list = append(list, s)
+			}
+		}
+		title = b.t(lang, "devices.sch_title", map[string]any{"Device": v.Name(lang)})
+		back = domain.CBDevice + strconv.FormatInt(v.ID, 10)
+	}
+	lines := []string{title}
 	if len(list) == 0 {
 		lines = append(lines, "", b.t(lang, "devices.sch_empty"))
 	}
+	loc := c.home.Location()
 	var rows [][]models.InlineKeyboardButton
 	for _, s := range list {
-		mark := "⏰"
+		dv := v
+		if dv == nil {
+			if x, ok := b.deps.Devices.Get(c.home.ID, s.DeviceID); ok {
+				dv = &x
+			}
+		}
+		mark, when := "⏰", b.scheduleWhen(lang, s.Days, s.OnDate, s.Minute)
 		if !s.Enabled {
 			mark = "⏸"
+		} else if next, ok := s.Next(b.now(), loc); ok && s.Days != 0 {
+			when = b.clock(lang, loc, next)
 		}
-		label := mark + " " + b.scheduleWhen(lang, s.Days, s.OnDate, s.Minute) + " · " + b.actionTitle(lang, v, s.Action, s.Params)
+		label := mark + " " + when + " · " + b.actionTitle(lang, dv, s.Action, s.Params)
+		if v == nil && dv != nil {
+			label += " · " + dv.Name(lang)
+		}
 		rows = append(rows, row(btn(devices.Clean(label, 60), domain.CBSchedule+strconv.FormatInt(s.ID, 10))))
 	}
-	if mayAddSchedule(c.actor, v) && len(list) < domain.MaxSchedules {
-		rows = append(rows, row(btn(b.t(lang, "devices.sch_btn_new"), cbSchedules+"n:"+id)))
+	if v != nil && mayAddSchedule(c.actor, v) && len(all) < domain.MaxSchedules {
+		rows = append(rows, row(btn(b.t(lang, "devices.sch_btn_new"), cbSchedules+"n:"+strconv.FormatInt(v.ID, 10))))
 	}
-	rows = append(rows, b.backRow(lang, domain.CBDevice+id))
+	rows = append(rows, b.backRow(lang, back))
 	return strings.Join(lines, "\n"), keyboard(rows...), nil
 }
 
@@ -209,7 +226,10 @@ func (b *Bot) scheduleCard(ctx context.Context, c *call, s *domain.DeviceSchedul
 	if runs, err := b.deps.Schedules.LastRuns(ctx, c.home.ID); err == nil {
 		if run, ok := runs[s.ID]; ok {
 			line := b.t(lang, "devices.sch_last_"+run.Status, map[string]any{"At": b.clock(lang, loc, run.DueAt)})
-			if run.Text != "" && run.Status != domain.RunMissed {
+			switch {
+			case run.Status == domain.RunMissed && run.Text != "":
+				line += " — " + b.t(lang, "devices.sch_why_"+run.Text)
+			case run.Text != "":
 				line += " — " + run.Text
 			}
 			lines = append(lines, line)
@@ -242,6 +262,12 @@ func (b *Bot) scheduleCard(ctx context.Context, c *call, s *domain.DeviceSchedul
 	return strings.Join(lines, "\n"), keyboard(rows...)
 }
 
+// localDay is the day of t in loc as midnight UTC (how dates are kept).
+func localDay(t time.Time, loc *time.Location) time.Time {
+	l := t.In(loc)
+	return time.Date(l.Year(), l.Month(), l.Day(), 0, 0, 0, 0, time.UTC)
+}
+
 // cbSchedule handles the "sch:" buttons.
 func (b *Bot) cbSchedule(ctx context.Context, c *call, arg string) {
 	lang := c.lang
@@ -258,7 +284,7 @@ func (b *Bot) cbSchedule(ctx context.Context, c *call, arg string) {
 	device := func() (*devices.View, bool) {
 		v, ok := b.deps.Devices.Get(c.home.ID, id)
 		if !ok {
-			text, kb := b.devicesScreen(c)
+			text, kb := b.devicesScreen(ctx, c)
 			show(b.t(lang, "devices.gone"), text, kb)
 			return nil, false
 		}
@@ -277,13 +303,17 @@ func (b *Bot) cbSchedule(ctx context.Context, c *call, arg string) {
 		return s, true
 	}
 	list := func(toast string, deviceID int64) {
-		v, ok := b.deps.Devices.Get(c.home.ID, deviceID)
-		if !ok {
-			text, kb := b.devicesScreen(c)
-			show(toast, text, kb)
-			return
+		var dv *devices.View
+		if deviceID != 0 {
+			v, ok := b.deps.Devices.Get(c.home.ID, deviceID)
+			if !ok {
+				text, kb := b.devicesScreen(ctx, c)
+				show(toast, text, kb)
+				return
+			}
+			dv = &v
 		}
-		text, kb, err := b.schedulesScreen(ctx, c, &v)
+		text, kb, err := b.schedulesScreen(ctx, c, dv)
 		if err != nil {
 			b.reportError(ctx, c, err)
 			return
@@ -300,6 +330,23 @@ func (b *Bot) cbSchedule(ctx context.Context, c *call, arg string) {
 			return
 		}
 		b.reportError(ctx, c, err)
+	}
+	// taken tells the person who saved or resumed someone's schedule that
+	// it runs on their behalf now.
+	taken := func(before int64, toast string) string {
+		if before != c.actor.ID {
+			return b.t(lang, "devices.sch_now_yours")
+		}
+		return toast
+	}
+	draft := func() (*pendingAction, string, bool) {
+		token := part(parts, 1)
+		p, ok := b.pending.get(token, c.actor.ID, b.now())
+		if !ok || p.sched == nil {
+			b.answer(ctx, c, b.t(lang, "devices.expired"), true)
+			return nil, "", false
+		}
+		return p, token, true
 	}
 
 	switch parts[0] {
@@ -360,20 +407,40 @@ func (b *Bot) cbSchedule(ctx context.Context, c *call, arg string) {
 			b.deny(ctx, c)
 			return
 		}
+		v, ok := b.deps.Devices.Get(c.home.ID, s.DeviceID)
+		var def *devices.ActionDef
+		if ok && v.Manifest != nil {
+			def, ok = v.Manifest.Action(s.Action)
+		}
+		if !ok || def == nil {
+			b.answer(ctx, c, b.t(lang, "devices.err_changed"), true)
+			return
+		}
 		b.cancelInput(ctx, c)
 		params := make(map[string]any, len(s.Params))
 		for k, x := range s.Params {
 			params[k] = x
 		}
+		// Values the device no longer takes are asked again.
+		fresh := false
+		if _, err := def.CheckParams(params); err != nil {
+			params, fresh = map[string]any{}, true
+		}
+		d := &scheduleDraft{id: s.ID, days: s.Days, once: s.Once(), onDate: s.OnDate, minute: s.Minute}
+		if d.once {
+			d.days = domain.EveryDay
+		}
 		token := b.pending.put(&pendingAction{homeID: c.home.ID, device: s.DeviceID, actor: c.actor.ID, action: s.Action,
-			params: params, at: b.now(), sched: &scheduleDraft{id: s.ID, days: s.Days, onDate: s.OnDate, minute: s.Minute}})
+			params: params, at: b.now(), sched: d})
 		b.answer(ctx, c, "", false)
+		if fresh {
+			b.askParam(ctx, c, token)
+			return
+		}
 		b.whenScreen(ctx, c, token)
 	case "w", "wd":
-		token := part(parts, 1)
-		p, ok := b.pending.get(token, c.actor.ID, b.now())
-		if !ok || p.sched == nil {
-			b.answer(ctx, c, b.t(lang, "devices.expired"), true)
+		p, token, ok := draft()
+		if !ok {
 			return
 		}
 		d := p.sched
@@ -383,8 +450,17 @@ func (b *Bot) cbSchedule(ctx context.Context, c *call, arg string) {
 				b.answer(ctx, c, b.t(lang, "core.invalid_choice"), false)
 				return
 			}
-			d.days ^= 1 << day
+			switch {
+			case d.once:
+				d.once, d.days = false, 1<<day
+			case d.days^(1<<day) == 0:
+				b.answer(ctx, c, b.t(lang, "devices.sch_one_day"), true)
+				return
+			default:
+				d.days ^= 1 << day
+			}
 		} else {
+			d.once = false
 			switch part(parts, 2) {
 			case "d":
 				d.days = domain.EveryDay
@@ -393,37 +469,40 @@ func (b *Bot) cbSchedule(ctx context.Context, c *call, arg string) {
 			case "we":
 				d.days = daysWeekends
 			case "once":
-				d.days = 0
-				if d.onDate.IsZero() {
-					now := b.now().In(c.home.Location())
-					d.onDate = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+				// Today, or tomorrow when today's time has passed.
+				loc := c.home.Location()
+				now := b.now().In(loc)
+				d.once, d.onDate = true, localDay(now, loc)
+				if d.minute >= 0 && d.minute <= now.Hour()*60+now.Minute() {
+					d.onDate = d.onDate.AddDate(0, 0, 1)
 				}
 			}
 		}
 		b.answer(ctx, c, "", false)
 		b.whenScreen(ctx, c, token)
 	case "t":
-		token := part(parts, 1)
-		if p, ok := b.pending.get(token, c.actor.ID, b.now()); !ok || p.sched == nil {
-			b.answer(ctx, c, b.t(lang, "devices.expired"), true)
+		_, token, ok := draft()
+		if !ok {
 			return
 		}
 		b.answer(ctx, c, "", false)
 		b.startInput(ctx, c, stSchTime, map[string]any{"token": token})
 	case "y":
-		token := part(parts, 1)
-		p, ok := b.pending.get(token, c.actor.ID, b.now())
-		if !ok || p.sched == nil {
-			b.answer(ctx, c, b.t(lang, "devices.expired"), true)
+		p, token, ok := draft()
+		if !ok {
 			return
 		}
 		d := p.sched
-		if d.minute < 0 || d.days == 0 && d.onDate.IsZero() {
+		if d.minute < 0 || d.once && d.onDate.IsZero() {
 			b.answer(ctx, c, b.t(lang, "devices.sch_no_time"), true)
 			return
 		}
 		s := &domain.DeviceSchedule{ID: d.id, HomeID: c.home.ID, DeviceID: p.device, Action: p.action, Params: p.params,
-			Days: d.days, OnDate: d.onDate, Minute: d.minute}
+			Days: d.days, Minute: d.minute}
+		if d.once {
+			s.Days, s.OnDate = 0, d.onDate
+		}
+		toast := b.t(lang, "devices.sch_saved")
 		var err error
 		if d.id == 0 {
 			err = b.deps.Schedules.Add(ctx, c.actor, s)
@@ -431,6 +510,7 @@ func (b *Bot) cbSchedule(ctx context.Context, c *call, arg string) {
 			var old *domain.DeviceSchedule
 			if old, err = b.deps.Schedules.Get(ctx, c.home.ID, d.id); err == nil {
 				s.Enabled, s.PausedWhy, s.Report = old.Enabled, old.PausedWhy, old.Report
+				toast = taken(old.CreatedBy, toast)
 				err = b.deps.Schedules.Change(ctx, c.actor, s)
 			}
 		}
@@ -443,25 +523,40 @@ func (b *Bot) cbSchedule(ctx context.Context, c *call, arg string) {
 		if fresh, err := b.deps.Schedules.Get(ctx, c.home.ID, s.ID); err == nil {
 			s = fresh
 		}
-		card(b.t(lang, "devices.sch_saved"), s)
+		card(toast, s)
 	case "x":
 		token := part(parts, 1)
 		p, ok := b.pending.get(token, c.actor.ID, b.now())
 		b.pending.drop(token)
 		b.cancelInput(ctx, c)
-		if ok {
+		switch {
+		case ok && p.sched != nil && p.sched.id != 0:
+			if s, err := b.deps.Schedules.Get(ctx, c.home.ID, p.sched.id); err == nil {
+				card(b.t(lang, "devices.cancelled"), s)
+				return
+			}
 			list(b.t(lang, "devices.cancelled"), p.device)
+		case ok:
+			list(b.t(lang, "devices.cancelled"), p.device)
+		default:
+			text, kb := b.devicesScreen(ctx, c)
+			show(b.t(lang, "devices.cancelled"), text, kb)
+		}
+	case "p", "r":
+		before, ok := schedule()
+		if !ok {
 			return
 		}
-		text, kb := b.devicesScreen(c)
-		show(b.t(lang, "devices.cancelled"), text, kb)
-	case "p", "r":
 		s, err := b.deps.Schedules.SetEnabled(ctx, c.actor, c.home.ID, id, parts[0] == "r")
 		if err != nil {
 			failed(err)
 			return
 		}
-		card("", s)
+		toast := ""
+		if parts[0] == "r" {
+			toast = taken(before.CreatedBy, "")
+		}
+		card(toast, s)
 	case "rf", "ra":
 		report := domain.ReportAll
 		if parts[0] == "rf" {
@@ -542,31 +637,35 @@ func (b *Bot) whenScreen(ctx context.Context, c *call, token string) {
 	}
 	d := p.sched
 	lines := []string{"⏰ " + v.Name(lang) + " · " + b.actionTitle(lang, &v, p.action, p.params), ""}
-	lines = append(lines, b.t(lang, "devices.sch_when", map[string]any{"When": b.scheduleWhen(lang, d.days, d.onDate, d.minute)}))
-	if d.days == 0 {
+	lines = append(lines, b.t(lang, "devices.sch_when", map[string]any{"When": b.draftWhen(lang, d)}))
+	ready := d.minute >= 0 && (!d.once || !d.onDate.IsZero())
+	switch {
+	case d.once && !ready:
 		lines = append(lines, b.t(lang, "devices.sch_type_once"))
-	} else if d.minute < 0 {
+	case !ready:
 		lines = append(lines, b.t(lang, "devices.sch_type_time"))
-	}
-	ready := d.minute >= 0 && (d.days != 0 || !d.onDate.IsZero())
-	if ready {
+	default:
 		lines = append(lines, "", b.t(lang, "devices.sch_unattended"))
 	}
 
 	var dayRow []models.InlineKeyboardButton
 	for _, wd := range weekOrder {
 		label := b.t(lang, "devices.wd_"+strconv.Itoa(int(wd)))
-		if d.days&(1<<wd) != 0 {
+		if !d.once && d.days&(1<<wd) != 0 {
 			label = "✅" + label
 		}
 		dayRow = append(dayRow, btn(label, cbSchedules+"wd:"+token+":"+strconv.Itoa(int(wd))))
 	}
 	w := cbSchedules + "w:" + token + ":"
+	once := b.t(lang, "devices.sch_btn_once")
+	if d.once {
+		once = "✅" + once
+	}
 	rows := [][]models.InlineKeyboardButton{
 		dayRow[:4], dayRow[4:],
 		row(btn(b.t(lang, "devices.sch_every_day"), w+"d"), btn(b.t(lang, "devices.sch_weekdays"), w+"wd"),
 			btn(b.t(lang, "devices.sch_weekends"), w+"we")),
-		row(btn(b.t(lang, "devices.sch_btn_once"), w+"once"), btn(b.t(lang, "devices.sch_btn_time"), cbSchedules+"t:"+token)),
+		row(btn(once, w+"once"), btn(b.t(lang, "devices.sch_btn_time"), cbSchedules+"t:"+token)),
 	}
 	if ready {
 		rows = append(rows, row(btn(b.t(lang, "devices.sch_btn_save"), cbSchedules+"y:"+token)))
@@ -575,14 +674,56 @@ func (b *Bot) whenScreen(ctx context.Context, c *call, token string) {
 	b.edit(ctx, c, strings.Join(lines, "\n"), keyboard(rows...))
 }
 
+// reClock is a time alone: "7:30", "07.30", "07.10".
+var reClock = regexp.MustCompile(`^([01]?\d|2[0-3])[:.]([0-5]\d)$`)
+
+// parseScheduleTime reads the time typed for a schedule: the time of day
+// for one that repeats; for a once one also the day ("12.12 07:30",
+// "tomorrow 7:30"), today or tomorrow when only a time is given. The time
+// is the last word when it looks like one, so "07.10" is ten past seven,
+// not the 7th of October. now is in the home's zone; the day comes back as
+// midnight UTC.
+func parseScheduleTime(text string, once bool, now time.Time) (minute int, day time.Time, ok bool) {
+	words := strings.Fields(text)
+	if len(words) == 0 {
+		return 0, time.Time{}, false
+	}
+	m := reClock.FindStringSubmatch(words[len(words)-1])
+	if m != nil {
+		h, _ := strconv.Atoi(m[1])
+		mi, _ := strconv.Atoi(m[2])
+		minute = h*60 + mi
+	}
+	if !once {
+		return minute, time.Time{}, m != nil && len(words) == 1
+	}
+	if m == nil {
+		_, w := service.ParseWhen(text, now)
+		return w.Minutes, w.Date, w.Minutes >= 0 && !w.Date.IsZero()
+	}
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	if len(words) == 1 {
+		day = today
+		if minute <= now.Hour()*60+now.Minute() {
+			day = today.AddDate(0, 0, 1)
+		}
+		return minute, day, true
+	}
+	rest, w := service.ParseWhen(strings.Join(words[:len(words)-1], " "), now)
+	if w.Date.IsZero() || w.Minutes >= 0 || strings.TrimSpace(rest) != "" {
+		return 0, time.Time{}, false
+	}
+	return minute, w.Date, true
+}
+
 // registerScheduleStates registers the typed time of a schedule.
 func (b *Bot) registerScheduleStates() {
 	b.registerTextInput(stSchTime, textInput{
 		prompt: func(_ context.Context, c *call, s *fsm.Session) (string, *models.InlineKeyboardMarkup) {
 			token, _ := s.Data["token"].(string)
-			id := "devices.sch_type_time"
-			if p, ok := b.pending.get(token, c.actor.ID, b.now()); ok && p.sched != nil && p.sched.days == 0 {
-				id = "devices.sch_type_once"
+			id := "devices.sch_prompt_time"
+			if p, ok := b.pending.get(token, c.actor.ID, b.now()); ok && p.sched != nil && p.sched.once {
+				id = "devices.sch_prompt_once"
 			}
 			return b.t(c.lang, id), keyboard(b.cancelRow(c.lang, cbSchedules+"x:"+token))
 		},
@@ -592,15 +733,20 @@ func (b *Bot) registerScheduleStates() {
 			if !ok || p.sched == nil {
 				return nil // done says it expired
 			}
-			now := b.now().In(c.home.Location())
-			_, w := service.ParseWhen(text, now)
-			if w.Minutes < 0 {
+			loc := c.home.Location()
+			now := b.now().In(loc)
+			minute, day, ok := parseScheduleTime(text, p.sched.once, now)
+			if !ok {
 				return &service.ValidationError{Reason: reasonScheduleTime}
 			}
-			p.sched.minute = w.Minutes
-			if p.sched.days == 0 {
-				p.sched.onDate = w.Date
+			if p.sched.once {
+				at := time.Date(day.Year(), day.Month(), day.Day(), minute/60, minute%60, 0, 0, loc)
+				if !at.After(now) {
+					return &service.ValidationError{Reason: reasonSchedulePast}
+				}
+				p.sched.onDate = day
 			}
+			p.sched.minute = minute
 			return nil
 		},
 		done: func(ctx context.Context, c *call, s *fsm.Session) {

@@ -175,14 +175,21 @@ type DeviceScheduleRepository interface {
 	// Update stores everything but the ids and CreatedAt.
 	Update(ctx context.Context, s *DeviceSchedule) error
 	Delete(ctx context.Context, homeID, id int64) error
+	// Stop disables a schedule with why, unless it was saved after
+	// updatedAt (somebody changed it meanwhile); false then.
+	Stop(ctx context.Context, id int64, why string, updatedAt time.Time) (bool, error)
+	// SetReport sets only the report of a schedule.
+	SetReport(ctx context.Context, homeID, id int64, report string) error
 	// Claim records the occurrence due with status unless it is recorded
 	// already; false when it was.
 	Claim(ctx context.Context, scheduleID int64, due time.Time, status string, at time.Time) (bool, error)
+	// Prune deletes the runs due before.
+	Prune(ctx context.Context, before time.Time) error
 	// Finish sets the outcome of a claimed occurrence.
 	Finish(ctx context.Context, scheduleID int64, due time.Time, status, text string) error
-	// Started returns the occurrences claimed and never finished (the bot
-	// stopped while one ran).
-	Started(ctx context.Context) ([]*ScheduleRun, error)
+	// Started returns the occurrences claimed before and never finished
+	// (the bot stopped while one ran, or its outcome was not stored).
+	Started(ctx context.Context, before time.Time) ([]*ScheduleRun, error)
 	// LastRuns returns the last run of each schedule of the home.
 	LastRuns(ctx context.Context, homeID int64) (map[int64]*ScheduleRun, error)
 }
