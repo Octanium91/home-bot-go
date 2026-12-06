@@ -35,6 +35,7 @@ type DeviceHub interface {
 	Remove(ctx context.Context, homeID, id int64) error
 	SetHelpers(ctx context.Context, homeID, id int64, actions []string) error
 	Act(ctx context.Context, actor *domain.User, homeID, id int64, action string, params map[string]any) (devices.Result, error)
+	Check(ctx context.Context, actor *domain.User, homeID, id int64) (devices.Result, time.Duration, error)
 }
 
 const (
@@ -251,11 +252,51 @@ func (b *Bot) deviceCard(c *call, v *devices.View) (string, *models.InlineKeyboa
 		}
 	}
 	bottom := row(btn(b.t(lang, "devices.btn_refresh"), domain.CBDevice+id))
+	if mayCheck(c.actor) {
+		bottom = append(bottom, btn(b.t(lang, "devices.btn_check"), cbDevices+"t:"+id))
+	}
 	if c.may(permConfigure) {
 		bottom = append(bottom, btn(b.t(lang, "devices.btn_manage"), cbDevices+"m:"+id))
 	}
 	rows = append(rows, bottom, b.backRow(lang, cbDevices+"list"))
 	return strings.Join(lines, "\n"), keyboard(rows...)
+}
+
+// mayCheck: the owner and helpers may test a device; viewers only see.
+func mayCheck(u *domain.User) bool {
+	return u.Role == domain.RoleSuperuser || u.Role == domain.RoleAdmin
+}
+
+// checkDevice sends the test to the device and shows the answer with its
+// card.
+func (b *Bot) checkDevice(ctx context.Context, c *call, v *devices.View) {
+	lang := c.lang
+	b.answer(ctx, c, "", false)
+	b.edit(ctx, c, b.t(lang, "devices.checking", map[string]any{"Device": v.Name(lang)}), nil)
+	res, took, err := b.deps.Devices.Check(ctx, c.actor, c.home.ID, v.ID)
+	var line string
+	switch {
+	case err == nil:
+		line = b.t(lang, "devices.check_ok", map[string]any{"MS": took.Milliseconds()})
+		if res.Text != "" {
+			line += "\n" + devices.Clean(res.Text, devices.MaxText)
+		}
+	case errors.Is(err, devices.ErrNoAnswer):
+		line = b.t(lang, "devices.check_none")
+	case errors.Is(err, devices.ErrNotConnected):
+		line = b.t(lang, "devices.err_broker")
+	case errors.Is(err, devices.ErrNotAllowed):
+		b.deny(ctx, c)
+		return
+	default:
+		b.log.Warn("telegram: check a device", "device", v.DeviceID, "err", err)
+		line = b.t(lang, "core.error_generic")
+	}
+	if fresh, ok := b.deps.Devices.Get(c.home.ID, v.ID); ok {
+		v = &fresh
+	}
+	text, kb := b.deviceCard(c, v)
+	b.edit(ctx, c, line+"\n\n"+text, kb)
 }
 
 func fwText(fw string) string {
@@ -460,6 +501,10 @@ func (b *Bot) cbDevice(ctx context.Context, c *call, arg string) {
 			show("", b.t(lang, "devices.remove_ask", map[string]any{"Name": v.Name(lang)}), keyboard(
 				row(btn(b.t(lang, "devices.btn_remove_yes"), cbDevices+"rmy:"+part(parts, 1))),
 				b.backRow(lang, cbDevices+"m:"+part(parts, 1))))
+		}
+	case "t":
+		if v, ok := device(); ok {
+			b.checkDevice(ctx, c, v)
 		}
 	case "rmy":
 		v, ok := device()

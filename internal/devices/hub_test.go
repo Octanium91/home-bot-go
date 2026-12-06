@@ -689,3 +689,97 @@ func TestHubManifestAgain(t *testing.T) {
 		t.Errorf("fw %q", w.Manifest.FW)
 	}
 }
+
+func TestHubPing(t *testing.T) {
+	r := newRig(t)
+	v, key := r.added(t)
+	r.send(key, "gate-1", KindState, `{"v":1,"door":"closed"}`)
+	pongs := func() []Pong {
+		var out []Pong
+		for _, p := range r.broker.on(Topic("gate-1", KindPong)) {
+			body, ok := Open(key, p.topic, p.payload)
+			if !ok || p.retain {
+				t.Fatalf("a pong not signed or retained: %+v", p)
+			}
+			var pg Pong
+			_ = json.Unmarshal(body, &pg)
+			out = append(out, pg)
+		}
+		return out
+	}
+	r.send(key, "gate-1", KindPing, `{"v":1,"req":"a1"}`)
+	got := pongs()
+	if len(got) != 1 {
+		t.Fatalf("%d pongs", len(got))
+	}
+	if p := got[0]; p.Req != "a1" || !p.Registered || !p.Online || p.StateAt != r.now.Unix() || p.TS != r.now.Unix() || p.Problem != "" {
+		t.Errorf("pong %+v", p)
+	}
+	// At most one a pingEvery.
+	r.send(key, "gate-1", KindPing, `{"v":1,"req":"a2"}`)
+	if n := len(pongs()); n != 1 {
+		t.Errorf("%d pongs within %v", n, pingEvery)
+	}
+	// A refused message is told in the next pong.
+	r.send(key, "gate-1", KindManifest, `{"v":1}`)
+	r.now = r.now.Add(pingEvery)
+	r.send(key, "gate-1", KindPing, `{"v":1,"req":"a3"}`)
+	got = pongs()
+	if len(got) != 2 || got[1].Req != "a3" || !strings.HasPrefix(got[1].Problem, "manifest: devices: bad manifest") {
+		t.Errorf("pongs %+v", got)
+	}
+	// A ping with another key gets no answer; the bot's own pong coming
+	// back from the broker is not a refused message.
+	r.now = r.now.Add(pingEvery)
+	r.send(make([]byte, KeySize), "gate-1", KindPing, `{"v":1,"req":"x"}`)
+	if n := len(pongs()); n != 2 {
+		t.Errorf("a forged ping answered")
+	}
+	last := r.broker.on(Topic("gate-1", KindPong))[1]
+	before := len(r.journal.types())
+	r.broker.handlers().Message(last.topic, last.payload)
+	if len(r.journal.types()) != before {
+		t.Error("the bot's own pong was refused")
+	}
+	_ = v
+}
+
+func TestHubCheck(t *testing.T) {
+	r := newRig(t)
+	v, key := r.added(t)
+	cmds := r.answer(key, false, "unknown action")
+	ctx := context.Background()
+	// Firmware that does not know the check still answers: it is alive.
+	res, took, err := r.hub.Check(ctx, r.helper, homeID, v.ID)
+	if err != nil || res.OK || res.Text != "unknown action" || took < 0 {
+		t.Fatalf("Check = %+v %v %v", res, took, err)
+	}
+	if c := <-cmds; c.Action != ActionPing || c.By != "helper" || len(c.Params) != 0 {
+		t.Errorf("command %+v", c)
+	}
+	if e := r.journal.last(domain.EntryDeviceChecked); e == nil || e.Details["ok"] != false || e.Details["ms"] == nil {
+		t.Errorf("journal %+v", e)
+	}
+	if _, _, err := r.hub.Check(ctx, r.viewer, homeID, v.ID); !errors.Is(err, ErrNotAllowed) {
+		t.Errorf("a viewer: %v", err)
+	}
+	// Offline as far as the bot knows: checked anyway.
+	r.broker.handlers().Message(Topic("gate-1", KindStatus), []byte(StatusOffline))
+	if _, _, err := r.hub.Check(ctx, r.owner, homeID, v.ID); err != nil {
+		t.Errorf("an offline device: %v", err)
+	}
+	<-cmds
+	// No answer.
+	r.broker.mu.Lock()
+	r.broker.onPublish = nil
+	r.broker.mu.Unlock()
+	if _, _, err := r.hub.Check(ctx, r.owner, homeID, v.ID); !errors.Is(err, ErrNoAnswer) {
+		t.Errorf("no answer: %v", err)
+	}
+	if e := r.journal.last(domain.EntryDeviceChecked); e == nil || e.Details["error"] != "no answer" {
+		t.Errorf("journal %+v", e)
+	}
+	if _, _, err := r.hub.Check(ctx, r.owner, 99, v.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("another home: %v", err)
+	}
+}

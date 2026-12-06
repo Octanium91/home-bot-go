@@ -62,7 +62,8 @@ get the alerts, not the money).
   `/about` and `/changes` with news after an update.
 * **Devices.** An ESP or a Raspberry Pi registers over MQTT with its
   states, actions and notifications, and is used from the bot (`/devices`)
-  with signed commands; the owner chooses which actions helpers may use.
+  with signed commands; the owner chooses which actions helpers may use, and
+  a 🩺 check (both ways) tells whether the device and the bot hear each other.
   [docs/DEVICES.md](docs/DEVICES.md) is the protocol for firmware, the
   compose file has an optional Mosquitto broker.
 

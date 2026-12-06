@@ -785,7 +785,7 @@ repository is a no-op, a failure is logged).
 | `finance` | `photo_read` (every read of a photo or an album, failed ones included), `photo_deleted` | service Photos | `photo_id`, `purpose`, `kind`, `period`, `reader`, `model`, `meter`, `value`, a receipt's `amount`, `currency`, `items` and `photos` (of an album), `failures` (`reader:reason`), `seconds`; `status` of a deleted photo |
 | `settings` | `rent_enabled`, `rent_disabled`, `meters_changed` | service Home (`SaveSettings`) | the rent `amount`, `currency`, `day`; the `meters` of the home |
 | `device` | `inverter_added`, `inverter_removed`, `inverter_enabled`, `inverter_disabled`, `inverter_moved` | service Inverters | name, address, protocol, rated power; `from` / `to` of a moved one |
-| `device` | `device_added`, `device_removed`, `device_key_renewed`, `device_registered`, `device_online`, `device_offline`, `device_action`, `device_notified`, `device_rejected` | `devices.Hub` (§18) | `device` (its id) always; a manifest's `name`, `fw` and counts; an action's `action`, `params`, `req` and `ok` / `text` or `error`; a notification's `id`, `text`; a refused message's `kind`, `why` (at most once an hour per device and kind) |
+| `device` | `device_added`, `device_removed`, `device_key_renewed`, `device_registered`, `device_online`, `device_offline`, `device_action`, `device_checked`, `device_notified`, `device_rejected` | `devices.Hub` (§18) | `device` (its id) always; a manifest's `name`, `fw` and counts; an action's `action`, `params`, `req` and `ok` / `text` / `ms` or `error`; a check's `req`, `ok` / `text` / `ms` or `error`; a notification's `id`, `text`; a refused message's `kind`, `why` (at most once an hour per device and kind) |
 | `people` | `invite_created`, `invite_revoked`, `member_joined`, `member_role`, `member_blocked`, `member_unblocked`, `member_removed` | service Home (members.go) | `invite_id`, `role` and `expires_at`; the `member_id`, `name`, `role` (`from` / `to`), `again` for a member who came back |
 
 Every entry names who caused it (`actor_id`, from the context of the request:
@@ -1253,6 +1253,14 @@ viewer never), the params against the manifest (`CheckParams`), and that
 the device is online. It signs the command (`exp` 30 s), publishes it
 without retain, and waits 10 s for the result with the same `req`; it never
 repeats it. Every press is journaled.
+
+**Health check.** `Hub.Check` (🩺 Check, the owner and helpers) sends the
+reserved action `_ping` (manifest ids cannot start with `_`) the same way,
+also to a device thought offline or not registered, and returns the time
+the answer took; any answer counts. A device's own `ping` gets a signed
+`pong` with how the bot sees it (registered, online, the time of its last
+state, the last message refused within the hour and why), at most one
+every 5 s per device; the bot ignores its own `pong` coming back.
 
 **Notifications** go through `domain.Notifier` to the people of the home by
 their alert level (`info`: all; `important`: also those who want only the
