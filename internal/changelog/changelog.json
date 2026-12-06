@@ -1,5 +1,23 @@
 [
   {
+    "id": 24,
+    "date": "2026-12-07",
+    "lines": {
+      "en": [
+        "📡 Devices: an ESP board or a Raspberry Pi joins the bot over MQTT, shows its states, takes actions from the bot with signed commands and sends notifications. Set up in /devices; how to write the firmware: docs/DEVICES.md.",
+        "🔧 Under the hood: the MQTT client Eclipse Paho 1.5.2, an optional Mosquitto 2.1.4 broker in the compose file."
+      ],
+      "uk": [
+        "📡 Пристрої: плата ESP чи Raspberry Pi приєднується до бота через MQTT, показує свій стан, виконує дії з бота за підписаними командами й надсилає сповіщення. Налаштування в /devices; як писати прошивку: docs/DEVICES.md.",
+        "🔧 Під капотом: MQTT-клієнт Eclipse Paho 1.5.2, необов'язковий брокер Mosquitto 2.1.4 у compose-файлі."
+      ],
+      "ru": [
+        "📡 Устройства: плата ESP или Raspberry Pi подключается к боту через MQTT, показывает своё состояние, выполняет действия из бота по подписанным командам и присылает оповещения. Настройка в /devices; как писать прошивку: docs/DEVICES.md.",
+        "🔧 Под капотом: MQTT-клиент Eclipse Paho 1.5.2, необязательный брокер Mosquitto 2.1.4 в compose-файле."
+      ]
+    }
+  },
+  {
     "id": 23,
     "date": "2026-12-07",
     "lines": {

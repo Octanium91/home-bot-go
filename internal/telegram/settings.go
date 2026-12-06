@@ -98,6 +98,9 @@ func (b *Bot) moreMenu(ctx context.Context, c *call) (string, *models.InlineKeyb
 	if b.deps.Assistant != nil {
 		rows = append(rows, row(btn(b.t(lang, "assistant.settings.btn_more", map[string]any{"State": b.assistantSummary(lang, st)}), cbSet+"ast")))
 	}
+	if b.deps.Devices != nil {
+		rows = append(rows, row(btn(b.t(lang, "devices.btn_settings"), cbDevices+"list")))
+	}
 	rows = append(rows,
 		row(btn(b.t(lang, "bot.settings.btn_history", map[string]any{"Months": st.HistoryMonths}), cbSet+"history")),
 		row(btn(b.t(lang, "bot.help.btn_about"), cbHelp+"about")),
@@ -625,5 +628,6 @@ func (b *Bot) registerSettingsStates() {
 	b.registerOCRStates()
 	b.registerAssistantStates()
 	b.registerListStates()
+	b.registerDeviceStates()
 	b.registerBotSettingsStates()
 }

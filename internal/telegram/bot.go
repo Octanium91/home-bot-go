@@ -136,6 +136,12 @@ type Deps struct {
 	// Restart starts the bot again with the settings changed; it is called
 	// once the update that changed them is handled.
 	Restart func()
+	// Devices is the channel of the devices (devices.Hub); nil hides 📡
+	// Devices.
+	Devices DeviceHub
+	// SaveBroker stores the address of the devices' MQTT broker (sealed);
+	// "" forgets it. The bot restarts with it.
+	SaveBroker func(ctx context.Context, address string) error
 	// LastUpdate is the last Telegram update a previous run (or the set-up)
 	// handled: polling goes on after it, so none is handled twice.
 	LastUpdate int64
@@ -232,6 +238,8 @@ type Bot struct {
 	// Deps.Restart once the update being handled is done.
 	lastUpdate    atomic.Int64
 	restartWanted atomic.Bool
+	// pending are the device actions being filled in (devices.go).
+	pending pendingBox
 	// now is overridable in tests.
 	now func() time.Time
 	// runCtx is the context of Run, for the work an update starts and that

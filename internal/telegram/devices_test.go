@@ -1,0 +1,431 @@
+package telegram
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/Octanium91/home-bot-go/internal/devices"
+	"github.com/Octanium91/home-bot-go/internal/domain"
+)
+
+// fakeHub is the channel of the devices in memory.
+type fakeHub struct {
+	mu        sync.Mutex
+	broker    string
+	connected bool
+	views     []devices.View
+	acts      []fakeAct
+	result    devices.Result
+	actErr    error
+}
+
+type fakeAct struct {
+	actor  domain.Role
+	id     int64
+	action string
+	params map[string]any
+}
+
+func (h *fakeHub) Broker() (bool, string, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.broker != "", h.broker, h.connected
+}
+
+func (h *fakeHub) List(homeID int64, _ domain.Language) []devices.View {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []devices.View
+	for _, v := range h.views {
+		if v.HomeID == homeID {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func (h *fakeHub) Get(homeID, id int64) (devices.View, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, v := range h.views {
+		if v.HomeID == homeID && v.ID == id {
+			return v, true
+		}
+	}
+	return devices.View{}, false
+}
+
+func (h *fakeHub) Add(_ context.Context, homeID int64, deviceID string, _ int64) (devices.View, string, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, v := range h.views {
+		if v.DeviceID == deviceID {
+			return devices.View{}, "", devices.ErrTaken
+		}
+	}
+	v := devices.View{ID: int64(len(h.views) + 1), HomeID: homeID, DeviceID: deviceID}
+	h.views = append(h.views, v)
+	return v, "S2V5LW9mLXRoZS1kZXZpY2U=", nil
+}
+
+func (h *fakeHub) RenewKey(context.Context, int64, int64) (string, error) {
+	return "TmV3LWtleQ==", nil
+}
+
+func (h *fakeHub) Remove(_ context.Context, homeID, id int64) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.views = slices.DeleteFunc(h.views, func(v devices.View) bool { return v.HomeID == homeID && v.ID == id })
+	return nil
+}
+
+func (h *fakeHub) SetHelpers(_ context.Context, homeID, id int64, actions []string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for i := range h.views {
+		if h.views[i].HomeID == homeID && h.views[i].ID == id {
+			h.views[i].Helpers = actions
+		}
+	}
+	return nil
+}
+
+func (h *fakeHub) Act(_ context.Context, actor *domain.User, homeID, id int64, action string, params map[string]any) (devices.Result, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.acts = append(h.acts, fakeAct{actor.Role, id, action, params})
+	return h.result, h.actErr
+}
+
+func (h *fakeHub) lastAct(t *testing.T) fakeAct {
+	t.Helper()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.acts) == 0 {
+		t.Fatal("no action sent")
+	}
+	return h.acts[len(h.acts)-1]
+}
+
+const testManifest = `{
+  "v": 1, "name": "Gate", "fw": "1.2.0",
+  "states": [
+    {"id": "door", "title": "Door", "type": "enum", "values": ["open", "closed"]},
+    {"id": "temp", "title": "Temperature", "type": "number", "unit": "°C"},
+    {"id": "lamp", "title": "Lamp", "type": "bool"}
+  ],
+  "actions": [
+    {"id": "pulse", "title": "Open / close", "confirm": true},
+    {"id": "mode", "title": "Mode", "params": [{"id": "mode", "type": "enum", "values": ["auto", "on", "off"]}]},
+    {"id": "level", "title": "Level", "params": [{"id": "n", "title": "Level", "type": "number", "min": 1, "max": 3, "step": 1}]},
+    {"id": "hold", "title": "Keep open", "params": [{"id": "minutes", "title": "Minutes", "type": "number", "min": 1, "max": 120, "step": 1}]}
+  ],
+  "notifications": []
+}`
+
+// withDevices gives the test bot a hub with gate-1 of the test user's home,
+// registered and online.
+func withDevices(t *testing.T, tb *testBot) *fakeHub {
+	t.Helper()
+	m, err := devices.ParseManifest([]byte(testManifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &fakeHub{broker: "homebot@mqtt:1883", connected: true, result: devices.Result{OK: true, Text: "Fine"},
+		views: []devices.View{{ID: 1, HomeID: tb.user(t).ID, DeviceID: "gate-1", Manifest: m, Online: true,
+			State: map[string]any{"door": "closed", "temp": 21.5, "lamp": true}, StatusAt: tb.now(), StateAt: tb.now()}}}
+	tb.deps.Devices = h
+	return h
+}
+
+func TestDevicesList(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	withDevices(t, tb)
+
+	tb.text(t, "/devices")
+	list := tb.expectLast(t, "📡 Devices of the home")
+	if !strings.Contains(list.text, "Broker: homebot@mqtt:1883 · connected") {
+		t.Errorf("list = %q", list.text)
+	}
+	for _, want := range []string{domain.CBDevice + "1", cbDevices + "add", cbDevices + "broker"} {
+		if !list.hasButton(want) {
+			t.Errorf("no button %s in %v", want, list.inlineData())
+		}
+	}
+	tb.press(t, list.messageID, domain.CBDevice+"1")
+	card := tb.expectLast(t, "📡 Gate")
+	for _, want := range []string{"🟢 Online since 14:00", "fw 1.2.0", "Door: closed", "Temperature: 21.5 °C", "Lamp: Yes"} {
+		if !strings.Contains(card.text, want) {
+			t.Errorf("card %q: no %q", card.text, want)
+		}
+	}
+	for _, a := range []string{"pulse", "mode", "level", "hold"} {
+		if !card.hasButton(cbDevices + "a:1:" + a) {
+			t.Errorf("no action %s in %v", a, card.inlineData())
+		}
+	}
+	if !card.hasButton(cbDevices + "m:1") {
+		t.Error("the owner has no Manage")
+	}
+
+	// The home status tells the devices.
+	tb.text(t, "/status")
+	status := tb.expectLast(t, "📡 Devices: 1 of 1 online")
+	if !status.hasButton(cbDevices + "list") {
+		t.Errorf("status buttons %v", status.inlineData())
+	}
+}
+
+func TestDevicesActions(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	h := withDevices(t, tb)
+	tb.text(t, "/devices")
+	tb.press(t, tb.api.last().messageID, domain.CBDevice+"1")
+	card := tb.api.last()
+
+	// confirm: asked first, sent on ✅.
+	tb.press(t, card.messageID, cbDevices+"a:1:pulse")
+	ask := tb.expectLast(t, "Send it?")
+	var send string
+	for _, d := range ask.inlineData() {
+		if strings.HasPrefix(d, cbDevices+"y:") {
+			send = d
+		}
+	}
+	if send == "" {
+		t.Fatalf("no send button: %v", ask.inlineData())
+	}
+	tb.press(t, ask.messageID, send)
+	tb.expectLast(t, "✅ Open / close: done\nFine")
+	if a := h.lastAct(t); a.action != "pulse" || len(a.params) != 0 || a.actor != domain.RoleSuperuser {
+		t.Errorf("act = %+v", a)
+	}
+	// The same button again is out of date.
+	tb.press(t, ask.messageID, send)
+	if n := len(h.acts); n != 1 {
+		t.Errorf("sent %d times", n)
+	}
+
+	// An enum: a button per value, sent at once (no confirm).
+	tb.press(t, card.messageID, cbDevices+"a:1:mode")
+	pick := tb.expectLast(t, "mode?")
+	var off string
+	for _, d := range pick.inlineData() {
+		if strings.HasPrefix(d, cbDevices+"v:") && strings.HasSuffix(d, ":2") {
+			off = d
+		}
+	}
+	tb.press(t, pick.messageID, off)
+	if a := h.lastAct(t); a.action != "mode" || a.params["mode"] != "off" {
+		t.Errorf("act = %+v", a)
+	}
+
+	// A small number: buttons; the value is a number.
+	tb.press(t, card.messageID, cbDevices+"a:1:level")
+	pick = tb.expectLast(t, "Level?")
+	if len(pick.inlineData()) != 4 { // 1, 2, 3 and cancel
+		t.Errorf("level buttons %v", pick.inlineData())
+	}
+	tb.press(t, pick.messageID, pick.inlineData()[1])
+	if a := h.lastAct(t); a.params["n"] != float64(2) {
+		t.Errorf("act = %+v", a)
+	}
+
+	// A wide number is typed, checked, then sent.
+	tb.press(t, card.messageID, cbDevices+"a:1:hold")
+	tb.expectLast(t, "Type a number from 1 to 120 (step 1).")
+	if tb.state(t) != string(stDevParam) {
+		t.Fatalf("state %q", tb.state(t))
+	}
+	tb.text(t, "500")
+	tb.expectLast(t, "doesn't fit")
+	tb.text(t, "15")
+	if a := h.lastAct(t); a.action != "hold" || a.params["minutes"] != float64(15) {
+		t.Errorf("act = %+v", a)
+	}
+	if tb.state(t) != "" {
+		t.Errorf("state %q after the value", tb.state(t))
+	}
+	tb.expectLast(t, "✅ Keep open: done")
+
+	// Cancel while typing ends the input.
+	tb.press(t, card.messageID, cbDevices+"a:1:hold")
+	var cancel string
+	for _, d := range tb.api.last().inlineData() {
+		if strings.HasPrefix(d, cbDevices+"x:") {
+			cancel = d
+		}
+	}
+	tb.press(t, tb.api.last().messageID, cancel)
+	if tb.state(t) != "" {
+		t.Errorf("state %q after cancel", tb.state(t))
+	}
+
+	// Errors of the hub are told.
+	h.actErr = devices.ErrNoAnswer
+	tb.press(t, card.messageID, cbDevices+"a:1:mode")
+	tb.press(t, tb.api.last().messageID, tb.api.last().inlineData()[0])
+	tb.expectLast(t, "did not answer in time")
+	h.actErr = devices.ErrOffline
+	tb.press(t, card.messageID, cbDevices+"a:1:mode")
+	tb.press(t, tb.api.last().messageID, tb.api.last().inlineData()[0])
+	tb.expectLast(t, "The device is offline")
+}
+
+func TestDevicesManage(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	h := withDevices(t, tb)
+	tb.text(t, "/devices")
+	list := tb.api.last()
+
+	// Add: a bad id, a taken one, then a new one with its key.
+	tb.press(t, list.messageID, cbDevices+"add")
+	tb.expectLast(t, "Send the ID of the new device")
+	tb.text(t, "Gate 2")
+	tb.expectLast(t, "3 to 32 characters")
+	tb.text(t, "gate-1")
+	tb.expectLast(t, "already there")
+	tb.text(t, "gate-2")
+	added := tb.expectLast(t, "Device gate-2 is added")
+	if !strings.Contains(added.text, "S2V5LW9mLXRoZS1kZXZpY2U=") || !added.hasButton(domain.CBDevice+"2") {
+		t.Errorf("added = %q %v", added.text, added.inlineData())
+	}
+	if tb.state(t) != "" {
+		t.Errorf("state %q", tb.state(t))
+	}
+
+	// Helpers: a toggle per action.
+	tb.press(t, list.messageID, cbDevices+"m:1")
+	tb.expectLast(t, "Helpers may use the ticked actions")
+	tb.press(t, list.messageID, cbDevices+"h:1:pulse")
+	if v, _ := h.Get(tb.user(t).ID, 1); !slices.Equal(v.Helpers, []string{"pulse"}) {
+		t.Errorf("helpers %v", v.Helpers)
+	}
+	tb.press(t, list.messageID, cbDevices+"h:1:pulse")
+	if v, _ := h.Get(tb.user(t).ID, 1); len(v.Helpers) != 0 {
+		t.Errorf("helpers %v", v.Helpers)
+	}
+
+	// A new key, then the removal.
+	tb.press(t, list.messageID, cbDevices+"k:1")
+	tb.expectLast(t, "Give Gate a new key?")
+	tb.press(t, list.messageID, cbDevices+"ky:1")
+	tb.expectLast(t, "TmV3LWtleQ==")
+	tb.press(t, list.messageID, cbDevices+"rm:1")
+	tb.expectLast(t, "Remove Gate?")
+	tb.press(t, list.messageID, cbDevices+"rmy:1")
+	if _, ok := h.Get(tb.user(t).ID, 1); ok {
+		t.Error("not removed")
+	}
+	// A device that is gone.
+	tb.press(t, list.messageID, domain.CBDevice+"1")
+	tb.expectLast(t, "📡 Devices of the home")
+}
+
+func TestDevicesBroker(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	h := withDevices(t, tb)
+	h.broker = ""
+	var saved []string
+	tb.deps.SaveBroker = func(_ context.Context, a string) error { saved = append(saved, a); return nil }
+
+	tb.text(t, "/devices")
+	list := tb.expectLast(t, "Broker: not set")
+	tb.press(t, list.messageID, cbDevices+"broker")
+	tb.press(t, list.messageID, cbDevices+"bset")
+	tb.expectLast(t, "Send the address of the broker")
+	tb.text(t, "http://nope")
+	tb.expectLast(t, "I don't understand the address")
+	if len(saved) != 0 {
+		t.Fatalf("saved %v", saved)
+	}
+	tb.text(t, "mqtt://homebot:secret@mqtt:1883")
+	tb.expectLast(t, "Saved. The bot restarts")
+	if len(saved) != 1 || saved[0] != "mqtt://homebot:secret@mqtt:1883" {
+		t.Errorf("saved %v", saved)
+	}
+	if !tb.restartWanted.Load() {
+		t.Error("no restart asked")
+	}
+	// The message with the password is deleted at once.
+	if !slices.Contains(tb.api.deleted, tb.nextMsg) {
+		t.Errorf("deleted %v, the address was message %d", tb.api.deleted, tb.nextMsg)
+	}
+	for _, m := range tb.api.all() {
+		if strings.Contains(m.text, "secret") {
+			t.Errorf("the password was shown: %q", m.text)
+		}
+	}
+}
+
+func TestDevicesViewer(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	h := withDevices(t, tb)
+	tb.join(t, olga, tb.invite(t, domain.RoleObserver))
+
+	tb.send(t, olga, "/devices")
+	list := tb.lastTo(t, olga.id)
+	if !strings.Contains(list.text, "📡 Devices of the home") || list.hasButton(cbDevices+"add") ||
+		list.hasButton(cbDevices+"broker") || strings.Contains(list.text, "Broker") {
+		t.Errorf("a viewer sees the owner's buttons: %q %v", list.text, list.inlineData())
+	}
+	tb.tap(t, olga, list.messageID, domain.CBDevice+"1")
+	card := tb.lastTo(t, olga.id)
+	if !strings.Contains(card.text, "Door: closed") {
+		t.Fatalf("card = %q", card.text)
+	}
+	for _, d := range card.inlineData() {
+		if strings.HasPrefix(d, cbDevices+"a:") || strings.HasPrefix(d, cbDevices+"m:") {
+			t.Errorf("a viewer has %s", d)
+		}
+	}
+	// Pressing an old action button or an owner's one is refused.
+	tb.tap(t, olga, card.messageID, cbDevices+"a:1:pulse")
+	tb.tap(t, olga, card.messageID, cbDevices+"rmy:1")
+	if len(h.acts) != 0 || len(h.views) != 1 {
+		t.Errorf("a viewer acted: %v, %d devices", h.acts, len(h.views))
+	}
+}
+
+func TestDevicesHelper(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	h := withDevices(t, tb)
+	h.views[0].Helpers = []string{"mode"}
+	tb.join(t, olga, tb.invite(t, domain.RoleAdmin))
+
+	tb.send(t, olga, "/devices")
+	tb.tap(t, olga, tb.lastTo(t, olga.id).messageID, domain.CBDevice+"1")
+	card := tb.lastTo(t, olga.id)
+	if !card.hasButton(cbDevices+"a:1:mode") || card.hasButton(cbDevices+"a:1:pulse") || card.hasButton(cbDevices+"m:1") {
+		t.Errorf("a helper's card: %v", card.inlineData())
+	}
+	tb.tap(t, olga, card.messageID, cbDevices+"a:1:mode")
+	pick := tb.lastTo(t, olga.id)
+	tb.tap(t, olga, pick.messageID, pick.inlineData()[0])
+	if a := h.lastAct(t); a.actor != domain.RoleAdmin || a.params["mode"] != "auto" {
+		t.Errorf("act = %+v", a)
+	}
+	// The owner's pending action is not the helper's to send.
+	tb.text(t, "/devices")
+	tb.press(t, tb.api.last().messageID, domain.CBDevice+"1")
+	tb.press(t, tb.api.last().messageID, cbDevices+"a:1:pulse")
+	var send string
+	for _, d := range tb.api.last().inlineData() {
+		if strings.HasPrefix(d, cbDevices+"y:") {
+			send = d
+		}
+	}
+	tb.tap(t, olga, card.messageID, send)
+	if n := len(h.acts); n != 1 {
+		t.Errorf("%d actions sent", n)
+	}
+}

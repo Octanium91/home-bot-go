@@ -21,7 +21,8 @@ const (
 	// JournalFinance: payments, meter readings and the photos they were
 	// read from.
 	JournalFinance JournalCategory = "finance"
-	// JournalDevice: inverters added, removed, paused and resumed.
+	// JournalDevice: inverters added, removed, paused and resumed; the
+	// devices over MQTT (added, registered, online, actions, notifications).
 	JournalDevice JournalCategory = "device"
 	// JournalSettings: changes that decide what is tracked (the rent
 	// switched on or off, the meters of the home).
@@ -60,6 +61,17 @@ const (
 	EntryMemberBlocked    = "member_blocked"
 	EntryMemberUnblocked  = "member_unblocked"
 	EntryMemberRemoved    = "member_removed"
+
+	// The devices over MQTT (JournalDevice; internal/devices).
+	EntryDeviceAdded      = "device_added"
+	EntryDeviceRemoved    = "device_removed"
+	EntryDeviceKeyRenewed = "device_key_renewed"
+	EntryDeviceRegistered = "device_registered"
+	EntryDeviceOnline     = "device_online"
+	EntryDeviceOffline    = "device_offline"
+	EntryDeviceAction     = "device_action"
+	EntryDeviceNotified   = "device_notified"
+	EntryDeviceRejected   = "device_rejected"
 )
 
 // JournalEntry is one entry of the house event journal.

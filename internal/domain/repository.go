@@ -335,6 +335,8 @@ type Repositories struct {
 	AssistantLog AssistantLogRepository
 	// Items are the lists of the homes (plans, notes, shopping).
 	Items ItemRepository
+	// Devices are the devices talking over MQTT (internal/devices).
+	Devices DeviceRepository
 }
 
 // AssistantLogRepository is the log of the assistant (assistant_log.go).
@@ -383,4 +385,6 @@ const (
 	CBMeterSubmit = "meter:submit:"
 	// CBInverterStatus + id: show a live status of the inverter.
 	CBInverterStatus = "inv:status:"
+	// CBDevice + id: open the card of a device (internal/devices).
+	CBDevice = "dev:c:"
 )

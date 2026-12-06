@@ -135,6 +135,32 @@ model `qwen2.5vl`.
 * With host networking, give `http://127.0.0.1:11434`.
 * Instead of, or after, Ollama: a Gemini API key, in the same menu.
 
+### Devices: MQTT
+
+Optional. The bot talks to devices of the home (an ESP board, a Raspberry
+Pi) through an MQTT broker; the protocol is in [DEVICES.md](DEVICES.md). The
+compose file has a Mosquitto broker that does not start unless asked:
+
+```bash
+docker compose --profile devices up -d mqtt
+```
+
+It takes no anonymous clients. Make a user for the bot and one per device;
+the user name of a device is its id, which the ACL of the compose file
+matches to its topics:
+
+```bash
+docker compose exec -u mosquitto mqtt mosquitto_passwd -b /mosquitto/data/passwd homebot '<bot password>'
+docker compose exec -u mosquitto mqtt mosquitto_passwd -b /mosquitto/data/passwd gate-1 '<device password>'
+docker compose kill -s HUP mqtt
+```
+
+The last line makes Mosquitto read the passwords again; `mosquitto_passwd
+-D /mosquitto/data/passwd gate-1` removes a user. Then in the bot: `/devices`
+→ 🔌 Broker → ✏️ Set the address, `mqtt://homebot:<bot password>@mqtt:1883`
+(`127.0.0.1:1883` with host networking). Devices on the network connect to
+port 1883 of this machine (`MQTT_PORT` in `.env`).
+
 ### Update
 
 Unpack the archive of a newer build over the folder. Your `.env` and the
@@ -153,11 +179,13 @@ The bot keeps everything in two volumes, named after the folder (`home-bot`):
 
 * `home-bot_pgdata`: the database;
 * `home-bot_botdata`: `settings.json`, `secret.key` and `telegram.token`.
+* `home-bot_mqttdata`: the passwords of the MQTT broker, when it runs.
 
 Back up **both, together**. The Telegram token and the Gemini key are
 encrypted in the database with `secret.key`. A database restored without
-that file works, but needs the token again (the panel asks for it) and the
-Gemini key again (📷 Photos).
+that file works, but needs the token again (the panel asks for it), the
+Gemini key again (📷 Photos), and the devices new keys and the broker again
+(📡 Devices).
 
 ```bash
 docker compose exec -T db pg_dump -U homebot homebot | gzip > homebot-$(date +%F).sql.gz

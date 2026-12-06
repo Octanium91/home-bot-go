@@ -20,6 +20,7 @@ import (
 	"github.com/Octanium91/home-bot-go/internal/buildinfo"
 	"github.com/Octanium91/home-bot-go/internal/changelog"
 	"github.com/Octanium91/home-bot-go/internal/config"
+	"github.com/Octanium91/home-bot-go/internal/devices"
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/gemini"
 	"github.com/Octanium91/home-bot-go/internal/i18n"
@@ -425,6 +426,13 @@ func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *p
 	// The changelog, with the build that first runs a new entry noted.
 	changes := loadChanges(store, logger)
 	ast.SetChanges(changes, buildinfo.Get)
+	// The devices of the home over MQTT (docs/DEVICES.md): the broker is
+	// set in the bot, its address sealed among the secrets.
+	hub := devices.New(repos, tr, loadBroker(ctx, secrets, r.box, logger), devices.Dial,
+		homeState(repos, mon, weather.New()), logger)
+	if err := hub.Load(ctx); err != nil {
+		return last, fmt.Errorf("load the devices: %w", err)
+	}
 	bot, err := telegram.New(cfg, telegram.Deps{
 		Repos:         repos,
 		Translator:    tr,
@@ -453,6 +461,10 @@ func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *p
 			default:
 			}
 		},
+		Devices: hub,
+		SaveBroker: func(ctx context.Context, address string) error {
+			return saveBroker(ctx, secrets, r.box, address)
+		},
 		LastUpdate: last,
 		Logger:     logger,
 	})
@@ -461,6 +473,7 @@ func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *p
 	}
 	// The bot is the notification channel for background workers.
 	mon.SetNotifier(bot)
+	hub.SetNotifier(bot)
 	// The web panel shows how it is doing.
 	r.show(web.PhaseRunning, func(ctx context.Context) web.Live {
 		l := web.Live{DatabaseOK: pool.Ping(ctx) == nil}
@@ -495,6 +508,7 @@ func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *p
 	g.Go(func() error { return bot.Run(gctx) })
 	g.Go(func() error { return mon.Run(gctx) })
 	g.Go(func() error { return sched.Run(gctx) })
+	g.Go(func() error { return hub.Run(gctx) })
 	g.Go(func() error { return journal.NewPruner(repos.Journal, serverTime, logger).Run(gctx) })
 	g.Go(func() error {
 		select {
