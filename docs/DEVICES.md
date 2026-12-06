@@ -1,0 +1,348 @@
+# Devices: connecting an ESP or a Raspberry Pi to the bot
+
+> **Status: design.** This document describes the device channel as it is
+> planned. The bot does not implement it yet; firmware written against this
+> document will work once it does. Changes to the protocol bump `"v"`.
+
+The bot can talk to devices of the home (an ESP32 or ESP8266 board, a
+Raspberry Pi, anything that speaks MQTT) through one small protocol:
+
+* the device **registers** itself with a manifest: its states, its actions
+  and the notifications it may send;
+* the bot shows the device in 📡 **Devices**: its states, a button per action;
+* a person presses an action, the bot sends a **signed command**, the device
+  does it and answers with a **result**;
+* the device sends **notifications**, delivered like the inverter's alerts;
+* the bot publishes the **state of the home** (power, battery, solar, the
+  weather tomorrow) for devices that want to decide something by it.
+
+The bot knows nothing about what a device does: a gate, a heater, a pump or
+a weather station look the same to it. What a device does lives on the
+device.
+
+Example. A board drives the electric heating: when tomorrow is sunny it
+heats today from the battery (the sun will charge it tomorrow), when tomorrow
+is cloudy it keeps the battery. It reads `homebot/home/state` for the battery
+and the forecast, publishes its mode as a state, offers "Heating: auto / on /
+off" as an action, and notifies "Heating on from the battery until 06:00".
+
+## 1. Requirements
+
+* An MQTT 3.1.1 (or 5) broker on the home network. The bot's
+  `docker-compose.yml` has an optional Mosquitto service; any broker works.
+* On the device: an MQTT client, JSON, HMAC-SHA256, and the time (SNTP) to
+  check how old a command is. ESP32 and ESP8266 (Arduino or ESP-IDF) and
+  Python on a Pi have all of these.
+
+## 2. Setting it up
+
+1. **The broker.** Start the `mqtt` service of the compose file (it comes
+   with the implementation) or use your own. Create a user for the bot and a
+   user per device (`mosquitto_passwd`). The ACL (§9) lets a device write only
+   its own topics.
+2. **The bot.** ⚙️ Settings → 🧰 More → 📡 Devices: the broker address, the
+   bot's user and password (stored sealed, like the Telegram token).
+3. **Add the device in the bot.** 📡 Devices → ➕ Add device, give it a name.
+   The bot answers with:
+   * the **device id**, e.g. `gate-1` (`[a-z0-9-]`, 3–32 characters);
+   * the **device key**: 32 random bytes in base64, shown once.
+4. **Flash the device** with the broker address, its MQTT user and password,
+   the device id and the device key.
+5. The device connects and publishes its manifest. The bot checks the
+   signature with the key: a manifest it cannot verify is ignored (and
+   journaled once), so a device nobody added cannot appear.
+
+The owner sees the device, chooses who may use each action (§7) and which
+notifications reach whom (the usual alert levels).
+
+## 3. Topics
+
+Everything lives under `homebot/`. `<id>` is the device id.
+
+| Topic | Who publishes | Retained | Content |
+|---|---|---|---|
+| `homebot/dev/<id>/manifest` | device | yes | what the device is and can do (§4) |
+| `homebot/dev/<id>/state` | device | yes | the current values of its states (§5) |
+| `homebot/dev/<id>/status` | device (and its last will) | yes | `online` / `offline` |
+| `homebot/dev/<id>/cmd` | bot | **never** | a command (§6) |
+| `homebot/dev/<id>/result` | device | no | the answer to a command (§6) |
+| `homebot/dev/<id>/notify` | device | no | a notification (§8) |
+| `homebot/home/state` | bot | yes | the state of the home (§10) |
+| `homebot/bot/status` | bot (and its last will) | yes | `online` / `offline` |
+
+A device sets its **last will** to `offline` on `homebot/dev/<id>/status`
+(retained) and publishes `online` there after connecting, then its manifest
+and its state. When `homebot/bot/status` becomes `online` (the bot restarted)
+the device publishes its manifest and state again.
+
+## 4. The manifest
+
+```json
+{
+  "v": 1,
+  "name": "Gate",
+  "model": "ESP32 relay board",
+  "fw": "1.2.0",
+  "i18n": {"uk": {"name": "Ворота"}, "ru": {"name": "Ворота"}},
+  "states": [
+    {"id": "door", "title": "Door", "type": "enum", "values": ["open", "closed", "moving"],
+     "i18n": {"uk": {"title": "Стулка"}, "ru": {"title": "Створка"}}},
+    {"id": "temp", "title": "Temperature", "type": "number", "unit": "°C"}
+  ],
+  "actions": [
+    {"id": "pulse", "title": "Open / close", "confirm": true},
+    {"id": "light", "title": "Light", "params": [
+      {"id": "on", "type": "bool"}
+    ]},
+    {"id": "heat_mode", "title": "Heating mode", "params": [
+      {"id": "mode", "type": "enum", "values": ["auto", "on", "off"]}
+    ]},
+    {"id": "hold", "title": "Keep open", "params": [
+      {"id": "minutes", "type": "number", "min": 1, "max": 120, "step": 1}
+    ]}
+  ],
+  "notifications": [
+    {"id": "left_open", "title": "The gate is open for 10 minutes", "level": "important"},
+    {"id": "opened", "title": "The gate opened", "level": "info"}
+  ]
+}
+```
+
+* `id`s are `[a-z0-9_]`, up to 32 characters, unique within their list.
+* `title`s are in English; `i18n` may carry `uk` and `ru` translations of
+  `name` and `title`. Values of an `enum` are shown as they are, or translated
+  through `i18n.<lang>.values` (`{"open": "відчинено"}`).
+* State `type`: `number` (with an optional `unit`), `bool`, `enum`, `text`
+  (up to 200 characters).
+* Param `type`: `bool`, `enum`, `number` (`min`, `max`, `step` required), `text`
+  (`max_len` up to 200). The bot asks for the params with buttons, a number or
+  a text after the press.
+* `confirm: true` makes the bot ask "Are you sure?" before sending. Use it for
+  everything that moves, opens or heats.
+* `level` of a notification: `info` or `important`, matched with each
+  person's alert level (all / the important ones / none) and quiet nights.
+* Limits: 32 states, 32 actions, 32 notifications, 16 KB per manifest.
+
+A new manifest (after a firmware update) replaces the old one; the owner's
+choices stay for the ids that remain.
+
+## 5. States
+
+```json
+{"v": 1, "door": "closed", "temp": 21.5}
+```
+
+The whole state each time, retained, at most once a second. The bot shows the
+values in the device's card and in 🏠 Home, and keeps the time of the last
+change. States are not journaled one by one: what matters is told with a
+notification.
+
+## 6. Commands and results
+
+The bot sends to `homebot/dev/<id>/cmd` (QoS 1, never retained):
+
+```json
+{"v": 1, "req": "6f1c2a9e", "action": "hold", "params": {"minutes": 15},
+ "ts": 1765100000, "exp": 1765100030, "by": "owner"}
+```
+
+* `req`: a random id of the request; `ts`: when it was sent and `exp`: until
+  when it is valid (unix seconds); `by`: the role of the person who pressed.
+* The device **ignores** a command whose signature (§9) does not match, whose
+  `exp` has passed or which is more than 60 s in the future, and a `req` it has
+  already seen (keep the last 16).
+
+The device answers on `homebot/dev/<id>/result` (QoS 1):
+
+```json
+{"v": 1, "req": "6f1c2a9e", "ok": true, "text": "Kept open until 18:40"}
+```
+
+`ok: false` with a `text` tells why not ("The door is blocked"). The bot shows
+the answer under the button and journals it with who pressed. Without an
+answer in 10 s the bot says "the device did not confirm" and does **not**
+repeat the command. The device publishes its new state as usual after it.
+
+A device must not do anything dangerous because a command repeats or arrives
+late: keep the safety on the device (a pulse is a pulse, the motor stops on
+its limits, a heater has its own thermostat).
+
+## 7. Who may do what
+
+* Each action has the roles that may use it, chosen by the owner in the
+  device's card: by default the owner only; helpers can be allowed; viewers
+  only see the states.
+* Each press, with its params, who pressed and the result, is recorded in the
+  event journal.
+* The assistant may show the states; when asked to do an action it only
+  offers the button, the person presses it.
+
+## 8. Notifications
+
+```json
+{"v": 1, "id": "left_open", "text": "Open since 18:25"}
+```
+
+`id` is one of the manifest's notifications; `text` (optional, up to 200
+characters) is added below its title. The bot sends it to the people whose
+alert level takes it, records it in the journal, and keeps at most 6 per device
+per minute. Text from a device is shown as plain text, never as markup.
+
+## 9. Security
+
+The broker keeps strangers out, the signature keeps out anybody who got into
+the broker, and the bot decides who may press what.
+
+**The broker.** A user per device and an ACL, Mosquitto's `acl_file`:
+
+```
+user homebot
+topic readwrite homebot/#
+
+user gate-1
+topic write homebot/dev/gate-1/manifest
+topic write homebot/dev/gate-1/state
+topic write homebot/dev/gate-1/status
+topic write homebot/dev/gate-1/result
+topic write homebot/dev/gate-1/notify
+topic read  homebot/dev/gate-1/cmd
+topic read  homebot/home/state
+topic read  homebot/bot/status
+```
+
+No anonymous access (`allow_anonymous false`). On the home network a password
+and the ACL are the minimum; TLS (port 8883) is better where the device
+supports it (ESP32 does, ESP8266 hardly). Keep the devices in a separate Wi-Fi
+or VLAN if you can.
+
+**The signature.** Every message on `manifest`, `state`, `cmd`, `result` and
+`notify` is sent as:
+
+```
+<signature>.<json>
+```
+
+* `<json>`: the message as above, exactly the bytes that are signed;
+* `<signature>`: HMAC-SHA256 with the device key over `topic + "\n" + json`,
+  as 64 lowercase hex characters.
+
+The topic is part of what is signed, so a message cannot be moved to another
+device or kind. The bot ignores (and journals once a minute) messages with a
+wrong signature. The `status` topic is not signed: the broker publishes the
+last will itself.
+
+**The key.** It is made by the bot when the device is added and shown once.
+➕ Add device again for the same id gives a new key (the old device stops
+being trusted at once). Removing the device in the bot forgets its key.
+
+## 10. The state of the home
+
+The bot publishes on `homebot/home/state` (retained, on every change of the
+inverter's state and at least every 5 minutes). It is not signed: devices
+trust it through the ACL (only the bot may write it).
+
+```json
+{"v": 1, "ts": 1765100000,
+ "grid": true, "battery_soc": 87, "battery_w": -1200, "load_w": 640, "pv_w": 0,
+ "inverters": [{"name": "Deye", "grid": true, "battery_soc": 87}],
+ "weather": {
+   "today":    {"min_c": -9, "max_c": -1, "code": 73, "precipitation_pct": 25, "wind_ms": 1.6},
+   "tomorrow": {"min_c": -6, "max_c": 2, "code": 1, "precipitation_pct": 5, "wind_ms": 3.1,
+                "sunshine_h": 6.2}
+ }}
+```
+
+`code` is the WMO weather code (as Open-Meteo gives it). `weather` is there only
+when the home has a city. Fields the bot does not know are left out.
+
+## 11. Examples
+
+### Raspberry Pi (Python, `paho-mqtt`)
+
+```python
+import base64, hashlib, hmac, json, os, time
+import paho.mqtt.client as mqtt
+
+DEV, KEY = "heater", base64.b64decode(os.environ["HOMEBOT_KEY"])  # the key the bot showed
+T = f"homebot/dev/{DEV}"
+
+def signed(topic, obj):
+    body = json.dumps(obj, separators=(",", ":"))
+    sig = hmac.new(KEY, f"{topic}\n{body}".encode(), hashlib.sha256).hexdigest()
+    return f"{sig}.{body}"
+
+def verified(topic, payload):
+    sig, _, body = payload.decode().partition(".")
+    good = hmac.new(KEY, f"{topic}\n{body}".encode(), hashlib.sha256).hexdigest()
+    return json.loads(body) if hmac.compare_digest(sig, good) else None
+
+MANIFEST = {"v": 1, "name": "Heating", "states": [
+    {"id": "mode", "title": "Mode", "type": "enum", "values": ["auto", "on", "off"]}],
+  "actions": [{"id": "heat_mode", "title": "Heating mode",
+               "params": [{"id": "mode", "type": "enum", "values": ["auto", "on", "off"]}]}],
+  "notifications": [{"id": "plan", "title": "Heating plan", "level": "info"}]}
+mode, seen = "auto", []
+
+def publish_all(c):
+    c.publish(f"{T}/status", "online", qos=1, retain=True)
+    c.publish(f"{T}/manifest", signed(f"{T}/manifest", MANIFEST), qos=1, retain=True)
+    c.publish(f"{T}/state", signed(f"{T}/state", {"v": 1, "mode": mode}), qos=1, retain=True)
+
+def on_connect(c, *_):
+    c.subscribe([(f"{T}/cmd", 1), ("homebot/bot/status", 1), ("homebot/home/state", 1)])
+    publish_all(c)
+
+def on_message(c, _, m):
+    global mode
+    if m.topic == "homebot/bot/status" and m.payload == b"online":
+        return publish_all(c)
+    if m.topic != f"{T}/cmd":
+        return  # homebot/home/state: decide by it here
+    cmd = verified(m.topic, m.payload)
+    now = time.time()
+    if not cmd or cmd["req"] in seen or not (now <= cmd["exp"] and cmd["ts"] <= now + 60):
+        return
+    seen[:] = (seen + [cmd["req"]])[-16:]
+    if cmd["action"] == "heat_mode":
+        mode = cmd["params"]["mode"]
+    res = {"v": 1, "req": cmd["req"], "ok": True, "text": f"Mode: {mode}"}
+    c.publish(f"{T}/result", signed(f"{T}/result", res), qos=1)
+    c.publish(f"{T}/state", signed(f"{T}/state", {"v": 1, "mode": mode}), qos=1, retain=True)
+
+c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=DEV)
+c.username_pw_set(DEV, os.environ["MQTT_PASSWORD"])
+c.will_set(f"{T}/status", "offline", qos=1, retain=True)
+c.on_connect, c.on_message = on_connect, on_message
+c.connect(os.environ.get("MQTT_HOST", "192.168.1.10"))
+c.loop_forever()
+```
+
+### ESP32 (Arduino)
+
+The same steps with `PubSubClient` (MQTT), `ArduinoJson` and `mbedtls/md.h`
+(HMAC-SHA256, built into the ESP32 core); the time from `configTime()`:
+
+```cpp
+String sign(const String& topic, const String& body) {
+  uint8_t mac[32];
+  String msg = topic + "\n" + body;
+  mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),
+                  KEY, sizeof(KEY), (const uint8_t*)msg.c_str(), msg.length(), mac);
+  char hex[65];
+  for (int i = 0; i < 32; i++) sprintf(hex + 2 * i, "%02x", mac[i]);
+  return String(hex) + "." + body;
+}
+// connect(DEV, user, pass, "homebot/dev/<id>/status", 1, true, "offline"),
+// then publish status, manifest and state; on cmd: split at the first '.',
+// compare sign(topic, body) in constant time, check exp/ts/req, act, publish result.
+```
+
+## 12. Checklist for a device
+
+- [ ] Last will `offline` on `…/status`, retained; `online` after connecting.
+- [ ] Manifest and state published retained after connecting and when
+      `homebot/bot/status` becomes `online`.
+- [ ] Every message signed; every command verified, with `exp`, `ts` and `req`
+      checked.
+- [ ] One result per accepted command, within 10 s.
+- [ ] The safety of what it drives does not depend on the bot.

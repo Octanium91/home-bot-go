@@ -60,6 +60,10 @@ get the alerts, not the money).
 * **The bot itself.** A set-up wizard of four steps, invitations by one-time
   links, a web panel on the home network for the token and the status,
   `/about` and `/changes` with news after an update.
+* **Devices (planned).** An ESP or a Raspberry Pi registers over MQTT with
+  its states, actions and notifications, and is used from the bot with
+  signed commands: [docs/DEVICES.md](docs/DEVICES.md) is the protocol for
+  firmware.
 
 ## Quick start
 
