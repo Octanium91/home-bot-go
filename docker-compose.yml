@@ -154,7 +154,9 @@ configs:
       pattern write homebot/dev/%u/status
       pattern write homebot/dev/%u/result
       pattern write homebot/dev/%u/notify
+      pattern write homebot/dev/%u/ping
       pattern read homebot/dev/%u/cmd
+      pattern read homebot/dev/%u/pong
       pattern read homebot/home/state
       pattern read homebot/bot/status
 

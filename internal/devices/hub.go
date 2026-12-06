@@ -34,6 +34,8 @@ const (
 	notifyPerMinute = 6
 	// rejectEvery bounds the journal entries of messages refused.
 	rejectEvery = time.Hour
+	// pingEvery bounds the pings of a device the bot answers.
+	pingEvery = 5 * time.Second
 	// sendTimeout bounds the delivery of one notification.
 	sendTimeout = 15 * time.Second
 )
@@ -93,6 +95,10 @@ type device struct {
 	state    map[string]any
 	rejected map[string]time.Time
 	notified []time.Time
+	// problem is the last message refused and why, told in a Pong.
+	problem   string
+	problemAt time.Time
+	pingedAt  time.Time
 }
 
 func (d *device) view() View {
@@ -325,7 +331,7 @@ func (h *Hub) publishHome(ctx context.Context, force bool) {
 // message handles a message on a device's topic.
 func (h *Hub) message(ctx context.Context, topic string, payload []byte) {
 	id, kind, ok := ParseTopic(topic)
-	if !ok || kind == KindCmd {
+	if !ok || kind == KindCmd || kind == KindPong {
 		return
 	}
 	h.mu.Lock()
@@ -388,6 +394,44 @@ func (h *Hub) message(ctx context.Context, topic string, payload []byte) {
 			return
 		}
 		h.notify(ctx, dev, n)
+	case KindPing:
+		var p Ping
+		if json.Unmarshal(body, &p) != nil || p.Req == "" || len(p.Req) > 64 {
+			h.reject(ctx, dev, kind, "format")
+			return
+		}
+		h.pong(ctx, dev, p)
+	default:
+		h.reject(ctx, dev, kind, "unknown kind")
+	}
+}
+
+// pong answers a device's Ping with how the bot sees it, at most one a
+// pingEvery.
+func (h *Hub) pong(ctx context.Context, dev *device, p Ping) {
+	now := h.now()
+	h.mu.Lock()
+	if !dev.pingedAt.IsZero() && now.Sub(dev.pingedAt) < pingEvery {
+		h.mu.Unlock()
+		return
+	}
+	dev.pingedAt = now
+	answer := Pong{V: Version, Req: p.Req, TS: now.Unix(), Registered: dev.m != nil, Online: dev.d.Online}
+	if !dev.d.StateAt.IsZero() {
+		answer.StateAt = dev.d.StateAt.Unix()
+	}
+	if dev.problem != "" && now.Sub(dev.problemAt) < rejectEvery {
+		answer.Problem = dev.problem
+	}
+	id, key := dev.d.DeviceID, dev.key
+	h.mu.Unlock()
+	body, err := json.Marshal(answer)
+	if err != nil {
+		return
+	}
+	topic := Topic(id, KindPong)
+	if err := h.publish(topic, false, Sign(key, topic, body)); err != nil && !errors.Is(err, ErrNotConnected) {
+		h.log.Warn("devices: answer a ping", "device", id, "err", err)
 	}
 }
 
@@ -395,6 +439,7 @@ func (h *Hub) message(ctx context.Context, topic string, payload []byte) {
 func (h *Hub) reject(ctx context.Context, dev *device, kind, why string) {
 	now := h.now()
 	h.mu.Lock()
+	dev.problem, dev.problemAt = Clean(kind+": "+why, MaxText), now
 	last := dev.rejected[kind]
 	if now.Sub(last) < rejectEvery {
 		h.mu.Unlock()
@@ -739,6 +784,39 @@ func (h *Hub) Act(ctx context.Context, actor *domain.User, homeID, id int64, act
 	if !view.Online {
 		return Result{}, ErrOffline
 	}
+	r, _, err := h.command(ctx, dev, view.DeviceID, key, actor, action, values, domain.EntryDeviceAction)
+	return r, err
+}
+
+// Check is the test of a device: ActionPing as a command, and the time
+// the answer took. Any answer means the device is alive and has its key
+// (firmware that does not know the check answers ok: false). The owner
+// and helpers may check, also a device the bot thinks offline or that
+// has not registered yet.
+func (h *Hub) Check(ctx context.Context, actor *domain.User, homeID, id int64) (Result, time.Duration, error) {
+	if actor.Role != domain.RoleSuperuser && actor.Role != domain.RoleAdmin {
+		return Result{}, 0, ErrNotAllowed
+	}
+	h.mu.Lock()
+	dev := h.find(homeID, id)
+	var (
+		deviceID string
+		key      []byte
+	)
+	if dev != nil {
+		deviceID, key = dev.d.DeviceID, dev.key
+	}
+	h.mu.Unlock()
+	if dev == nil {
+		return Result{}, 0, domain.ErrNotFound
+	}
+	return h.command(ctx, dev, deviceID, key, actor, ActionPing, map[string]any{}, domain.EntryDeviceChecked)
+}
+
+// command signs and sends a command, waits for its result and journals it
+// as typ. It is never repeated.
+func (h *Hub) command(ctx context.Context, dev *device, deviceID string, key []byte, actor *domain.User,
+	action string, values map[string]any, typ string) (Result, time.Duration, error) {
 	now := h.now()
 	by := "helper"
 	if actor.Role == domain.RoleSuperuser {
@@ -747,11 +825,11 @@ func (h *Hub) Act(ctx context.Context, actor *domain.User, homeID, id int64, act
 	cmd := Command{V: Version, Req: h.newReq(), Action: action, Params: values, TS: now.Unix(), Exp: now.Add(commandTTL).Unix(), By: by}
 	body, err := json.Marshal(cmd)
 	if err != nil {
-		return Result{}, err
+		return Result{}, 0, err
 	}
 	ch := make(chan Result, 1)
 	h.mu.Lock()
-	h.waiters[cmd.Req] = waiter{device: view.DeviceID, ch: ch}
+	h.waiters[cmd.Req] = waiter{device: deviceID, ch: ch}
 	h.mu.Unlock()
 	defer func() {
 		h.mu.Lock()
@@ -759,25 +837,30 @@ func (h *Hub) Act(ctx context.Context, actor *domain.User, homeID, id int64, act
 		h.mu.Unlock()
 	}()
 	details := map[string]any{"action": action, "params": values, "req": cmd.Req}
-	topic := Topic(view.DeviceID, KindCmd)
+	if typ == domain.EntryDeviceChecked {
+		details = map[string]any{"req": cmd.Req}
+	}
+	topic := Topic(deviceID, KindCmd)
+	sent := time.Now()
 	if err := h.publish(topic, false, Sign(key, topic, body)); err != nil {
 		details["error"] = err.Error()
-		h.record(ctx, dev, domain.EntryDeviceAction, details)
-		return Result{}, err
+		h.record(ctx, dev, typ, details)
+		return Result{}, 0, err
 	}
 	t := time.NewTimer(h.resultTimeout)
 	defer t.Stop()
 	select {
 	case r := <-ch:
-		details["ok"], details["text"] = r.OK, r.Text
-		h.record(ctx, dev, domain.EntryDeviceAction, details)
-		return r, nil
+		took := time.Since(sent)
+		details["ok"], details["text"], details["ms"] = r.OK, r.Text, took.Milliseconds()
+		h.record(ctx, dev, typ, details)
+		return r, took, nil
 	case <-t.C:
 	case <-ctx.Done():
 	}
 	details["error"] = "no answer"
-	h.record(ctx, dev, domain.EntryDeviceAction, details)
-	return Result{}, ErrNoAnswer
+	h.record(ctx, dev, typ, details)
+	return Result{}, 0, ErrNoAnswer
 }
 
 // sameManifest reports whether two manifests say the same.

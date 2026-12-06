@@ -50,7 +50,16 @@ const (
 	KindCmd      = "cmd"
 	KindResult   = "result"
 	KindNotify   = "notify"
+	// KindPing is a device asking the bot how it sees it; the bot answers
+	// on KindPong.
+	KindPing = "ping"
+	KindPong = "pong"
 )
+
+// ActionPing is the check the bot sends as a command: any answer means
+// the device is alive. Ids of a manifest cannot start with "_", so it is
+// never one of the device's own actions.
+const ActionPing = "_ping"
 
 // The payloads of the status topics.
 const (
@@ -89,7 +98,7 @@ const (
 
 var (
 	idPattern  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$`)
-	defPattern = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
+	defPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_]{0,31}$`)
 )
 
 // ValidID reports whether id can be a device id: [a-z0-9-], 3 to 32
@@ -261,7 +270,7 @@ func checkIDs[T any](what string, defs []T, id func(T) string) error {
 	for _, d := range defs {
 		i := id(d)
 		if !defPattern.MatchString(i) {
-			return badManifest("%s id %q: [a-z0-9_], up to 32", what, i)
+			return badManifest("%s id %q: [a-z0-9_], up to 32, not starting with _", what, i)
 		}
 		if seen[i] {
 			return badManifest("%s id %q twice", what, i)
@@ -285,11 +294,32 @@ func checkValues(what string, values []string) error {
 	return nil
 }
 
+// checkTexts checks the translations of a definition: names and titles
+// as long as titles may be, values as long as values may be.
+func checkTexts(what string, texts map[string]Texts) error {
+	for lang, t := range texts {
+		for _, s := range []string{t.Name, t.Title} {
+			if utf8.RuneCountInString(s) > maxTitle {
+				return badManifest("%s: the %s translation longer than %d characters", what, lang, maxTitle)
+			}
+		}
+		for _, v := range t.Values {
+			if utf8.RuneCountInString(v) > maxValue {
+				return badManifest("%s: the %s translation of a value longer than %d characters", what, lang, maxValue)
+			}
+		}
+	}
+	return nil
+}
+
 func (m *Manifest) check() error {
 	if m.V != Version {
 		return badManifest("version %d, the bot speaks %d", m.V, Version)
 	}
 	if err := checkTitle("name", m.Name); err != nil {
+		return err
+	}
+	if err := checkTexts("name", m.I18n); err != nil {
 		return err
 	}
 	if err := checkIDs("states", m.States, func(d StateDef) string { return d.ID }); err != nil {
@@ -305,6 +335,9 @@ func (m *Manifest) check() error {
 		if err := checkTitle("state "+s.ID, s.Title); err != nil {
 			return err
 		}
+		if err := checkTexts("state "+s.ID, s.I18n); err != nil {
+			return err
+		}
 		switch s.Type {
 		case TypeNumber, TypeBool, TypeText:
 		case TypeEnum:
@@ -318,6 +351,9 @@ func (m *Manifest) check() error {
 	for i := range m.Actions {
 		a := &m.Actions[i]
 		if err := checkTitle("action "+a.ID, a.Title); err != nil {
+			return err
+		}
+		if err := checkTexts("action "+a.ID, a.I18n); err != nil {
 			return err
 		}
 		if err := checkIDs("params of "+a.ID, a.Params, func(p Param) string { return p.ID }); err != nil {
@@ -336,6 +372,9 @@ func (m *Manifest) check() error {
 		if err := checkTitle("notification "+n.ID, n.Title); err != nil {
 			return err
 		}
+		if err := checkTexts("notification "+n.ID, n.I18n); err != nil {
+			return err
+		}
 		if n.Level != LevelInfo && n.Level != LevelImportant {
 			return badManifest("notification %s: level %q", n.ID, n.Level)
 		}
@@ -349,6 +388,9 @@ func (p *Param) check(action string) error {
 		if err := checkTitle(what, p.Title); err != nil {
 			return err
 		}
+	}
+	if err := checkTexts(what, p.I18n); err != nil {
+		return err
 	}
 	switch p.Type {
 	case TypeBool:
@@ -551,6 +593,31 @@ type Result struct {
 	Req  string `json:"req"`
 	OK   bool   `json:"ok"`
 	Text string `json:"text,omitempty"`
+}
+
+// Ping is a device asking the bot how it sees it (KindPing).
+type Ping struct {
+	V   int    `json:"v"`
+	Req string `json:"req"`
+}
+
+// Pong is the bot's answer to a Ping (KindPong): the device as the bot
+// sees it.
+type Pong struct {
+	V   int    `json:"v"`
+	Req string `json:"req"`
+	// TS is the bot's time (unix seconds): a device without a clock of its
+	// own may take it.
+	TS int64 `json:"ts"`
+	// Registered: the bot has a manifest of the device it took.
+	Registered bool `json:"registered"`
+	// Online is the status the bot has of it.
+	Online bool `json:"online"`
+	// StateAt is when the bot last took its state (unix seconds; 0: never).
+	StateAt int64 `json:"state_at,omitempty"`
+	// Problem is the last message of the device the bot refused within the
+	// hour, and why ("manifest: ..."), so the device can tell it in its log.
+	Problem string `json:"problem,omitempty"`
 }
 
 // Notification is a notification of a device.

@@ -112,6 +112,26 @@ func TestMQTTIntegration(t *testing.T) {
 		t.Fatalf("Act = %+v, %v", res, err)
 	}
 
+	// The test from the bot: the device answers it like any command.
+	if res, _, err := hub.Check(ctx, &domain.User{Role: domain.RoleAdmin}, 1, v.ID); err != nil || res.Text != "pulsed" {
+		t.Errorf("Check = %+v, %v", res, err)
+	}
+
+	// The device asks how the bot sees it.
+	pongs := make(chan []byte, 2)
+	dev.Subscribe(Topic(id, KindPong), 1, func(_ mqtt.Client, m mqtt.Message) { pongs <- m.Payload() }).Wait()
+	pub(KindPing, false, []byte(`{"v":1,"req":"p1"}`))
+	select {
+	case b := <-pongs:
+		body, ok := Open(key, Topic(id, KindPong), b)
+		var p Pong
+		if !ok || json.Unmarshal(body, &p) != nil || p.Req != "p1" || !p.Registered || !p.Online || p.StateAt == 0 {
+			t.Errorf("pong %s (signed %v)", b, ok)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("no pong")
+	}
+
 	// The ACL: the device may not write another device's state, nor the
 	// state of the home. Mosquitto drops such a publish quietly.
 	forged := Topic("gate-9", KindState)

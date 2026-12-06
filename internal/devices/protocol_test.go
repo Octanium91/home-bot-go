@@ -145,20 +145,24 @@ func TestParseManifest(t *testing.T) {
 
 func TestParseManifestRefuses(t *testing.T) {
 	cases := map[string]string{
-		"not json":         `{`,
-		"another version":  `{"v": 2, "name": "X"}`,
-		"no name":          `{"v": 1}`,
-		"a bad state id":   `{"v": 1, "name": "X", "states": [{"id": "Door", "title": "D", "type": "bool"}]}`,
-		"a state twice":    `{"v": 1, "name": "X", "states": [{"id": "d", "title": "D", "type": "bool"}, {"id": "d", "title": "D", "type": "bool"}]}`,
-		"a state type":     `{"v": 1, "name": "X", "states": [{"id": "d", "title": "D", "type": "colour"}]}`,
-		"an enum, no list": `{"v": 1, "name": "X", "states": [{"id": "d", "title": "D", "type": "enum"}]}`,
-		"no action title":  `{"v": 1, "name": "X", "actions": [{"id": "a"}]}`,
-		"a number, no max": `{"v": 1, "name": "X", "actions": [{"id": "a", "title": "A", "params": [{"id": "n", "type": "number", "min": 0, "step": 1}]}]}`,
-		"a zero step":      `{"v": 1, "name": "X", "actions": [{"id": "a", "title": "A", "params": [{"id": "n", "type": "number", "min": 0, "max": 1, "step": 0}]}]}`,
-		"a long max_len":   `{"v": 1, "name": "X", "actions": [{"id": "a", "title": "A", "params": [{"id": "t", "type": "text", "max_len": 201}]}]}`,
-		"five params":      `{"v": 1, "name": "X", "actions": [{"id": "a", "title": "A", "params": [{"id": "a", "type": "bool"}, {"id": "b", "type": "bool"}, {"id": "c", "type": "bool"}, {"id": "d", "type": "bool"}, {"id": "e", "type": "bool"}]}]}`,
-		"a level":          `{"v": 1, "name": "X", "notifications": [{"id": "n", "title": "N", "level": "urgent"}]}`,
-		"too big":          `{"v": 1, "name": "` + strings.Repeat("x", MaxManifestBytes) + `"}`,
+		"not json":                       `{`,
+		"another version":                `{"v": 2, "name": "X"}`,
+		"no name":                        `{"v": 1}`,
+		"a bad state id":                 `{"v": 1, "name": "X", "states": [{"id": "Door", "title": "D", "type": "bool"}]}`,
+		"a state twice":                  `{"v": 1, "name": "X", "states": [{"id": "d", "title": "D", "type": "bool"}, {"id": "d", "title": "D", "type": "bool"}]}`,
+		"a state type":                   `{"v": 1, "name": "X", "states": [{"id": "d", "title": "D", "type": "colour"}]}`,
+		"an enum, no list":               `{"v": 1, "name": "X", "states": [{"id": "d", "title": "D", "type": "enum"}]}`,
+		"no action title":                `{"v": 1, "name": "X", "actions": [{"id": "a"}]}`,
+		"a number, no max":               `{"v": 1, "name": "X", "actions": [{"id": "a", "title": "A", "params": [{"id": "n", "type": "number", "min": 0, "step": 1}]}]}`,
+		"a zero step":                    `{"v": 1, "name": "X", "actions": [{"id": "a", "title": "A", "params": [{"id": "n", "type": "number", "min": 0, "max": 1, "step": 0}]}]}`,
+		"a long max_len":                 `{"v": 1, "name": "X", "actions": [{"id": "a", "title": "A", "params": [{"id": "t", "type": "text", "max_len": 201}]}]}`,
+		"five params":                    `{"v": 1, "name": "X", "actions": [{"id": "a", "title": "A", "params": [{"id": "a", "type": "bool"}, {"id": "b", "type": "bool"}, {"id": "c", "type": "bool"}, {"id": "d", "type": "bool"}, {"id": "e", "type": "bool"}]}]}`,
+		"a level":                        `{"v": 1, "name": "X", "notifications": [{"id": "n", "title": "N", "level": "urgent"}]}`,
+		"too big":                        `{"v": 1, "name": "` + strings.Repeat("x", MaxManifestBytes) + `"}`,
+		"a reserved id":                  `{"v": 1, "name": "X", "actions": [{"id": "_ping", "title": "Ping"}]}`,
+		"a long translation":             `{"v": 1, "name": "X", "i18n": {"uk": {"name": "` + strings.Repeat("я", 65) + `"}}}`,
+		"a long param title translation": `{"v": 1, "name": "X", "actions": [{"id": "a", "title": "A", "params": [{"id": "b", "type": "bool", "i18n": {"ru": {"title": "` + strings.Repeat("я", 65) + `"}}}]}]}`,
+		"a long value translation":       `{"v": 1, "name": "X", "states": [{"id": "d", "title": "D", "type": "enum", "values": ["a"], "i18n": {"uk": {"values": {"a": "` + strings.Repeat("я", 33) + `"}}}}]}`,
 	}
 	for name, body := range cases {
 		if _, err := ParseManifest([]byte(body)); !errors.Is(err, ErrManifest) {

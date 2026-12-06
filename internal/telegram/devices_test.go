@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Octanium91/home-bot-go/internal/devices"
 	"github.com/Octanium91/home-bot-go/internal/domain"
@@ -98,6 +99,13 @@ func (h *fakeHub) Act(_ context.Context, actor *domain.User, homeID, id int64, a
 	defer h.mu.Unlock()
 	h.acts = append(h.acts, fakeAct{actor.Role, id, action, params})
 	return h.result, h.actErr
+}
+
+func (h *fakeHub) Check(_ context.Context, actor *domain.User, _, id int64) (devices.Result, time.Duration, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.acts = append(h.acts, fakeAct{actor.Role, id, devices.ActionPing, nil})
+	return devices.Result{OK: true, Text: "uptime 3 d"}, 120 * time.Millisecond, h.actErr
 }
 
 func (h *fakeHub) lastAct(t *testing.T) fakeAct {
@@ -427,5 +435,36 @@ func TestDevicesHelper(t *testing.T) {
 	tb.tap(t, olga, card.messageID, send)
 	if n := len(h.acts); n != 1 {
 		t.Errorf("%d actions sent", n)
+	}
+}
+
+func TestDevicesCheck(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	h := withDevices(t, tb)
+	tb.text(t, "/devices")
+	tb.press(t, tb.api.last().messageID, domain.CBDevice+"1")
+	card := tb.api.last()
+	if !card.hasButton(cbDevices + "t:1") {
+		t.Fatalf("no check button: %v", card.inlineData())
+	}
+	tb.press(t, card.messageID, cbDevices+"t:1")
+	got := tb.expectLast(t, "🩺 The device answers: 120 ms\nuptime 3 d\n\n📡 Gate")
+	if !got.hasButton(cbDevices + "t:1") {
+		t.Errorf("the card after the check: %v", got.inlineData())
+	}
+	if a := h.lastAct(t); a.action != devices.ActionPing {
+		t.Errorf("act = %+v", a)
+	}
+	h.actErr = devices.ErrNoAnswer
+	tb.press(t, card.messageID, cbDevices+"t:1")
+	tb.expectLast(t, "No answer in 10 s")
+
+	// A viewer has no check.
+	tb.join(t, olga, tb.invite(t, domain.RoleObserver))
+	tb.send(t, olga, "/devices")
+	tb.tap(t, olga, tb.lastTo(t, olga.id).messageID, domain.CBDevice+"1")
+	if tb.lastTo(t, olga.id).hasButton(cbDevices + "t:1") {
+		t.Error("a viewer may check")
 	}
 }

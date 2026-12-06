@@ -37,7 +37,7 @@ off" as an action, and notifies "Heating on from the battery until 06:00".
 1. **The broker.** Start the `mqtt` service of the compose file (see
    [INSTALL.md](INSTALL.md#devices-mqtt)) or use your own. Create a user for
    the bot and a user per device, named like the device
-   (`mosquitto_passwd`). The ACL (§9) lets a device write only its own topics.
+   (`mosquitto_passwd`). The ACL (§10) lets a device write only its own topics.
 2. **The bot.** ⚙️ Settings → 🧰 More → 📡 Devices → 🔌 Broker → ✏️ Set the
    address, one line with the bot's login:
    `mqtt://homebot:password@192.168.1.10:1883` (`mqtts://` for TLS, port 8883
@@ -69,7 +69,9 @@ Everything lives under `homebot/`. `<id>` is the device id.
 | `homebot/dev/<id>/cmd` | bot | **never** | a command (§6) |
 | `homebot/dev/<id>/result` | device | no | the answer to a command (§6) |
 | `homebot/dev/<id>/notify` | device | no | a notification (§8) |
-| `homebot/home/state` | bot | yes | the state of the home (§10) |
+| `homebot/dev/<id>/ping` | device | no | the device asks how the bot sees it (§9) |
+| `homebot/dev/<id>/pong` | bot | no | the answer to a ping (§9) |
+| `homebot/home/state` | bot | yes | the state of the home (§11) |
 | `homebot/bot/status` | bot (and its last will) | yes | `online` / `offline` |
 
 A device sets its **last will** to `offline` on `homebot/dev/<id>/status`
@@ -110,9 +112,10 @@ the device publishes its manifest and state again.
 }
 ```
 
-* `id`s are `[a-z0-9_]`, up to 32 characters, unique within their list.
-* `title`s are in English; `i18n` may carry `uk` and `ru` translations of
-  `name` and `title`. Values of an `enum` are shown as they are, or translated
+* `id`s are `[a-z0-9_]`, up to 32 characters, not starting with `_` (kept for
+  the bot, §9), unique within their list.
+* `title`s are in English, 1 to 64 characters; `i18n` may carry `uk` and `ru`
+  translations of `name` and `title`, up to 64 characters, values up to 32. Values of an `enum` are shown as they are, or translated
   through `i18n.<lang>.values` (`{"open": "відчинено"}`).
 * State `type`: `number` (with an optional `unit`), `bool`, `enum`, `text`
   (up to 200 characters).
@@ -153,7 +156,7 @@ The bot sends to `homebot/dev/<id>/cmd` (QoS 1, never retained):
 * `req`: a random id of the request; `ts`: when it was sent and `exp`: until
   when it is valid (unix seconds); `by`: the role of the person who pressed,
   `owner` or `helper`.
-* The device **ignores** a command whose signature (§9) does not match, whose
+* The device **ignores** a command whose signature (§10) does not match, whose
   `exp` has passed or which is more than 60 s in the future, and a `req` it has
   already seen (keep the last 16).
 
@@ -166,7 +169,8 @@ The device answers on `homebot/dev/<id>/result` (QoS 1):
 `ok: false` with a `text` tells why not ("The door is blocked"). The bot shows
 the answer with the device's card and journals it with who pressed. Without an
 answer in 10 s the bot says the device did not answer in time and does **not**
-repeat the command. A device that is offline gets no command at all. The device publishes its new state as usual after it.
+repeat the command. A device that is offline gets no action at all (only the
+check of §9). The device publishes its new state as usual after it.
 
 A device must not do anything dangerous because a command repeats or arrives
 late: keep the safety on the device (a pulse is a pulse, the motor stops on
@@ -192,7 +196,52 @@ characters) is added below its title. The bot sends it to the people whose
 alert level takes it, records it in the journal, and keeps at most 6 per device
 per minute. Text from a device is shown as plain text, never as markup.
 
-## 9. Security
+## 9. Health check
+
+Both sides can check the other at any time.
+
+**From the bot.** 🩺 Check in the device's card (the owner and helpers) sends
+an ordinary command with the reserved action `_ping`, no params:
+
+```json
+{"v": 1, "req": "1c0ffee5", "action": "_ping", "params": {}, "ts": 1765100000, "exp": 1765100030, "by": "owner"}
+```
+
+The device answers it like any command, `ok: true` and a short `text` about
+itself if it likes (`"uptime 3 d, Wi-Fi -61 dBm"`). The bot shows how long the
+answer took and the text, and journals the check. Any answer counts: firmware
+that does not know `_ping` and answers `ok: false` is alive too. No answer in
+10 s means the device is off, has no connection to the broker, or has another
+key. The check is sent also when the bot thinks the device is offline, and
+before it registered: it is the way to try out new firmware.
+
+**From the device.** The device publishes on `homebot/dev/<id>/ping` (signed,
+QoS 1, not retained):
+
+```json
+{"v": 1, "req": "a1"}
+```
+
+The bot answers on `homebot/dev/<id>/pong` (signed with the same key, not
+retained) with the device as it sees it:
+
+```json
+{"v": 1, "req": "a1", "ts": 1765100000, "registered": true, "online": true,
+ "state_at": 1765099990, "problem": "manifest: devices: bad manifest: state d: type \"colour\""}
+```
+
+* `registered`: the bot took a manifest of the device; `online`: the status it
+  has of it; `state_at`: when it last took its state (left out: never).
+* `problem`: the last message of the device the bot refused within the hour,
+  and why. Left out when there is none.
+* `ts` is the bot's time, for a device without a clock of its own.
+* An answer means the bot runs, takes the device's messages and has its key.
+  No answer in a few seconds: the bot is down (see `homebot/bot/status`), the
+  device has another key, or it is not added in the bot.
+* The bot answers at most one ping per device every 5 seconds. Once a minute
+  or once after connecting is plenty.
+
+## 10. Security
 
 The broker keeps strangers out, the signature keeps out anybody who got into
 the broker, and the bot decides who may press what.
@@ -209,7 +258,9 @@ topic write homebot/dev/gate-1/state
 topic write homebot/dev/gate-1/status
 topic write homebot/dev/gate-1/result
 topic write homebot/dev/gate-1/notify
+topic write homebot/dev/gate-1/ping
 topic read  homebot/dev/gate-1/cmd
+topic read  homebot/dev/gate-1/pong
 topic read  homebot/home/state
 topic read  homebot/bot/status
 ```
@@ -219,8 +270,8 @@ and the ACL are the minimum; TLS (port 8883) is better where the device
 supports it (ESP32 does, ESP8266 hardly). Keep the devices in a separate Wi-Fi
 or VLAN if you can.
 
-**The signature.** Every message on `manifest`, `state`, `cmd`, `result` and
-`notify` is sent as:
+**The signature.** Every message on `manifest`, `state`, `cmd`, `result`,
+`notify`, `ping` and `pong` is sent as:
 
 ```
 <signature>.<json>
@@ -240,7 +291,7 @@ last will itself.
 once). Removing the device in the bot forgets its key and clears its retained
 topics.
 
-## 10. The state of the home
+## 11. The state of the home
 
 The bot publishes on `homebot/home/state` (retained; it looks every 30
 seconds and publishes when something changed, at least every 5 minutes, and
@@ -261,7 +312,7 @@ trust it through the ACL (only the bot may write it).
 when the home has a city, asked once an hour. The power fields are of the
 first inverter that answers; fields the bot does not know are left out.
 
-## 11. Examples
+## 12. Examples
 
 ### Raspberry Pi (Python, `paho-mqtt`)
 
@@ -295,13 +346,19 @@ def publish_all(c):
     c.publish(f"{T}/state", signed(f"{T}/state", {"v": 1, "mode": mode}), qos=1, retain=True)
 
 def on_connect(c, *_):
-    c.subscribe([(f"{T}/cmd", 1), ("homebot/bot/status", 1), ("homebot/home/state", 1)])
+    c.subscribe([(f"{T}/cmd", 1), (f"{T}/pong", 1), ("homebot/bot/status", 1), ("homebot/home/state", 1)])
     publish_all(c)
+    c.publish(f"{T}/ping", signed(f"{T}/ping", {"v": 1, "req": "hello"}), qos=1)
 
 def on_message(c, _, m):
     global mode
     if m.topic == "homebot/bot/status" and m.payload == b"online":
         return publish_all(c)
+    if m.topic == f"{T}/pong":
+        pong = verified(m.topic, m.payload)
+        if pong and pong.get("problem"):
+            print("the bot refused a message:", pong["problem"])
+        return
     if m.topic != f"{T}/cmd":
         return  # homebot/home/state: decide by it here
     cmd = verified(m.topic, m.payload)
@@ -309,6 +366,9 @@ def on_message(c, _, m):
     if not cmd or cmd["req"] in seen or not (now <= cmd["exp"] and cmd["ts"] <= now + 60):
         return
     seen[:] = (seen + [cmd["req"]])[-16:]
+    if cmd["action"] == "_ping":  # 🩺 Check in the bot
+        res = {"v": 1, "req": cmd["req"], "ok": True, "text": f"Mode: {mode}"}
+        return c.publish(f"{T}/result", signed(f"{T}/result", res), qos=1)
     if cmd["action"] == "heat_mode":
         mode = cmd["params"]["mode"]
     res = {"v": 1, "req": cmd["req"], "ok": True, "text": f"Mode: {mode}"}
@@ -343,12 +403,13 @@ String sign(const String& topic, const String& body) {
 // compare sign(topic, body) in constant time, check exp/ts/req, act, publish result.
 ```
 
-## 12. Checklist for a device
+## 13. Checklist for a device
 
 - [ ] Last will `offline` on `…/status`, retained; `online` after connecting.
 - [ ] Manifest and state published retained after connecting and when
       `homebot/bot/status` becomes `online`.
 - [ ] Every message signed; every command verified, with `exp`, `ts` and `req`
       checked.
-- [ ] One result per accepted command, within 10 s.
+- [ ] One result per accepted command, within 10 s, `_ping` included.
+- [ ] Optionally: a `ping` after connecting, its `problem` in the log.
 - [ ] The safety of what it drives does not depend on the bot.

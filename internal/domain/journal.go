@@ -70,6 +70,7 @@ const (
 	EntryDeviceOnline     = "device_online"
 	EntryDeviceOffline    = "device_offline"
 	EntryDeviceAction     = "device_action"
+	EntryDeviceChecked    = "device_checked"
 	EntryDeviceNotified   = "device_notified"
 	EntryDeviceRejected   = "device_rejected"
 )

@@ -55,5 +55,9 @@
   "devices.btn_broker_off_yes": "🚫 Yes, switch off",
   "devices.prompt_broker": "Send the address of the broker with the bot's login: mqtt://homebot:password@host:1883 (mqtts:// for TLS). The message is deleted at once.",
   "devices.broker_saved": "✅ Saved. The bot restarts to apply it.",
-  "devices.notify": "📡 {{.Device}}: {{.Title}}"
+  "devices.notify": "📡 {{.Device}}: {{.Title}}",
+  "devices.btn_check": "🩺 Check",
+  "devices.checking": "🩺 Checking {{.Device}}…",
+  "devices.check_ok": "🩺 The device answers: {{.MS}} ms",
+  "devices.check_none": "🩺 No answer in 10 s: the device is off, has no connection to the broker, or has another key."
 }

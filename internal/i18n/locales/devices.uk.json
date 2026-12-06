@@ -55,5 +55,9 @@
   "devices.btn_broker_off_yes": "🚫 Так, вимкнути",
   "devices.prompt_broker": "Надішліть адресу брокера з логіном бота: mqtt://homebot:пароль@хост:1883 (mqtts:// для TLS). Повідомлення одразу видаляється.",
   "devices.broker_saved": "✅ Збережено. Бот перезапускається, щоб це застосувати.",
-  "devices.notify": "📡 {{.Device}}: {{.Title}}"
+  "devices.notify": "📡 {{.Device}}: {{.Title}}",
+  "devices.btn_check": "🩺 Перевірити",
+  "devices.checking": "🩺 Перевіряю {{.Device}}…",
+  "devices.check_ok": "🩺 Пристрій відповідає: {{.MS}} мс",
+  "devices.check_none": "🩺 Немає відповіді за 10 с: пристрій вимкнено, він не з'єднаний з брокером або має інший ключ."
 }
