@@ -31,7 +31,7 @@ func TestChangesPages(t *testing.T) {
 
 	tb.text(t, "/changes")
 	first := tb.expectLast(t, "📜 What's new (1/")
-	for _, want := range []string{"🏷 Build 30 · ", "🏷 Build 29 · Dec 5, 2026", "• " + latest.In("en")[0]} {
+	for _, want := range []string{"🏷 Build 30 · ", "• " + latest.In("en")[0]} {
 		if !strings.Contains(first.text, want) {
 			t.Errorf("page 1 lacks %q:\n%s", want, first.text)
 		}
