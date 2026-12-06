@@ -64,6 +64,9 @@ get the alerts, not the money).
   states, actions and notifications, and is used from the bot (`/devices`)
   with signed commands; the owner chooses which actions helpers may use, and
   a 🩺 check (both ways) tells whether the device and the bot hear each other.
+  ⏰ Schedules send an action every chosen weekday or once and report the
+  result; a time missed while the bot or the device was down is never sent
+  late.
   [docs/DEVICES.md](docs/DEVICES.md) is the protocol for firmware, the
   compose file has an optional Mosquitto broker.
 

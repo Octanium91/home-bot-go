@@ -10,6 +10,9 @@ Raspberry Pi, anything that speaks MQTT) through one small protocol:
 * the bot shows the device in 📡 **Devices**: its states, a button per action;
 * a person presses an action, the bot sends a **signed command**, the device
   does it and answers with a **result**;
+* a person may **schedule** an action: every chosen weekday or once, at a
+  time of the home; the bot sends the same command then and reports the
+  result;
 * the device sends **notifications**, delivered like the inverter's alerts;
 * the bot publishes the **state of the home** (power, battery, solar, the
   weather tomorrow) for devices that want to decide something by it.
@@ -184,6 +187,28 @@ its limits, a heater has its own thermostat).
   event journal.
 * The assistant may show the states; when asked to do an action it only
   offers the button, the person presses it.
+
+### Scheduled actions
+
+In ⏰ Schedules of a device a person sets an action to run every chosen
+weekday or once, at a time of the home. The bot sends the very same command
+then, with `by` the role of the schedule's author, and checks everything a
+press checks: the action is still in the manifest, the params still fit, the
+author may still use it. A schedule that can no longer run is paused and the
+author and the owner are told.
+
+* An occurrence goes out at most 5 minutes late (2 for an action with
+  `confirm`); one that could not (the bot was down, the device or the broker
+  was offline) is reported as missed and **never sent late**. A gate must
+  not open hours after it was meant to.
+* It goes out at most once: the bot records it before sending. If the bot
+  stops in between, the result is reported as unknown and nothing is sent
+  again.
+* The bot runs schedules only on a wall clock Telegram's time confirms.
+* **Conditions belong on the device.** "Water at 06:00 unless it rained" is
+  a schedule at 06:00 and a device that answers
+  `{"ok": false, "text": "Skipped: it rained 4 mm"}` when it did. The author
+  gets the text with the result.
 
 ## 8. Notifications
 

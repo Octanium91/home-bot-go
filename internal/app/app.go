@@ -433,6 +433,8 @@ func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *p
 	if err := hub.Load(ctx); err != nil {
 		return last, fmt.Errorf("load the devices: %w", err)
 	}
+	// Their schedules run on a wall clock Telegram confirmed.
+	schedules := devices.NewSchedules(repos, hub, tr, serverTime, logger)
 	bot, err := telegram.New(cfg, telegram.Deps{
 		Repos:         repos,
 		Translator:    tr,
@@ -461,7 +463,8 @@ func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *p
 			default:
 			}
 		},
-		Devices: hub,
+		Devices:   hub,
+		Schedules: schedules,
 		SaveBroker: func(ctx context.Context, address string) error {
 			return saveBroker(ctx, secrets, r.box, address)
 		},
@@ -474,6 +477,7 @@ func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *p
 	// The bot is the notification channel for background workers.
 	mon.SetNotifier(bot)
 	hub.SetNotifier(bot)
+	schedules.SetNotifier(bot)
 	// The web panel shows how it is doing.
 	r.show(web.PhaseRunning, func(ctx context.Context) web.Live {
 		l := web.Live{DatabaseOK: pool.Ping(ctx) == nil}
@@ -509,6 +513,7 @@ func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *p
 	g.Go(func() error { return mon.Run(gctx) })
 	g.Go(func() error { return sched.Run(gctx) })
 	g.Go(func() error { return hub.Run(gctx) })
+	g.Go(func() error { return schedules.Run(gctx) })
 	g.Go(func() error { return journal.NewPruner(repos.Journal, serverTime, logger).Run(gctx) })
 	g.Go(func() error {
 		select {

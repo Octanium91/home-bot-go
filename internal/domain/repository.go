@@ -337,6 +337,8 @@ type Repositories struct {
 	Items ItemRepository
 	// Devices are the devices talking over MQTT (internal/devices).
 	Devices DeviceRepository
+	// DeviceSchedules run actions of the devices at set times.
+	DeviceSchedules DeviceScheduleRepository
 }
 
 // AssistantLogRepository is the log of the assistant (assistant_log.go).
@@ -387,4 +389,6 @@ const (
 	CBInverterStatus = "inv:status:"
 	// CBDevice + id: open the card of a device (internal/devices).
 	CBDevice = "dev:c:"
+	// CBSchedule + id: open the card of a schedule of a device.
+	CBSchedule = "sch:c:"
 )

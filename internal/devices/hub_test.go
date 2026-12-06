@@ -134,6 +134,15 @@ func (u *memUsers) Members(context.Context, int64, bool) ([]*domain.User, error)
 	return u.people, nil
 }
 
+func (u *memUsers) GetByID(_ context.Context, id int64) (*domain.User, error) {
+	for _, p := range u.people {
+		if p.ID == id {
+			return p, nil
+		}
+	}
+	return nil, domain.ErrNotFound
+}
+
 // sent is a message a notifier sent.
 type sent struct {
 	chat    int64
@@ -224,6 +233,8 @@ const homeID = 1
 
 type rig struct {
 	hub      *Hub
+	repos    *domain.Repositories
+	tr       *i18n.Translator
 	broker   *fakeBroker
 	devs     *memDevices
 	journal  *memJournal
@@ -255,6 +266,7 @@ func newRig(t *testing.T) *rig {
 	}
 	repos := &domain.Repositories{Devices: r.devs, Journal: r.journal,
 		Users: &memUsers{people: []*domain.User{r.owner, r.helper, r.viewer}}}
+	r.repos, r.tr = repos, tr
 	grid := true
 	home := func(context.Context) *HomeState { return &HomeState{Grid: &grid} }
 	r.hub = New(repos, tr, &Broker{Server: "tcp://x:1883", Host: "x:1883", User: "homebot"}, r.broker.dial, home, nil)

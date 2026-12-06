@@ -77,6 +77,9 @@ type pendingAction struct {
 	action                string
 	params                map[string]any
 	at                    time.Time
+	// sched, when set, makes it a schedule (schedules.go): once the params
+	// are in, it asks when instead of sending.
+	sched *scheduleDraft
 }
 
 // pendingBox keeps the actions being filled in.
@@ -258,7 +261,11 @@ func (b *Bot) deviceCard(c *call, v *devices.View) (string, *models.InlineKeyboa
 	if c.may(permConfigure) {
 		bottom = append(bottom, btn(b.t(lang, "devices.btn_manage"), cbDevices+"m:"+id))
 	}
-	rows = append(rows, bottom, b.backRow(lang, cbDevices+"list"))
+	rows = append(rows, bottom)
+	if b.deps.Schedules != nil && v.Manifest != nil {
+		rows = append(rows, row(btn(b.t(lang, "devices.sch_btn_list"), cbSchedules+"l:"+id)))
+	}
+	rows = append(rows, b.backRow(lang, cbDevices+"list"))
 	return strings.Join(lines, "\n"), keyboard(rows...)
 }
 
@@ -693,6 +700,10 @@ func (b *Bot) nextParam(ctx context.Context, c *call, token string) bool {
 		b.edit(ctx, c, prompt+"\n"+b.t(lang, hint, data), keyboard(cancel))
 		return true
 	}
+	if p.sched != nil {
+		b.whenScreen(ctx, c, token)
+		return false
+	}
 	if def.Confirm {
 		lines := []string{head}
 		for i := range def.Params {
@@ -876,7 +887,7 @@ func (b *Bot) stDeviceParam(ctx context.Context, c *call, s *fsm.Session, ev fsm
 
 // cancelInput ends a param being typed, if any.
 func (b *Bot) cancelInput(ctx context.Context, c *call) {
-	if s, err := b.fsm.Current(ctx, c.actor.ID); err == nil && s != nil && s.State == stDevParam {
+	if s, err := b.fsm.Current(ctx, c.actor.ID); err == nil && s != nil && (s.State == stDevParam || s.State == stSchTime) {
 		if err := b.fsm.Cancel(ctx, c.actor.ID); err != nil {
 			b.log.Warn("telegram: end a device param", "user", c.actor.ID, "err", err)
 		}
