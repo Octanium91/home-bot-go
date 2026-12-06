@@ -142,6 +142,9 @@ type Deps struct {
 	// SaveBroker stores the address of the devices' MQTT broker (sealed);
 	// "" forgets it. The bot restarts with it.
 	SaveBroker func(ctx context.Context, address string) error
+	// Schedules keeps the schedules of the devices (devices.Schedules);
+	// nil hides ⏰ Schedules.
+	Schedules DeviceSchedules
 	// LastUpdate is the last Telegram update a previous run (or the set-up)
 	// handled: polling goes on after it, so none is handled twice.
 	LastUpdate int64

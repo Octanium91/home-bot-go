@@ -840,6 +840,9 @@ func (h *Hub) command(ctx context.Context, dev *device, deviceID string, key []b
 	if typ == domain.EntryDeviceChecked {
 		details = map[string]any{"req": cmd.Req}
 	}
+	if id := scheduleFrom(ctx); id != 0 {
+		details["schedule"] = id
+	}
 	topic := Topic(deviceID, KindCmd)
 	sent := time.Now()
 	if err := h.publish(topic, false, Sign(key, topic, body)); err != nil {

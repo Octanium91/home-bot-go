@@ -71,6 +71,12 @@ const (
 	EntryDeviceOffline    = "device_offline"
 	EntryDeviceAction     = "device_action"
 	EntryDeviceChecked    = "device_checked"
+	EntryScheduleAdded    = "device_schedule_added"
+	EntryScheduleChanged  = "device_schedule_changed"
+	EntryScheduleRemoved  = "device_schedule_removed"
+	EntrySchedulePaused   = "device_schedule_paused"
+	EntryScheduleResumed  = "device_schedule_resumed"
+	EntryScheduleMissed   = "device_schedule_missed"
 	EntryDeviceNotified   = "device_notified"
 	EntryDeviceRejected   = "device_rejected"
 )
