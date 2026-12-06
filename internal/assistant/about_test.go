@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -21,18 +22,23 @@ func TestAboutBot(t *testing.T) {
 		t.Fatal("about_bot offered without the changelog")
 	}
 
-	book := changelog.Load(map[int]string{22: "34", 21: "31", 20: "30"})
+	// Every entry after build 29 noted as build 31; the rows down to build
+	// 27 asked for, however many entries came since.
+	noted, _ := changelog.Stamp(nil, "31")
+	book := changelog.Load(noted)
+	limit := book.Latest().ID - 17
 	f.a.SetChanges(&book, func() buildinfo.Info {
 		return buildinfo.Info{Number: "30", Commit: "abcdef0123", Release: true, Date: at(13, 10, 0), Started: at(13, 11, 0)}
 	})
-	m = &scripted{replies: []llm.Message{call("about_bot", map[string]any{"limit": 4}), {Content: "Сборка 30."}}}
+	m = &scripted{replies: []llm.Message{call("about_bot", map[string]any{"limit": limit}), {Content: "Сборка 30."}}}
 	r := f.ask(m, f.observer, "Яка в тебе версія?")
 	if r.Status != StatusOK || len(r.Steps) != 1 || !slices.Contains(m.tools[0], "about_bot") {
 		t.Fatalf("result = %+v", r)
 	}
 	res := r.Steps[0].Result
 	for _, want := range []string{"Running: build 30, commit abcdef0.", "Built 2026-11-13 10:00 Fri; running since 2026-11-13 11:00 Fri.",
-		"| 31 | 2026-12-05 | 🔧 Під капотом", "| 30 | 2026-12-05 | Бот знає свою версію", "| 29 | 2026-12-05 | Вечірнє зведення", "Shown 4 of "} {
+		"| 31 | 2026-12-05 | 🔧 Під капотом", "| 31 | 2026-12-05 | Бот знає свою версію", "| 29 | 2026-12-05 | Вечірнє зведення",
+		"| 27 | 2026-12-05 | Асистент веде списки", fmt.Sprintf("Shown %d of ", limit)} {
 		if !strings.Contains(res, want) {
 			t.Errorf("the result lacks %q:\n%s", want, res)
 		}
