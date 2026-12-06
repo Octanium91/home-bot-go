@@ -320,8 +320,25 @@ func (s *Scheduler) digestText(r *domain.User, f digestFacts, l personLists, wri
 	if k.evening() {
 		area = "notify.evening."
 	}
-	lines := []string{t(area+"title", map[string]any{
-		"Weekday": t("notify.weekday_" + strconv.Itoa(int(f.day.Weekday()))), "Date": s.formatDate(lang, f.day)})}
+	// The digest is told in blocks parted by an empty line: the day, the
+	// weather with the tip, the plans and duties, the power, the holidays
+	// and the city, the joke.
+	var blocks [][]string
+	var lines []string
+	block := func() {
+		if len(lines) > 0 {
+			blocks = append(blocks, lines)
+			lines = nil
+		}
+	}
+	say := func(p domain.DigestPart) {
+		if text := strings.TrimSpace(written[p]); text != "" && k.has(r, p) {
+			lines = append(lines, t("notify.digest."+string(p), map[string]any{"Text": text}))
+		}
+	}
+	lines = append(lines, t(area+"title", map[string]any{
+		"Weekday": t("notify.weekday_" + strconv.Itoa(int(f.day.Weekday()))), "Date": s.formatDate(lang, f.day)}))
+	block()
 
 	if w := f.forecast; w != nil && k.has(r, domain.DigestWeather) {
 		kind, icon := weather.Kind(w.Code)
@@ -330,6 +347,8 @@ func (s *Scheduler) digestText(r *domain.User, f digestFacts, l personLists, wri
 			"Kind": t("notify.weather." + kind), "Rain": w.PrecipitationPct, "Wind": number(lang, w.WindMaxMS),
 		}))
 	}
+	say(domain.DigestTip)
+	block()
 
 	if k.has(r, domain.DigestPlans) && len(l.plans) > 0 {
 		names := make([]string, len(l.plans))
@@ -349,6 +368,22 @@ func (s *Scheduler) digestText(r *domain.User, f digestFacts, l personLists, wri
 		}
 		lines = append(lines, t("notify.digest.shopping", map[string]any{"Items": strings.Join(names, ", ")}))
 	}
+	if role.Records() && k.has(r, domain.DigestToday) {
+		var todo []string
+		switch {
+		case f.rentDue:
+			todo = append(todo, t("notify.digest.todo_rent"))
+		case f.rentOverdueDays > 0:
+			todo = append(todo, s.tr.N(lang, "notify.digest.todo_rent_overdue", f.rentOverdueDays))
+		}
+		if f.metersDue {
+			todo = append(todo, t("notify.digest.todo_meters"))
+		}
+		if len(todo) > 0 {
+			lines = append(lines, t("notify.digest.today", map[string]any{"Items": strings.Join(todo, "; ")}))
+		}
+	}
+	block()
 
 	for _, y := range f.yesterday {
 		if !k.has(r, domain.DigestYesterday) {
@@ -396,31 +431,20 @@ func (s *Scheduler) digestText(r *domain.User, f digestFacts, l personLists, wri
 			lines = append(lines, prefix+t("notify.digest.now_off_unknown", map[string]any{"Charge": last.BatterySOC}))
 		}
 	}
-
-	if role.Records() && k.has(r, domain.DigestToday) {
-		var todo []string
-		switch {
-		case f.rentDue:
-			todo = append(todo, t("notify.digest.todo_rent"))
-		case f.rentOverdueDays > 0:
-			todo = append(todo, s.tr.N(lang, "notify.digest.todo_rent_overdue", f.rentOverdueDays))
-		}
-		if f.metersDue {
-			todo = append(todo, t("notify.digest.todo_meters"))
-		}
-		if len(todo) > 0 {
-			lines = append(lines, t("notify.digest.today", map[string]any{"Items": strings.Join(todo, "; ")}))
-		}
+	block()
+	say(domain.DigestHolidays)
+	say(domain.DigestEvents)
+	block()
+	say(domain.DigestFun)
+	block()
+	if len(blocks) == 1 {
+		blocks = append(blocks, []string{t(area + "nothing")})
 	}
-	for _, p := range []domain.DigestPart{domain.DigestTip, domain.DigestHolidays, domain.DigestEvents, domain.DigestFun} {
-		if text := strings.TrimSpace(written[p]); text != "" && k.has(r, p) {
-			lines = append(lines, t("notify.digest."+string(p), map[string]any{"Text": text}))
-		}
+	out := make([]string, len(blocks))
+	for i, b := range blocks {
+		out[i] = strings.Join(b, "\n")
 	}
-	if len(lines) == 1 {
-		lines = append(lines, t(area+"nothing"))
-	}
-	return strings.Join(lines, "\n")
+	return strings.Join(out, "\n\n")
 }
 
 // brief tells the facts of the digest to the model that writes the tip, in

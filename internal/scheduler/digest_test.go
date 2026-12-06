@@ -128,8 +128,8 @@ func TestDigestAtTheHourOnce(t *testing.T) {
 		owner = got[1].Text
 	}
 	for _, want := range []string{
-		"🌅 Good morning! Saturday, ",
-		"🌧 Kyiv: −2…+3 °C, rain, precipitation 70%, wind up to 6.4 m/s",
+		"🌅 Good morning!\n📆 Today: Saturday, ",
+		"🌧 Kyiv: −2…+3 °C, rain\n☔ precipitation 70% · 💨 wind up to 6.4 m/s",
 		"💡 Yesterday: power 17.3 h, without power 6.7 h · outages: 4, the longest 2 h 26 min, the battery went down to 90%",
 		"🔦 Now no power since 10:12, battery 76%",
 		"📅 Today: the rent is due",
@@ -168,7 +168,7 @@ func TestDigestPartsAndAI(t *testing.T) {
 		strings.Contains(observer, "rent") {
 		t.Errorf("observer's digest has parts not chosen:\n%s", observer)
 	}
-	for _, want := range []string{"🤖 Rain from 12 to 15, take an umbrella.", "🎉 St. Nicholas Day"} {
+	for _, want := range []string{"🤖 Rain from 12 to 15, take an umbrella.", "🎉 Holidays: St. Nicholas Day"} {
 		if !strings.Contains(observer, want) {
 			t.Errorf("observer's digest lacks %q:\n%s", want, observer)
 		}
@@ -258,8 +258,8 @@ func TestEveningDigestIsAboutTomorrow(t *testing.T) {
 		t.Fatalf("evening digests %d, morning %d", len(evening), len(f.digests()))
 	}
 	text := evening[0].Text
-	for _, want := range []string{"🌙 Good evening! Tomorrow is Sunday, ", "Kyiv: −2…+3 °C", "📅 Tomorrow: 19:00 Movie night",
-		"🛒 Don't forget to buy: milk, bread", "🎉 St. Nicholas Day"} {
+	for _, want := range []string{"🌙 Good evening!\n📆 Tomorrow: Sunday, ", "Kyiv: −2…+3 °C", "📅 Tomorrow: 19:00 Movie night",
+		"🛒 Don't forget to buy: milk, bread\n\n🎉 Holidays: St. Nicholas Day"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("evening digest lacks %q:\n%s", want, text)
 		}

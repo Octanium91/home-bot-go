@@ -44,8 +44,8 @@
   "notify.weekday_4": "Четверг",
   "notify.weekday_5": "Пятница",
   "notify.weekday_6": "Суббота",
-  "notify.digest.title": "🌅 Доброе утро! {{.Weekday}}, {{.Date}}",
-  "notify.digest.weather": "{{.Icon}} {{.City}}: {{.Min}}…{{.Max}} °C, {{.Kind}}, осадки {{.Rain}}%, ветер до {{.Wind}} м/с",
+  "notify.digest.title": "🌅 Доброе утро!\n📆 Сегодня: {{.Weekday}}, {{.Date}}",
+  "notify.digest.weather": "{{.Icon}} {{.City}}: {{.Min}}…{{.Max}} °C, {{.Kind}}\n☔ осадки {{.Rain}}% · 💨 ветер до {{.Wind}} м/с",
   "notify.weather.clear": "ясно",
   "notify.weather.partly_cloudy": "переменная облачность",
   "notify.weather.overcast": "пасмурно",
@@ -73,11 +73,11 @@
   "notify.digest.dur_m": "{{.M}} мин",
   "notify.digest.tip": "🤖 {{.Text}}",
   "notify.digest.fun": "🎲 {{.Text}}",
-  "notify.digest.holidays": "🎉 {{.Text}}",
+  "notify.digest.holidays": "🎉 Праздники: {{.Text}}",
   "notify.digest.plans": "📅 Сегодня у нас: {{.Items}}",
   "notify.digest.shopping": "🛒 Не забыть купить: {{.Items}}",
-  "notify.evening.title": "🌙 Добрый вечер! Завтра {{.Weekday}}, {{.Date}}",
+  "notify.evening.title": "🌙 Добрый вечер!\n📆 Завтра: {{.Weekday}}, {{.Date}}",
   "notify.evening.plans": "📅 Завтра у нас: {{.Items}}",
   "notify.evening.nothing": "На завтра ничего — спокойной ночи!",
-  "notify.digest.events": "🏙 {{.Text}}"
+  "notify.digest.events": "🏙 В городе: {{.Text}}"
 }

@@ -1,5 +1,20 @@
 [
   {
+    "id": 22,
+    "date": "2026-12-06",
+    "lines": {
+      "en": [
+        "The digests are easier to read: the day, the weather, the plans, the power and the holidays each in their own block."
+      ],
+      "uk": [
+        "Зведення легше читати: день, погода, плани, світло і свята — кожне окремим блоком."
+      ],
+      "ru": [
+        "Сводки легче читать: день, погода, планы, свет и праздники — каждое отдельным блоком."
+      ]
+    }
+  },
+  {
     "id": 21,
     "date": "2026-12-05",
     "lines": {
