@@ -8,25 +8,58 @@ Telegram home-management bot: rent and utility reminders, meter readings
 read from photos (local Ollama, Gemini as the fallback, every value checked
 by you), bills, monthly reports, and inverter monitoring over the local
 network (Deye / Solarman / Modbus TCP).
-An optional morning digest, each person's own (⚙️ Settings → 🌅 Morning
-digest, off by default, at the hour they choose): the weather in the city
-of the home (Open-Meteo, only the city leaves the bot), how the power was
-yesterday, the power and the battery now, what is due today, and, written
-by the assistant's model when the home has it, a tip for the day, today's
-holidays and a fact or a joke; each part ticked or not.
-An evening digest the same way (⚙️ Settings → 🌙 Evening digest): tomorrow's
-weather, plans and shopping, the holidays and the events of the city
-(Google finds them).
-Notifications that cannot reach Telegram (no internet, the server restarting
-after a power cut) are kept in the database and delivered as one digest,
-with the outages and what happened meanwhile, once the connection is back.
-Every event of the house (grid, battery, connection, reminders, payments,
-devices) is recorded in an event journal kept for 1 to 24 months (3 by
-default, `/settings`), for later analysis of how stable the grid and the
-connection were.
 
 * Go 1.27.4 · PostgreSQL 18.7 · Alpine-only Docker images
 * Languages: English (default), Ukrainian, Russian
+
+## What it does
+
+The home has one **owner** (the first person to `/start`), **helpers** (they
+record the money and the readings) and **viewers** (they see the home and
+get the alerts, not the money).
+
+* **Rent and utilities.** Rent reminders some days before, on the day and
+  when overdue, with ✅ Paid, ✏️ another amount and ⏰ tomorrow; meter
+  reminders before and on the last day of handing them over.
+* **Meter readings.** A checklist of the month (`/meters`), or just photos
+  of the meters: they are read in the background and each gets a card to
+  confirm, correct or move to another meter or month. Electricity (with day
+  and night zones), gas, cold and hot water, heating.
+* **Payments and reports.** The amount is all it takes ("850", "20$"); a
+  photo or a screenshot of a receipt is read as one bill or one per service.
+  The current month, reports for 3, 6 or 12 months, who recorded what.
+* **The inverter.** Found on the home network by itself. Alerts: the grid
+  lost and back, on battery, battery low, fast drain with the time left,
+  charging, full, overheat, full load, the generator, the sun, the inverter
+  offline. Each person picks all, the important ones or none, and quiet
+  nights.
+* **🏠 Home.** The power and how long it has been out, the battery and how
+  long it lasts, the load; the rent, the utilities and the readings for
+  those who see the money.
+* **📝 Lists.** Plans with a day and a time ("Guests 20.12 18:00"), notes and
+  the shopping list, for the family or just for you.
+* **Digests.** A morning one about today and an evening one about tomorrow,
+  each person's own, off by default, at the hour they choose: the weather
+  of the city (Open-Meteo, only the city leaves the bot), the power
+  yesterday and now, what is due, the plans and the shopping; with the
+  assistant's model also a tip for the day, the holidays, a fact or a joke,
+  and in the evening the events of the city (Google finds them, so Gemini
+  only).
+* **🤖 The assistant** (optional). Questions in your own words, typed or by
+  voice: the power, outages, the battery, energy by day and week, the event
+  journal, payments and readings (for those who see the money), what is new
+  in the bot. It keeps the lists too: "add milk", "move the doctor to
+  Thursday", with ↩️ Undo.
+* **No internet, no problem.** Notifications that cannot reach Telegram
+  (no internet, the server restarting after a power cut) are kept and
+  delivered as one message, with the outages and what happened meanwhile,
+  once the connection is back.
+* **The event journal.** Every event of the house (grid, battery,
+  connection, reminders, payments, devices) is kept for 1 to 24 months (3
+  by default, `/settings`); the assistant reads it.
+* **The bot itself.** A set-up wizard of four steps, invitations by one-time
+  links, a web panel on the home network for the token and the status,
+  `/about` and `/changes` with news after an update.
 
 ## Quick start
 
@@ -81,9 +114,10 @@ How it is kept:
 ## Commands
 
 Most of it is buttons: the menu at the bottom of the screen follows the
-role (the owner: 🏠 Home on the whole width, then 💸 Record payment ·
-🔢 Readings, 📊 Reports · 👥 People, ⚙️ Settings · ❓ Help; a helper the
-same without the people and the settings; a viewer 🏠 Home and ❓ Help).
+role (the owner: 🏠 Home and 📝 Lists on the whole width, then 💸 Record
+payment · 🔢 Readings, 📊 Reports · 👥 People, ⚙️ Settings · ❓ Help; a
+helper the same without the people; a viewer 🏠 Home, 📝 Lists, ⚙️ Settings
+and ❓ Help).
 ❓ Help explains the buttons of the role in a few lines, with ℹ️ About and
 the language a button away. Text the bot does not understand gets one line
 pointing at the menu, and a menu button pressed in the middle of a dialogue
@@ -103,7 +137,7 @@ in their Telegram language. The descriptions below are the English ones.
 | `/meters` | a checklist of the month's meter readings (or, one button away, the previous month's): tap a meter and type its value, or send its photo; a value lower than last month's is asked about first, and the summary comes once every meter is in |
 | `/current_month` | the current month: the rent, the bills with their dates, the total; ◀️ / ▶️ walk the months, and a payment entered by mistake can be deleted there |
 | `/report [3\|6\|12]` | the reports menu (the current and the previous month, 3, 6 or 12 months); with a number, the last N months: per month, the total, the monthly average of the complete months and what it went on |
-| `/settings` | the owner: the rent (or none: an own home), the meters of the home (an electricity meter with day and night zones too) and their day, the hour of the reminders, the inverters (what each is for, its battery threshold, its alerts in groups, the technical data), your own alerts, the people, the language and the time zone; 🧰 More: the address, the utilities line of the home status, photo recognition, the assistant, the event history, About, the settings of the bot, the reset. Everybody else: which inverter alerts reach them (all, the important ones, none; quiet at night) and the language |
+| `/settings` | the owner: the rent (or none: an own home), the meters of the home (an electricity meter with day and night zones too) and their day, the hour of the reminders, the inverters (what each is for, its battery threshold, its alerts in groups, the technical data), your own alerts, the people, the language and the time zone; 🧰 More: the address, the utilities line of the home status, photo recognition, the assistant, the event history, About, the settings of the bot, the reset. Everybody else: which inverter alerts reach them (all, the important ones, none; quiet at night), the morning and evening digests, the update news and the language |
 | `/users` | the people of the home: invite somebody (helper or viewer): the one-time link comes at once, valid a day (or an hour, or a week), with a button that sends it through Telegram; change a member's role, block or remove them, withdraw an unused link; also the 👥 button of the main menu (the owner's) and of `/settings` |
 | `/rescan` | rescan the network for inverters |
 | `/language` | change the interface language |
@@ -113,12 +147,13 @@ in their Telegram language. The descriptions below are the English ones.
 | `/changes` | what's new: the changelog of the bot, newest first (also 📜 under `/about`); after an update the bot tells what it brought, unless turned off in ⚙️ Settings → 🆕 Update news |
 | `/help` | how to use the bot: the buttons of your menu explained (also ❓ Help) |
 
-The bot is private and serves one home. Its first user is the superuser:
+The bot is private and serves one home. Its first user is the owner:
 everything, the settings and the people of the home included. The others
-come in with the superuser's invitations, as an **administrator** (sees the
-money, records payments, meter readings, photos and receipts, gets the rent
-and meter reminders, does not change the settings) or an **observer** (reads
-the home status without the money, gets the inverter alerts). Each command,
+come in with the owner's invitations, as a **helper** (sees the money,
+records payments, meter readings, photos and receipts, gets the rent and
+meter reminders, does not change the settings) or a **viewer** (reads the
+home status without the money, keeps the lists, gets the inverter alerts
+and the digests). Each command,
 button and the menu follow the role; somebody who is not of the home is
 told, in English, that the bot is private. What anybody records names them
 (the reports show who), also once they left the home.
