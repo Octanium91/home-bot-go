@@ -4,13 +4,16 @@
     "date": "2026-12-06",
     "lines": {
       "en": [
-        "The digests are easier to read: the day, the weather, the plans, the power and the holidays each in their own block."
+        "The digests are easier to read: the day, the weather, the plans, the power and the holidays each in their own block.",
+        "🔧 Under the hood: the database connection pool puddle 2.2.4."
       ],
       "uk": [
-        "Зведення легше читати: день, погода, плани, світло і свята — кожне окремим блоком."
+        "Зведення легше читати: день, погода, плани, світло і свята — кожне окремим блоком.",
+        "🔧 Під капотом: пул з'єднань бази puddle 2.2.4."
       ],
       "ru": [
-        "Сводки легче читать: день, погода, планы, свет и праздники — каждое отдельным блоком."
+        "Сводки легче читать: день, погода, планы, свет и праздники — каждое отдельным блоком.",
+        "🔧 Под капотом: пул соединений базы puddle 2.2.4."
       ]
     }
   },
