@@ -1010,10 +1010,8 @@ amd64 and arm64 (the bare files), the image of all three pushed as one to
 zip (one `docker-compose.yml` for every platform, with the image in place of
 the build, `scripts/release/compose.py`, `.env.example`, `docs/INSTALL.md`:
 Docker pulls the variant of the machine), `SHA256SUMS`, and the GitHub
-release `build-N` at the commit. Last,
-`scripts/release/ghcr-prune.sh` keeps the newest five builds on ghcr.io
-(an index and its platform manifests together): a private repository has
-a small packages quota.
+release `build-N` at the commit. The images stay on ghcr.io (the package is
+public), so the compose file of a release keeps pulling.
 
 **The changelog** (`internal/changelog`, `internal/telegram/changes.go`)
 tells the people what each build brought. The entries are written by hand
