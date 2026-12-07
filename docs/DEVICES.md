@@ -340,7 +340,18 @@ or VLAN if you can.
   as 64 lowercase hex characters.
 
 The topic is part of what is signed, so a message cannot be moved to another
-device or kind. The bot ignores (and journals at most once an hour per device
+device or kind.
+
+A worked example to check firmware against: with the key
+`AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=` (the bytes 0 to 31), the
+state `{"v":1,"door":"closed"}` on `homebot/dev/gate-1/state` is sent as
+
+```
+634467c65d59b03ec6e78860728189b3f872ca8bd5f1e2a751cddbc28c24966f.{"v":1,"door":"closed"}
+```
+
+(the signed text is `homebot/dev/gate-1/state`, a newline, then the JSON,
+with no newline at the end). The bot ignores (and journals at most once an hour per device
 and kind) messages with a wrong signature. The `status` topic is not signed: the broker publishes the
 last will itself.
 
@@ -443,23 +454,128 @@ c.loop_forever()
 
 ### ESP32 (Arduino)
 
-The same steps with `PubSubClient` (MQTT), `ArduinoJson` and `mbedtls/md.h`
-(HMAC-SHA256, built into the ESP32 core); the time from `configTime()`:
+A complete sketch: [examples/esp32-gate/esp32-gate.ino](../examples/esp32-gate/esp32-gate.ino).
+It drives a relay for the light, a relay that pulses a gate opener and a
+reed switch on the gate: the states `door`, `light` and `rssi`, the actions
+`pulse` (with `confirm`) and `light`, the notifications `opened` and
+`left_open`. For another device change the manifest and `doAction()`; the
+protocol part stays as it is.
 
-```cpp
-String sign(const String& topic, const String& body) {
-  uint8_t mac[32];
-  String msg = topic + "\n" + body;
-  mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),
-                  KEY, sizeof(KEY), (const uint8_t*)msg.c_str(), msg.length(), mac);
-  char hex[65];
-  for (int i = 0; i < 32; i++) sprintf(hex + 2 * i, "%02x", mac[i]);
-  return String(hex) + "." + body;
-}
-// connect(DEV, user, pass, "homebot/dev/<id>/status", 1, true, "offline"),
-// then publish status, manifest and state; on cmd: split at the first '.',
-// compare sign(topic, body) in constant time, check exp/ts/req, act, publish result.
-```
+* **Board:** any ESP32 (also Nano ESP32, the ESP32-C3 and -S3) with the
+  Arduino core 3.x (Boards Manager: "esp32" by Espressif).
+* **Libraries** (Library Manager): PubSubClient by Nick O'Leary, ArduinoJson
+  7 by Benoit Blanchon. HMAC-SHA256 and base64 are mbedtls, in the core.
+* **Settings** at the top: Wi-Fi, the address of the bot's server, the
+  device id, and the MQTT password and the key the bot showed when the
+  device was added.
+* **What it does:** connects with the last will `offline`, says `online`,
+  sends the manifest and the state (again whenever `homebot/bot/status`
+  says `online`), pings the bot after connecting and every minute (the
+  pong's `problem` goes to the serial log), checks each command's
+  signature, time and `req`, answers it once, and publishes the state after
+  it and when the reed switch changes.
+* **The clock** comes from NTP (`configTime`, UTC); without the internet the
+  pong's `ts` sets it. Until it is set, commands are ignored (their `exp`
+  cannot be checked).
+* `mqtt.setBufferSize(4096)`: PubSubClient's default buffer is 256 bytes,
+  and a longer message is dropped without a word, so the device stays ⏳
+  in the bot. The sketch prints a failed publish.
+* PubSubClient publishes at QoS 0 (it subscribes at QoS 1). On the home
+  network that is fine; for QoS 1 publishing use another client, e.g. MQTT
+  by Joel Gaehwiler.
+* The relays: `RELAY_ON` is `HIGH`; many relay modules switch on `LOW`.
+  Drive them through a module or a transistor, never from a GPIO directly,
+  and keep the gate opener's own limits and safety beam.
+
+### ESP8266 (Arduino)
+
+The ESP32 sketch, with these changes:
+
+* **Board:** "esp8266" by ESP8266 Community in the Boards Manager (core 3.x);
+  `#include <ESP8266WiFi.h>` instead of `<WiFi.h>`. The pins are GPIO numbers
+  (D1 is GPIO 5, D2 is 4, D5 is 14); avoid GPIO 0, 2 and 15, which decide
+  how the board boots.
+* **HMAC-SHA256** with BearSSL, in the core, instead of mbedtls:
+
+  ```cpp
+  #include <bearssl/bearssl.h>
+
+  String hmacHex(const String& topic, const String& body) {
+    br_hmac_key_context kc;
+    br_hmac_key_init(&kc, &br_sha256_vtable, key, sizeof key);
+    br_hmac_context ctx;
+    br_hmac_init(&ctx, &kc, 0);
+    br_hmac_update(&ctx, topic.c_str(), topic.length());
+    br_hmac_update(&ctx, "\n", 1);
+    br_hmac_update(&ctx, body.c_str(), body.length());
+    uint8_t mac[32];
+    br_hmac_out(&ctx, mac);
+    char hex[65];
+    for (int i = 0; i < 32; i++) sprintf(hex + 2 * i, "%02x", mac[i]);
+    return String(hex);
+  }
+  ```
+
+* **The key** as 32 bytes in the sketch instead of base64 (no decoding on
+  the board). Turn the key the bot showed into them once on a computer:
+
+  ```bash
+  python3 -c "import base64,sys; print(', '.join(hex(b) for b in base64.b64decode(sys.argv[1])))" '<key>'
+  ```
+
+  and paste them: `const uint8_t key[32] = {0x.., ...};` (drop the
+  `mbedtls_base64_decode` part of `setup()`).
+* **Memory:** about 40 KB free. `setBufferSize(2048)` is enough for a small
+  manifest; keep the manifest short (fewer translations) and the JSON
+  documents local, as in the sketch.
+* **No TLS** in practice: the handshake needs more memory than the board
+  has with everything else. Use plain MQTT on the home network.
+* `configTime(0, 0, "pool.ntp.org")` works the same; so does the pong's `ts`.
+
+### Arduino boards
+
+Whether an Arduino fits depends on the board:
+
+* **With Wi-Fi** — Uno R4 WiFi, Nano 33 IoT, MKR WiFi 1010, Nano RP2040
+  Connect: yes, the same steps as the ESP32 sketch. Wi-Fi is `WiFiS3.h` on
+  the Uno R4 WiFi, `WiFiNINA.h` on the others; PubSubClient and ArduinoJson
+  work as they are. HMAC-SHA256 from the Crypto library by Rhys
+  Weatherley (Library Manager: "Crypto"):
+
+  ```cpp
+  #include <SHA256.h>
+
+  String hmacHex(const String& topic, const String& body) {
+    SHA256 sha;
+    sha.resetHMAC(key, sizeof key);
+    sha.update(topic.c_str(), topic.length());
+    sha.update("\n", 1);
+    sha.update(body.c_str(), body.length());
+    uint8_t mac[32];
+    sha.finalizeHMAC(key, sizeof key, mac, sizeof mac);
+    char hex[65];
+    for (int i = 0; i < 32; i++) sprintf(hex + 2 * i, "%02x", mac[i]);
+    return String(hex);
+  }
+  ```
+
+  The key as 32 bytes, as for the ESP8266. The time: `WiFi.getTime()` on
+  WiFiNINA and WiFiS3 boards (unix seconds once it has synced; keep your own
+  count from `millis()` after it), or the pong's `ts`.
+* **The Nano ESP32** is an ESP32: the ESP32 sketch as it is.
+* **Uno, Nano, Mega (AVR):** not on their own. They have no network, and
+  the Uno and Nano have 2 KB of RAM: MQTT, JSON and the signature do not fit
+  next to what the board drives. Two ways that work:
+  * put an ESP32 in its place (most sketches move over with new pin
+    numbers), or
+  * keep the Arduino for the sensors and relays and connect it by USB to a
+    Raspberry Pi running the Python example above, which speaks the
+    protocol; the two talk over the serial port with simple lines
+    (`light 1`, `door open`).
+
+  A Mega with an Ethernet shield (W5500) can do it with PubSubClient,
+  ArduinoJson, the Crypto library and NTP over UDP, but keep the manifest
+  small and expect to fight for memory.
 
 ## 13. Checklist for a device
 
@@ -467,7 +583,9 @@ String sign(const String& topic, const String& body) {
 - [ ] Manifest and state published retained after connecting and when
       `homebot/bot/status` becomes `online`.
 - [ ] Every message signed; every command verified, with `exp`, `ts` and `req`
-      checked.
+      checked. The signature matches the worked example of §10.
+- [ ] The MQTT buffer takes the manifest (PubSubClient: `setBufferSize`).
+- [ ] The clock is set (NTP or the pong's `ts`) before commands are taken.
 - [ ] One result per accepted command, within 10 s, `_ping` included.
 - [ ] Optionally: a `ping` after connecting, its `problem` in the log.
 - [ ] The safety of what it drives does not depend on the bot.

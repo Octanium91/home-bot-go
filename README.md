@@ -69,9 +69,12 @@ get the alerts, not the money).
   only when the grid, the battery or a state of the device says so, and
   report the result; a time missed while the bot or the device was down is
   never sent late.
-  [docs/DEVICES.md](docs/DEVICES.md) is the protocol for firmware. The
-  compose file runs a Mosquitto broker the bot keeps itself: the devices are
-  turned on in the chat, and each device gets its login with its key.
+  [docs/DEVICES.md](docs/DEVICES.md) is the protocol for firmware, with a
+  Raspberry Pi example, a complete ESP32 sketch
+  ([examples/esp32-gate](examples/esp32-gate)) and notes for the ESP8266 and
+  Arduino boards. The compose file runs a Mosquitto broker the bot keeps
+  itself: the devices are turned on in the chat, and each device gets its
+  login with its key.
 
 ## Quick start
 
