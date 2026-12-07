@@ -47,6 +47,27 @@ func TestPacer(t *testing.T) {
 	}
 }
 
+// TestPacerBusy: a chat is busy once its burst is used up, and free again
+// when its turn has come.
+func TestPacerBusy(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	p := newPacer()
+	p.now = func() time.Time { return now }
+	for i := range paceBurst {
+		if p.busy(1) {
+			t.Fatalf("busy after %d messages", i)
+		}
+		p.reserve(1)
+	}
+	if !p.busy(1) || p.busy(2) {
+		t.Fatalf("after the burst: chat 1 busy %v, chat 2 busy %v", p.busy(1), p.busy(2))
+	}
+	now = now.Add(paceChat)
+	if p.busy(1) {
+		t.Error("still busy a second later")
+	}
+}
+
 // TestSendWaitsOutTooManyRequests: a notification Telegram answers with 429
 // is sent again after the wait it asks for, not lost.
 func TestSendWaitsOutTooManyRequests(t *testing.T) {

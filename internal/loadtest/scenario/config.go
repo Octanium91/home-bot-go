@@ -20,7 +20,7 @@ import (
 
 // Config is one run.
 type Config struct {
-	// Scenario is "smoke" or "full".
+	// Scenario is "smoke", "full" or "soak".
 	Scenario string
 	// Scale of the fleet (1: section 1 of the design).
 	Scale float64
@@ -49,6 +49,9 @@ type Config struct {
 	StallFew, StallMany                 int // E5
 	Burst                               int // E6: actions in a minute
 	Mass                                int // E2: schedules due in one minute
+	// Soak (7.5): how long, and how often E3 and E6 come; 0 runs the
+	// events of 7.4 instead.
+	Soak, SoakEvery time.Duration
 	// Keep leaves the containers running after the run.
 	Keep bool
 }
@@ -59,7 +62,7 @@ func Preset(name string, duration time.Duration) (*Config, error) {
 	c := &Config{Scenario: name, PGPort: 55435, MQTTPort: 18831, TGAddr: "127.0.0.1:18090",
 		DebugAddr: "127.0.0.1:18082", WebAddr: "127.0.0.1:18081", TGDelay: 50 * time.Millisecond}
 	switch name {
-	case "full":
+	case "full", "soak":
 		c.Scale = 1
 		c.Steady, c.Quiet = 30*time.Minute, 4*time.Minute
 		c.GridOut, c.OfflineFor, c.WrongFor, c.BadFor, c.BrokerDown, c.TGOutage =
@@ -68,6 +71,9 @@ func Preset(name string, duration time.Duration) (*Config, error) {
 		c.WrongTuya, c.WrongXiaomi, c.WrongShelly, c.RightKeys = 20, 5, 5, 3
 		c.StallFew, c.StallMany = 4, 10
 		c.Burst, c.Mass = 200, 30
+		if name == "soak" {
+			c.Soak, c.SoakEvery = 8*time.Hour, 30*time.Minute
+		}
 	case "smoke":
 		c.Scale = 0.05
 		c.Steady, c.Quiet = 2*time.Minute, 20*time.Second
@@ -78,7 +84,7 @@ func Preset(name string, duration time.Duration) (*Config, error) {
 		c.StallFew, c.StallMany = 1, 3
 		c.Burst, c.Mass = 30, 8
 	default:
-		return nil, fmt.Errorf("scenario %q: smoke or full", name)
+		return nil, fmt.Errorf("scenario %q: smoke, full or soak", name)
 	}
 	if duration > 0 {
 		c.Steady = duration

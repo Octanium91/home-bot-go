@@ -112,6 +112,10 @@ type run struct {
 
 	peopleTargets []*target
 	schedTargets  []*target
+
+	// The soak's probes and the owner's /status times. Guarded by mu.
+	probes      []soakProbe
+	statusTimes []statusTime
 }
 
 func (r *run) window(name string, from, to time.Time) {
@@ -387,6 +391,12 @@ func (r *run) scenario(ctx context.Context) error {
 	xact1 := r.xacts(ctx)
 	r.window("steady", from, to)
 	r.event("steady_db", map[string]any{"statements_per_s": float64(xact1-xact0) / to.Sub(from).Seconds()})
+
+	if c.Soak > 0 {
+		err := r.soak(ctx)
+		stopPeople()
+		return err
+	}
 
 	// --- 7.4 Events --------------------------------------------------------
 	events := []struct {
@@ -681,8 +691,14 @@ func (r *run) act(ctx context.Context, phase string, by int64, t *target) *actio
 	rec.Pressed = time.Now()
 	since := r.tg.Seq()
 	r.tg.Press(by, mid, data, "en")
+	// In a burst the answers queue at Telegram's pace (a message a second
+	// in a chat): they come, later.
+	answerWait := 40 * time.Second
+	if phase != "people" {
+		answerWait = 3 * time.Minute
+	}
 	for step := 0; step < 4; step++ {
-		e, err := r.chat.wait(ctx, since, by, 40*time.Second, editOf(mid))
+		e, err := r.chat.wait(ctx, since, by, answerWait, editOf(mid))
 		if err != nil {
 			rec.Error = "no answer: " + err.Error()
 			break
@@ -764,7 +780,13 @@ func (r *run) startPeople(ctx context.Context) func() {
 	})
 	screen := func(from int64, what string, fn func() error) {
 		start := time.Now()
-		if err := fn(); err != nil && pctx.Err() == nil {
+		err := fn()
+		if err == nil && from == plan.Owner && what == "/status" {
+			r.mu.Lock()
+			r.statusTimes = append(r.statusTimes, statusTime{At: start, D: time.Since(start)})
+			r.mu.Unlock()
+		}
+		if err != nil && pctx.Err() == nil {
 			r.mu.Lock()
 			if r.overlapsOutage(start, time.Now()) {
 				// Telegram was down: nobody could answer.

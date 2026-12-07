@@ -843,9 +843,15 @@ func (b *Bot) sendAction(ctx context.Context, c *call, token string, p *pendingA
 	title := def.TitleIn(lang)
 	sending := b.t(lang, "devices.sending", map[string]any{"Action": title, "Device": v.Name(lang)})
 	messageID := 0
-	if c.in.kind == inputCallback {
+	switch {
+	case c.in.kind == inputCallback && b.pace != nil && b.pace.busy(c.chatID):
+		// Messages to the chat are queued (a burst of presses): the
+		// command does not wait behind its own "sending" line; the answer
+		// replaces the message when its turn comes.
+		messageID = c.in.messageID
+	case c.in.kind == inputCallback:
 		messageID, _ = b.editText(ctx, c.chatID, c.in.messageID, sending, nil)
-	} else {
+	default:
 		messageID, _ = b.sendTextID(ctx, c.chatID, sending, nil)
 	}
 	res, err := b.deps.Devices.Act(ctx, c.actor, c.home.ID, p.device, p.action, p.params)
