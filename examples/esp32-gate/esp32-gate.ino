@@ -5,10 +5,10 @@
 // the gate is open. Change the manifest and doAction() for your own device:
 // the protocol part stays the same.
 //
-// Board: ESP32 (Arduino core 3.x, Boards Manager "esp32" by Espressif).
+// Board: ESP32 (Arduino core 4.x, Boards Manager "esp32" by Espressif).
 // Libraries (Library Manager): PubSubClient by Nick O'Leary (2.8),
-// ArduinoJson by Benoit Blanchon (7.x). HMAC-SHA256 and base64 come with the
-// ESP32 core (mbedtls).
+// ArduinoJson by Benoit Blanchon (7.x). HMAC-SHA256 (the Hash library) and
+// base64 (mbedtls) come with the ESP32 core.
 //
 // In the bot: /devices -> Add, send the id (DEVICE_ID below). It answers
 // with the device key and, with the bundled broker, the MQTT password: put
@@ -19,7 +19,8 @@
 #include <ArduinoJson.h>
 #include <time.h>
 #include <sys/time.h>
-#include "mbedtls/md.h"
+#include <HMACBuilder.h>
+#include <SHA2Builder.h>
 #include "mbedtls/base64.h"
 
 // ---- Settings -------------------------------------------------------------
@@ -72,13 +73,15 @@ String topicOf(const char* kind) { return base + kind; }
 // sign returns "<hmac hex>.<body>": HMAC-SHA256 of topic + "\n" + body
 // with the device key (§10).
 String hmacHex(const String& topic, const String& body) {
-  String msg = topic + "\n" + body;
-  uint8_t mac[32];
-  mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), key, sizeof key,
-                  (const uint8_t*)msg.c_str(), msg.length(), mac);
-  char hex[65];
-  for (int i = 0; i < 32; i++) sprintf(hex + 2 * i, "%02x", mac[i]);
-  return String(hex);
+  SHA256Builder sha;
+  HMACBuilder hmac(&sha);
+  hmac.setKey(key, sizeof key);
+  hmac.begin();
+  hmac.add((const uint8_t*)topic.c_str(), topic.length());
+  hmac.add((const uint8_t*)"\n", 1);
+  hmac.add((const uint8_t*)body.c_str(), body.length());
+  hmac.calculate();
+  return hmac.toString();  // lowercase hex
 }
 
 void publishBody(const char* kind, const String& body, bool retain) {
