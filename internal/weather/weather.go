@@ -152,6 +152,11 @@ func (c *Client) Day(ctx context.Context, city string, offset int) (*Forecast, e
 // name starts like it ("Березань" -> "Березанка").
 var geoLanguages = []string{"uk", "ru", "en"}
 
+// Place returns where a city is (cached once found).
+func (c *Client) Place(ctx context.Context, city string) (Place, error) {
+	return c.lookup(ctx, city)
+}
+
 // lookup finds the coordinates of a city, once per name: the most
 // populous place of exactly that name in the first language that has one,
 // otherwise the most populous place the first language found.

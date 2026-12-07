@@ -5,17 +5,17 @@
     "lines": {
       "en": [
         "📡 Devices: an ESP board or a Raspberry Pi joins the bot over MQTT, shows its states, takes actions from the bot with signed commands and sends notifications. 🩺 Check tests a device from the bot, and a device can ask the bot how it sees it. Set up in /devices; how to write the firmware: docs/DEVICES.md.",
-        "⏰ Schedules of the devices: an action every chosen weekday or once, at a time of the home, with a report of the result. A missed time is never sent late.",
+        "⏰ Schedules of the devices: an action at times of chosen weekdays, every N minutes, on days of the month, at the sunrise or the sunset, or once, with a report of the result. A schedule may run only when there is grid or not, the battery is charged enough, or the device is in some state. A missed time is never sent late.",
         "🔧 Under the hood: the MQTT client Eclipse Paho 1.5.2, an optional Mosquitto 2.1.4 broker in the compose file."
       ],
       "uk": [
         "📡 Пристрої: плата ESP чи Raspberry Pi приєднується до бота через MQTT, показує свій стан, виконує дії з бота за підписаними командами й надсилає сповіщення. 🩺 «Перевірити» тестує пристрій з бота, а пристрій може спитати бота, як той його бачить. Налаштування в /devices; як писати прошивку: docs/DEVICES.md.",
-        "⏰ Розклад пристроїв: дія у вибрані дні або один раз, за часом дому, зі звітом про результат. Пропущений час із запізненням не надсилається.",
+        "⏰ Розклад пристроїв: дія в певний час у вибрані дні, кожні N хвилин, у дні місяця, на світанку чи на заході сонця або один раз, зі звітом про результат. Розклад може спрацьовувати, лише коли є мережа чи її немає, батарея достатньо заряджена або пристрій у певному стані. Пропущений час із запізненням не надсилається.",
         "🔧 Під капотом: MQTT-клієнт Eclipse Paho 1.5.2, необов'язковий брокер Mosquitto 2.1.4 у compose-файлі."
       ],
       "ru": [
         "📡 Устройства: плата ESP или Raspberry Pi подключается к боту через MQTT, показывает своё состояние, выполняет действия из бота по подписанным командам и присылает оповещения. 🩺 «Проверить» тестирует устройство из бота, а устройство может спросить бота, как тот его видит. Настройка в /devices; как писать прошивку: docs/DEVICES.md.",
-        "⏰ Расписание устройств: действие в выбранные дни или один раз, по времени дома, с отчётом о результате. Пропущенное время с опозданием не отправляется.",
+        "⏰ Расписание устройств: действие в заданное время в выбранные дни, каждые N минут, в дни месяца, на рассвете или закате либо один раз, с отчётом о результате. Расписание может срабатывать, только когда сеть есть или её нет, батарея достаточно заряжена или устройство в определённом состоянии. Пропущенное время с опозданием не отправляется.",
         "🔧 Под капотом: MQTT-клиент Eclipse Paho 1.5.2, необязательный брокер Mosquitto 2.1.4 в compose-файле."
       ]
     }

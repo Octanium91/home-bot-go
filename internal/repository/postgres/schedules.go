@@ -16,19 +16,19 @@ import (
 type DeviceSchedules struct{ pool *pgxpool.Pool }
 
 const (
-	scheduleColumns = `id, home_id, device_id, action, params, days, minute, on_date, enabled, paused_why, report,
+	scheduleColumns = `id, home_id, device_id, action, params, kind, spec, conditions, enabled, paused_why, report,
        COALESCE(created_by, 0), created_at, updated_at`
 
 	sqlScheduleCreate = `
-INSERT INTO device_schedules (home_id, device_id, action, params, days, minute, on_date, enabled, paused_why, report,
+INSERT INTO device_schedules (home_id, device_id, action, params, kind, spec, conditions, enabled, paused_why, report,
                               created_by, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, 0), $12)
 RETURNING id, created_at`
 	sqlScheduleGet     = `SELECT ` + scheduleColumns + ` FROM device_schedules WHERE home_id = $1 AND id = $2`
-	sqlScheduleList    = `SELECT ` + scheduleColumns + ` FROM device_schedules WHERE home_id = $1 ORDER BY device_id, minute, id`
+	sqlScheduleList    = `SELECT ` + scheduleColumns + ` FROM device_schedules WHERE home_id = $1 ORDER BY device_id, id`
 	sqlScheduleEnabled = `SELECT ` + scheduleColumns + ` FROM device_schedules WHERE enabled ORDER BY home_id, id`
 	sqlScheduleUpdate  = `
-UPDATE device_schedules SET action = $3, params = $4, days = $5, minute = $6, on_date = $7, enabled = $8,
+UPDATE device_schedules SET action = $3, params = $4, kind = $5, spec = $6, conditions = $7, enabled = $8,
        paused_why = $9, report = $10, created_by = NULLIF($11, 0), updated_at = $12
 WHERE home_id = $1 AND id = $2`
 	sqlScheduleDelete = `DELETE FROM device_schedules WHERE home_id = $1 AND id = $2`
@@ -53,46 +53,52 @@ ORDER BY r.schedule_id, r.due_at DESC`
 
 func scanSchedule(row rowScanner) (*domain.DeviceSchedule, error) {
 	var (
-		s      domain.DeviceSchedule
-		params []byte
-		onDate *time.Time
+		s                   domain.DeviceSchedule
+		params, spec, conds []byte
 	)
-	if err := row.Scan(&s.ID, &s.HomeID, &s.DeviceID, &s.Action, &params, &s.Days, &s.Minute, &onDate, &s.Enabled,
+	if err := row.Scan(&s.ID, &s.HomeID, &s.DeviceID, &s.Action, &params, &s.Kind, &spec, &conds, &s.Enabled,
 		&s.PausedWhy, &s.Report, &s.CreatedBy, &s.CreatedAt, &s.UpdatedAt); err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(params, &s.Params); err != nil {
-		return nil, fmt.Errorf("params of schedule %d: %w", s.ID, err)
-	}
-	if onDate != nil {
-		s.OnDate = time.Date(onDate.Year(), onDate.Month(), onDate.Day(), 0, 0, 0, 0, time.UTC)
+	for _, f := range []struct {
+		raw []byte
+		to  any
+	}{{params, &s.Params}, {spec, &s.Spec}, {conds, &s.Conditions}} {
+		if err := json.Unmarshal(f.raw, f.to); err != nil {
+			return nil, fmt.Errorf("schedule %d: %w", s.ID, err)
+		}
 	}
 	return &s, nil
 }
 
-func scheduleArgs(s *domain.DeviceSchedule) (params []byte, onDate *time.Time, err error) {
+func scheduleArgs(s *domain.DeviceSchedule) (params, spec, conds []byte, err error) {
 	p := s.Params
 	if p == nil {
 		p = map[string]any{}
 	}
-	if params, err = json.Marshal(p); err != nil {
-		return nil, nil, fmt.Errorf("postgres: params of a schedule: %w", err)
+	c := s.Conditions
+	if c == nil {
+		c = []domain.ScheduleCondition{}
 	}
-	if !s.OnDate.IsZero() {
-		d := s.OnDate
-		onDate = &d
+	if params, err = json.Marshal(p); err == nil {
+		if spec, err = json.Marshal(s.Spec); err == nil {
+			conds, err = json.Marshal(c)
+		}
 	}
-	return params, onDate, nil
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("postgres: a schedule: %w", err)
+	}
+	return params, spec, conds, nil
 }
 
 // Create implements domain.DeviceScheduleRepository.
 func (r *DeviceSchedules) Create(ctx context.Context, s *domain.DeviceSchedule) error {
-	params, onDate, err := scheduleArgs(s)
+	params, spec, conds, err := scheduleArgs(s)
 	if err != nil {
 		return err
 	}
 	return wrapErr("create schedule", r.pool.QueryRow(ctx, sqlScheduleCreate, s.HomeID, s.DeviceID, s.Action, params,
-		s.Days, s.Minute, onDate, s.Enabled, s.PausedWhy, s.Report, s.CreatedBy, s.UpdatedAt).Scan(&s.ID, &s.CreatedAt))
+		s.Kind, spec, conds, s.Enabled, s.PausedWhy, s.Report, s.CreatedBy, s.UpdatedAt).Scan(&s.ID, &s.CreatedAt))
 }
 
 // Get implements domain.DeviceScheduleRepository.
@@ -113,12 +119,12 @@ func (r *DeviceSchedules) ListEnabled(ctx context.Context) ([]*domain.DeviceSche
 
 // Update implements domain.DeviceScheduleRepository.
 func (r *DeviceSchedules) Update(ctx context.Context, s *domain.DeviceSchedule) error {
-	params, onDate, err := scheduleArgs(s)
+	params, spec, conds, err := scheduleArgs(s)
 	if err != nil {
 		return err
 	}
-	return execAffecting(ctx, r.pool, "update schedule", sqlScheduleUpdate, s.HomeID, s.ID, s.Action, params, s.Days,
-		s.Minute, onDate, s.Enabled, s.PausedWhy, s.Report, s.CreatedBy, s.UpdatedAt)
+	return execAffecting(ctx, r.pool, "update schedule", sqlScheduleUpdate, s.HomeID, s.ID, s.Action, params, s.Kind,
+		spec, conds, s.Enabled, s.PausedWhy, s.Report, s.CreatedBy, s.UpdatedAt)
 }
 
 // Delete implements domain.DeviceScheduleRepository.

@@ -20,7 +20,24 @@ type fakeSchedules struct {
 	hub  *fakeHub
 	rows []*domain.DeviceSchedule
 	runs map[int64]*domain.ScheduleRun
+	// place: the home has a city (the sun is known); power: the grid and
+	// the battery are known.
+	place, power bool
 }
+
+func (f *fakeSchedules) NextRun(_ context.Context, s *domain.DeviceSchedule) (time.Time, bool) {
+	return s.Next(time.Date(2026, 12, 7, 14, 0, 0, 0, time.UTC), time.UTC, f.sun)
+}
+
+func (f *fakeSchedules) sun(day time.Time) (time.Time, time.Time, bool) {
+	return day.Add(6 * time.Hour), day.Add(14 * time.Hour), f.place
+}
+
+func (f *fakeSchedules) SunToday(context.Context, int64) (time.Time, time.Time, bool) {
+	return f.sun(time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC))
+}
+
+func (f *fakeSchedules) PowerKnown(context.Context) bool { return f.power }
 
 func (f *fakeSchedules) List(_ context.Context, homeID int64) ([]*domain.DeviceSchedule, error) {
 	f.mu.Lock()
@@ -63,6 +80,12 @@ func (f *fakeSchedules) Add(_ context.Context, u *domain.User, s *domain.DeviceS
 	if !f.MayManage(u, s) {
 		return devices.ErrNotAllowed
 	}
+	if err := s.Validate(); err != nil {
+		return err
+	}
+	if s.Kind == domain.KindSun && !f.place {
+		return devices.ErrNoPlace
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	s.ID, s.CreatedBy, s.Enabled, s.Report = int64(len(f.rows)+1), u.ID, true, domain.ReportAll
@@ -87,6 +110,9 @@ func (f *fakeSchedules) set(id int64, change func(*domain.DeviceSchedule)) (*dom
 func (f *fakeSchedules) Change(_ context.Context, u *domain.User, s *domain.DeviceSchedule) error {
 	if !f.MayManage(u, s) {
 		return devices.ErrNotAllowed
+	}
+	if err := s.Validate(); err != nil {
+		return err
 	}
 	_, err := f.set(s.ID, func(x *domain.DeviceSchedule) { *x = *s; x.CreatedBy = u.ID })
 	return err
@@ -177,9 +203,9 @@ func TestSchedulesNew(t *testing.T) {
 		t.Fatalf("state %q", tb.state(t))
 	}
 	tb.text(t, "25:99")
-	tb.expectLast(t, "Type the time like 07:30")
-	tb.text(t, "7:30")
-	ready := tb.expectLast(t, "When: weekdays, 07:30")
+	tb.expectLast(t, "Type the times like 07:30")
+	tb.text(t, "19:00 7:30")
+	ready := tb.expectLast(t, "When: weekdays, 07:30, 19:00")
 	if !strings.Contains(ready.text, "⚠️ It goes out without asking") || tb.state(t) != "" {
 		t.Errorf("ready %q, state %q", ready.text, tb.state(t))
 	}
@@ -189,7 +215,7 @@ func TestSchedulesNew(t *testing.T) {
 		t.Fatalf("%d schedules", len(f.rows))
 	}
 	s := f.rows[0]
-	if s.Days != daysWeekdays || s.Minute != 7*60+30 || s.Params["mode"] != "auto" || s.Action != "mode" {
+	if s.Kind != domain.KindWeekly || s.Spec.Days != daysWeekdays || !slices.Equal(s.Spec.Times, []int{7*60 + 30, 19 * 60}) || s.Params["mode"] != "auto" || s.Action != "mode" {
 		t.Errorf("saved %+v", s)
 	}
 	for _, want := range []string{"Next: ", "Reports: every run"} {
@@ -222,24 +248,24 @@ func TestSchedulesOnceAndChange(t *testing.T) {
 	tb.press(t, tb.api.last().messageID, cbSchedules+"n:1")
 	tb.press(t, tb.api.last().messageID, cbSchedules+"na:1:pulse")
 	when := tb.expectLast(t, "When: every day")
-	once := buttonWith(t, when, cbSchedules+"w:")
-	once = once[:strings.LastIndex(once, ":")+1] + "once"
-	tb.press(t, when.messageID, once)
-	tb.expectLast(t, "day and the time")
+	tb.press(t, when.messageID, kindButton(t, when, domain.KindOnce))
+	tb.expectLast(t, "Day and time")
 	tb.press(t, when.messageID, buttonWith(t, when, cbSchedules+"t:"))
 	tb.text(t, "tomorrow 7:30")
 	ready := tb.expectLast(t, "07:30")
 	tb.press(t, ready.messageID, buttonWith(t, ready, cbSchedules+"y:"))
-	if len(f.rows) != 1 || f.rows[0].Days != 0 || f.rows[0].OnDate.IsZero() || f.rows[0].Minute != 450 {
+	if len(f.rows) != 1 || f.rows[0].Kind != domain.KindOnce || !slices.Equal(f.rows[0].Spec.Times, []int{450}) {
 		t.Fatalf("saved %+v", f.rows)
 	}
 	want := tb.now().In(tb.user(t).Location()).AddDate(0, 0, 1)
-	if d := f.rows[0].OnDate; d.Day() != want.Day() || d.Month() != want.Month() {
+	if d := f.rows[0].Spec.Date; d != want.Format(time.DateOnly) {
 		t.Errorf("on %v, want %v", d, want)
 	}
 
 	// Change when: every day at 08:00, the action and params kept.
 	tb.press(t, ready.messageID, cbSchedules+"e:1")
+	when = tb.api.last()
+	tb.press(t, when.messageID, kindButton(t, when, domain.KindWeekly))
 	when = tb.api.last()
 	every := buttonWith(t, when, cbSchedules+"w:")
 	every = every[:strings.LastIndex(every, ":")+1] + "d"
@@ -248,7 +274,8 @@ func TestSchedulesOnceAndChange(t *testing.T) {
 	tb.text(t, "08:00")
 	ready = tb.api.last()
 	tb.press(t, ready.messageID, buttonWith(t, ready, cbSchedules+"y:"))
-	if len(f.rows) != 1 || f.rows[0].Days != domain.EveryDay || f.rows[0].Minute != 480 || f.rows[0].Action != "pulse" {
+	if len(f.rows) != 1 || f.rows[0].Kind != domain.KindWeekly || f.rows[0].Spec.Days != domain.EveryDay ||
+		!slices.Equal(f.rows[0].Spec.Times, []int{480}) || f.rows[0].Spec.Date != "" || f.rows[0].Action != "pulse" {
 		t.Errorf("changed %+v", f.rows)
 	}
 }
@@ -260,8 +287,8 @@ func TestSchedulesOthers(t *testing.T) {
 	h.views[0].Helpers = []string{"mode"}
 	owner := tb.user(t)
 	f.rows = []*domain.DeviceSchedule{
-		{ID: 1, HomeID: owner.ID, DeviceID: 1, Action: "mode", Params: map[string]any{"mode": "on"}, Days: domain.EveryDay, Minute: 600, Enabled: true, CreatedBy: owner.ID},
-		{ID: 2, HomeID: owner.ID, DeviceID: 1, Action: "pulse", Params: map[string]any{}, Days: domain.EveryDay, Minute: 660, Enabled: true, CreatedBy: owner.ID},
+		{ID: 1, HomeID: owner.ID, DeviceID: 1, Action: "mode", Params: map[string]any{"mode": "on"}, Kind: domain.KindWeekly, Spec: daily(600), Enabled: true, CreatedBy: owner.ID},
+		{ID: 2, HomeID: owner.ID, DeviceID: 1, Action: "pulse", Params: map[string]any{}, Kind: domain.KindWeekly, Spec: daily(660), Enabled: true, CreatedBy: owner.ID},
 	}
 	f.runs[1] = &domain.ScheduleRun{ScheduleID: 1, DueAt: tb.now(), Status: domain.RunFailed, Text: "Skipped: it is raining"}
 	tb.join(t, olga, tb.invite(t, domain.RoleAdmin))
@@ -301,31 +328,79 @@ func TestParseScheduleTime(t *testing.T) {
 	day := func(m time.Month, d int) time.Time { return time.Date(2026, m, d, 0, 0, 0, 0, time.UTC) }
 	cases := []struct {
 		text   string
-		once   bool
 		minute int
 		day    time.Time
 		ok     bool
 	}{
-		{"7:30", false, 450, time.Time{}, true},
-		{"07.10", false, 430, time.Time{}, true}, // not the 7th of October
-		{"18.12", false, 18*60 + 12, time.Time{}, true},
-		{"25:99", false, 0, time.Time{}, false},
-		{"weekdays 7:30", false, 0, time.Time{}, false},
-		{"12.12 07.10", true, 430, day(12, 12), true},
-		{"tomorrow 7:30", true, 450, day(12, 8), true},
-		{"завтра 07.05", true, 425, day(12, 8), true},
-		{"7:30 завтра", true, 450, day(12, 8), true},
-		{"15:00", true, 900, day(12, 7), true},        // still ahead today
-		{"13:00", true, 780, day(12, 8), true},        // passed: tomorrow
-		{"12.12", true, 12*60 + 12, day(12, 8), true}, // a lone d.m is a time, as for a repeating one
-		{"soon 7:30", true, 0, time.Time{}, false},
+		{"12.12 07.10", 430, day(12, 12), true},
+		{"tomorrow 7:30", 450, day(12, 8), true},
+		{"завтра 07.05", 425, day(12, 8), true},
+		{"7:30 завтра", 450, day(12, 8), true},
+		{"15:00", 900, day(12, 7), true},        // still ahead today
+		{"13:00", 780, day(12, 8), true},        // passed: tomorrow
+		{"12.12", 12*60 + 12, day(12, 8), true}, // a lone d.m is a time
+		{"25:99", 0, time.Time{}, false},
+		{"soon 7:30", 0, time.Time{}, false},
 	}
 	for _, c := range cases {
-		minute, d, ok := parseScheduleTime(c.text, c.once, now)
+		minute, d, ok := parseScheduleTime(c.text, now)
 		if ok != c.ok || ok && (minute != c.minute || !d.Equal(c.day)) {
-			t.Errorf("%q (once %v) = %d %v %v, want %d %v %v", c.text, c.once, minute, d, ok, c.minute, c.day, c.ok)
+			t.Errorf("%q = %d %v %v, want %d %v %v", c.text, minute, d, ok, c.minute, c.day, c.ok)
 		}
 	}
+}
+
+func TestParseTimes(t *testing.T) {
+	cases := []struct {
+		kind, text string
+		want       domain.ScheduleSpec
+		ok         bool
+	}{
+		{domain.KindWeekly, "7:30", domain.ScheduleSpec{Times: []int{450}}, true},
+		{domain.KindWeekly, "21:15 07:30, 19.00;21:15", domain.ScheduleSpec{Times: []int{450, 1140, 1275}}, true},
+		{domain.KindWeekly, "07.10", domain.ScheduleSpec{Times: []int{430}}, true}, // not the 7th of October
+		{domain.KindWeekly, "weekdays 7:30", domain.ScheduleSpec{}, false},
+		{domain.KindWeekly, "", domain.ScheduleSpec{}, false},
+		{domain.KindWeekly, strings.Repeat("7:30 ", domain.MaxTimes+1), domain.ScheduleSpec{}, false},
+		{domain.KindMonthly, "1 15 07:30", domain.ScheduleSpec{MonthDays: []int{1, 15}, Times: []int{450}}, true},
+		{domain.KindMonthly, "last 20:00", domain.ScheduleSpec{MonthDays: []int{domain.LastDay}, Times: []int{1200}}, true},
+		{domain.KindMonthly, "Останній, 1 9:00", domain.ScheduleSpec{MonthDays: []int{domain.LastDay, 1}, Times: []int{540}}, true}, // the last first, in order
+		{domain.KindMonthly, "32 07:30", domain.ScheduleSpec{}, false},
+		{domain.KindMonthly, "1 15", domain.ScheduleSpec{}, false},
+		{domain.KindMonthly, "07:30", domain.ScheduleSpec{}, false},
+		{domain.KindInterval, "08:00-20:00", domain.ScheduleSpec{From: 480, To: 1200}, true},
+		{domain.KindInterval, "8:00 – 20:30", domain.ScheduleSpec{From: 480, To: 1230}, true},
+		{domain.KindInterval, "20:00-08:00", domain.ScheduleSpec{}, false},
+		{domain.KindInterval, "08:00", domain.ScheduleSpec{}, false},
+		{domain.KindOnce, "08:00", domain.ScheduleSpec{}, false},
+	}
+	for _, c := range cases {
+		var sp domain.ScheduleSpec
+		ok := parseTimes(c.kind, c.text, &sp)
+		if ok != c.ok || ok && (!slices.Equal(sp.Times, c.want.Times) || !slices.Equal(sp.MonthDays, c.want.MonthDays) ||
+			sp.From != c.want.From || sp.To != c.want.To) {
+			t.Errorf("%s %q = %v %+v, want %v %+v", c.kind, c.text, ok, sp, c.ok, c.want)
+		}
+	}
+}
+
+// daily is the spec of every day at minute.
+func daily(minute int) domain.ScheduleSpec {
+	return domain.ScheduleSpec{Days: domain.EveryDay, Times: []int{minute}}
+}
+
+// kindButton is the button of a draft's when screen that picks kind.
+func kindButton(t *testing.T, m sentMessage, kind string) string {
+	t.Helper()
+	k := buttonWith(t, m, cbSchedules+"k:")
+	return k[:strings.LastIndex(k, ":")+1] + kind
+}
+
+// draftToken is the token of the draft on a when screen.
+func draftToken(t *testing.T, m sentMessage) string {
+	t.Helper()
+	k := strings.TrimPrefix(buttonWith(t, m, cbSchedules+"k:"), cbSchedules+"k:")
+	return k[:strings.Index(k, ":")]
 }
 
 // startDraft opens a new schedule of the mode action set to auto and
@@ -364,14 +439,12 @@ func TestSchedulesDays(t *testing.T) {
 	}
 	tb.expectLast(t, "When: Sun")
 
-	// Once, then a day: back to that weekday.
-	tb.press(t, when.messageID, base+"once")
-	tb.expectLast(t, "Press ⌨️ Time and type the day")
-	tb.press(t, when.messageID, day(int(time.Wednesday)))
-	tb.expectLast(t, "When: Wed")
-
 	// A once in the past is refused while typing.
-	tb.press(t, when.messageID, base+"once")
+	tb.press(t, when.messageID, cbSchedules+"k:"+token+":once")
+	tb.expectLast(t, "Press ⌨️ Day and time")
+	if tb.api.last().hasButton(day(int(time.Monday))) {
+		t.Error("a once schedule offers the weekdays")
+	}
 	tb.press(t, when.messageID, cbSchedules+"t:"+token)
 	tb.expectLast(t, "Type the day and the time")
 	tb.text(t, "today 09:00") // the test clock is 14:00
@@ -379,7 +452,7 @@ func TestSchedulesDays(t *testing.T) {
 	tb.text(t, "today 18:00")
 	ready := tb.expectLast(t, "18:00")
 	tb.press(t, ready.messageID, cbSchedules+"y:"+token)
-	if len(f.rows) != 1 || f.rows[0].Days != 0 || f.rows[0].Minute != 18*60 {
+	if len(f.rows) != 1 || f.rows[0].Kind != domain.KindOnce || f.rows[0].Spec.Days != 0 || !slices.Equal(f.rows[0].Spec.Times, []int{18 * 60}) {
 		t.Errorf("saved %+v", f.rows)
 	}
 	// The draft cannot be sent as an action.
@@ -396,9 +469,8 @@ func TestSchedulesHomeListAndRepair(t *testing.T) {
 	owner := tb.user(t)
 	tb.join(t, olga, tb.invite(t, domain.RoleAdmin))
 	f.rows = []*domain.DeviceSchedule{
-		{ID: 1, HomeID: owner.ID, DeviceID: 1, Action: "level", Params: map[string]any{"n": float64(9)}, Days: domain.EveryDay,
-			Minute: 600, PausedWhy: domain.PausedParams, CreatedBy: 2},
-		{ID: 2, HomeID: owner.ID, DeviceID: 1, Action: "pulse", Params: map[string]any{}, Days: domain.EveryDay, Minute: 660, Enabled: true, CreatedBy: owner.ID},
+		{ID: 1, HomeID: owner.ID, DeviceID: 1, Action: "level", Params: map[string]any{"n": float64(9)}, Kind: domain.KindWeekly, Spec: daily(600), PausedWhy: domain.PausedParams, CreatedBy: 2},
+		{ID: 2, HomeID: owner.ID, DeviceID: 1, Action: "pulse", Params: map[string]any{}, Kind: domain.KindWeekly, Spec: daily(660), Enabled: true, CreatedBy: owner.ID},
 	}
 
 	tb.text(t, "/devices")
@@ -428,4 +500,86 @@ func TestSchedulesHomeListAndRepair(t *testing.T) {
 	edit := tb.api.last()
 	tb.press(t, edit.messageID, buttonWith(t, edit, cbSchedules+"x:"))
 	tb.expectLast(t, "Runs on behalf of")
+}
+
+func TestSchedulesKinds(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	_, f := withSchedules(t, tb)
+	when := startDraft(t, tb)
+	token := draftToken(t, when)
+	press := func(data string) sentMessage {
+		t.Helper()
+		tb.press(t, when.messageID, data)
+		return tb.api.last()
+	}
+
+	// Every 30 min from 08:00 to 20:00.
+	if m := press(kindButton(t, when, domain.KindInterval)); !strings.Contains(m.text, "When: every 1 h, 00:00–23:59, every day") {
+		t.Errorf("interval %q", m.text)
+	}
+	press(cbSchedules + "ev:" + token + ":30")
+	press(cbSchedules + "t:" + token)
+	tb.text(t, "8:00-20:00")
+	tb.expectLast(t, "When: every 30 min, 08:00–20:00, every day")
+
+	// The 1st, the 15th and the last day of the month.
+	press(kindButton(t, when, domain.KindMonthly))
+	tb.expectLast(t, "days of the month not set")
+	press(cbSchedules + "t:" + token)
+	tb.text(t, "15 1 last 07:30")
+	tb.expectLast(t, "When: monthly on 1, 15, the last day, 07:30")
+
+	// The sun needs the city of the home.
+	m := press(kindButton(t, when, domain.KindSun))
+	if !strings.Contains(m.text, "When: at sunrise, every day") || !strings.Contains(m.text, "Settings") ||
+		m.hasButton(cbSchedules+"t:"+token) {
+		t.Errorf("sun %q %v", m.text, m.inlineData())
+	}
+	press(cbSchedules + "su:" + token + ":s")
+	press(cbSchedules + "of:" + token + ":-30")
+	press(cbSchedules + "y:" + token)
+	if a := tb.api.answers[len(tb.api.answers)-1]; !strings.Contains(a, "Settings") || len(f.rows) != 0 {
+		t.Errorf("saved without a place: %q, %d", a, len(f.rows))
+	}
+	f.place = true
+	if m := press(cbSchedules + "of:" + token + ":-15"); !strings.Contains(m.text, "When: at sunset −15 min, every day") ||
+		!strings.Contains(m.text, "Today: sunrise 08:00, sunset 16:00") {
+		t.Errorf("sun %q", m.text)
+	}
+
+	// Conditions: the device's states, then the grid and the battery
+	// once they are known.
+	m = press(cbSchedules + "cn:" + token)
+	if !strings.Contains(m.text, "Run only if:") || m.hasButton(cbSchedules+"cg:"+token+":off") ||
+		!m.hasButton(cbSchedules+"cs:"+token+":1:0") || m.hasButton(cbSchedules+"cs:"+token+":2:0") {
+		t.Errorf("conditions %q %v", m.text, m.inlineData())
+	}
+	press(cbSchedules + "cs:" + token + ":0:1") // the door closed
+	tb.expectLast(t, "If: Door: closed")
+	press(cbSchedules + "cs:" + token + ":0:0") // the door open instead
+	if m := tb.api.last(); !strings.Contains(m.text, "If: Door: open") || strings.Contains(m.text, "closed") {
+		t.Errorf("replaced %q", m.text)
+	}
+	f.power = true
+	press(cbSchedules + "cn:" + token)
+	press(cbSchedules + "cg:" + token + ":off")
+	m = press(cbSchedules + "cb:" + token + ":min:50")
+	if !strings.Contains(m.text, "If: Door: open; no grid; 🔋 ≥ 50%") || m.hasButton(cbSchedules+"cn:"+token) {
+		t.Errorf("three conditions %q %v", m.text, m.inlineData())
+	}
+	press(cbSchedules + "cx:" + token + ":0")
+	press(cbSchedules + "y:" + token)
+	if len(f.rows) != 1 {
+		t.Fatalf("%d schedules", len(f.rows))
+	}
+	s := f.rows[0]
+	if s.Kind != domain.KindSun || s.Spec.Sun != domain.Sunset || s.Spec.Offset != -15 || s.Spec.Times != nil ||
+		len(s.Conditions) != 2 || s.Conditions[0].Kind != domain.CondGrid || s.Conditions[1].Number != 50 {
+		t.Errorf("saved %+v", s)
+	}
+	card := tb.api.last()
+	if !strings.Contains(card.text, "If: no grid; 🔋 ≥ 50%") {
+		t.Errorf("card %q", card.text)
+	}
 }

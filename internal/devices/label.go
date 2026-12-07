@@ -65,3 +65,59 @@ func ActionLabel(tr *i18n.Translator, lang domain.Language, v *View, action stri
 	}
 	return title
 }
+
+// CondText renders a condition of a schedule: "grid on", "battery ≥ 50%",
+// "Door: closed"; with now (not nil) also the value it was checked
+// against.
+func CondText(tr *i18n.Translator, lang domain.Language, v *View, c domain.ScheduleCondition, now *string) string {
+	var text, was string
+	switch c.Kind {
+	case domain.CondGrid:
+		text = tr.T(lang, "devices.cond_grid_"+c.Value)
+		if now != nil && *now != "" {
+			was = tr.T(lang, "devices.cond_grid_is_"+*now)
+		}
+	case domain.CondBatteryMin, domain.CondBatteryMax:
+		text = tr.T(lang, "devices.cond_"+c.Kind, map[string]any{"N": c.Number})
+		if now != nil && *now != "" {
+			was = *now + "%"
+		}
+	case domain.CondState:
+		title, value := c.State, c.Value
+		var def *StateDef
+		if v != nil && v.Manifest != nil {
+			for i := range v.Manifest.States {
+				if v.Manifest.States[i].ID == c.State {
+					def = &v.Manifest.States[i]
+				}
+			}
+		}
+		render := func(x string) string {
+			switch {
+			case def == nil:
+				return x
+			case def.Type == TypeBool && x == "true":
+				return tr.T(lang, "devices.yes")
+			case def.Type == TypeBool && x == "false":
+				return tr.T(lang, "devices.no")
+			}
+			return def.ValueIn(lang, x)
+		}
+		if def != nil {
+			title = def.TitleIn(lang)
+		}
+		text = title + ": " + render(value)
+		if now != nil && *now != "" {
+			was = render(*now)
+		}
+	default:
+		text = c.Kind
+	}
+	if now == nil {
+		return text
+	}
+	if was == "" {
+		was = tr.T(lang, "devices.cond_unknown")
+	}
+	return tr.T(lang, "devices.cond_was", map[string]any{"Cond": text, "Now": was})
+}

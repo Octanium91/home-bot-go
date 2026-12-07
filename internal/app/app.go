@@ -428,13 +428,15 @@ func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *p
 	ast.SetChanges(changes, buildinfo.Get)
 	// The devices of the home over MQTT (docs/DEVICES.md): the broker is
 	// set in the bot, its address sealed among the secrets.
+	wx := weather.New()
 	hub := devices.New(repos, tr, loadBroker(ctx, secrets, r.box, logger), devices.Dial,
-		homeState(repos, mon, weather.New()), logger)
+		homeState(repos, mon, wx), logger)
 	if err := hub.Load(ctx); err != nil {
 		return last, fmt.Errorf("load the devices: %w", err)
 	}
 	// Their schedules run on a wall clock Telegram confirmed.
 	schedules := devices.NewSchedules(repos, hub, tr, serverTime, logger)
+	schedules.SetPlace(homePlace(repos, wx))
 	bot, err := telegram.New(cfg, telegram.Deps{
 		Repos:         repos,
 		Translator:    tr,

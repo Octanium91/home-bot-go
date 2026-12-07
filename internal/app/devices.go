@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"strings"
 	"sync"
 	"time"
 
@@ -138,5 +139,24 @@ func homeState(repos *domain.Repositories, mon *monitor.Monitor, wx *weather.Cli
 			}
 		}
 		return st
+	}
+}
+
+// homePlace tells where a home is: its city (⚙️ Settings) as the weather
+// finds it; devices.ErrNoPlace without a city.
+func homePlace(repos *domain.Repositories, wx *weather.Client) func(ctx context.Context, homeID int64) (float64, float64, error) {
+	return func(ctx context.Context, homeID int64) (float64, float64, error) {
+		loc, err := repos.Locations.Get(ctx, homeID)
+		if errors.Is(err, domain.ErrNotFound) || err == nil && strings.TrimSpace(loc.City) == "" {
+			return 0, 0, devices.ErrNoPlace
+		}
+		if err != nil {
+			return 0, 0, err
+		}
+		p, err := wx.Place(ctx, loc.City)
+		if err != nil {
+			return 0, 0, err
+		}
+		return p.Lat, p.Lon, nil
 	}
 }
