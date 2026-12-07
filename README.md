@@ -69,8 +69,9 @@ get the alerts, not the money).
   only when the grid, the battery or a state of the device says so, and
   report the result; a time missed while the bot or the device was down is
   never sent late.
-  [docs/DEVICES.md](docs/DEVICES.md) is the protocol for firmware, the
-  compose file has an optional Mosquitto broker.
+  [docs/DEVICES.md](docs/DEVICES.md) is the protocol for firmware. The
+  compose file runs a Mosquitto broker the bot keeps itself: the devices are
+  turned on in the chat, and each device gets its login with its key.
 
 ## Quick start
 

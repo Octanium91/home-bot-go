@@ -465,11 +465,9 @@ func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *p
 			default:
 			}
 		},
-		Devices:   hub,
-		Schedules: schedules,
-		SaveBroker: func(ctx context.Context, address string) error {
-			return saveBroker(ctx, secrets, r.box, address)
-		},
+		Devices:    hub,
+		Schedules:  schedules,
+		Broker:     newBrokerAdmin(ctx, newBundled(), secrets, r.box, repos, logger),
 		LastUpdate: last,
 		Logger:     logger,
 	})

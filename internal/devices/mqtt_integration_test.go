@@ -3,7 +3,9 @@ package devices
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -14,26 +16,43 @@ import (
 )
 
 // TestMQTTIntegration runs the hub against a real broker: the mqtt service
-// of docker-compose.yml with a user homebot and a user gate-1.
+// of docker-compose.yml, whose admin's password is given:
 //
-//	TEST_MQTT_BOT=mqtt://homebot:<password>@127.0.0.1:1883
-//	TEST_MQTT_DEVICE=mqtt://gate-1:<password>@127.0.0.1:1883
+//	TEST_MQTT_ADMIN=mqtt://admin:<password>@127.0.0.1:1883
 //
-// The device registers, the bot sends a command and gets the result, and
-// the ACL keeps the device off another device's topics.
+// The bot turns the bundled broker on and makes the device's login, the
+// device registers, the bot sends a command and gets the result, the role
+// keeps the device off another device's topics, and switched off the
+// broker lets nobody in.
 func TestMQTTIntegration(t *testing.T) {
-	botURL, devURL := os.Getenv("TEST_MQTT_BOT"), os.Getenv("TEST_MQTT_DEVICE")
-	if botURL == "" || devURL == "" {
-		t.Skip("TEST_MQTT_BOT / TEST_MQTT_DEVICE not set")
+	adminURL := os.Getenv("TEST_MQTT_ADMIN")
+	if adminURL == "" {
+		t.Skip("TEST_MQTT_ADMIN not set")
+	}
+	admin, err := ParseBroker(adminURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "password")
+	if err := os.WriteFile(file, []byte(admin.Password), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bundled := NewBundled(file, []string{"nowhere.invalid:1883", admin.Host})
+	const id = "gate-1"
+	botURL, err := bundled.Enable(context.Background(), []string{id})
+	if err != nil {
+		t.Fatalf("Enable: %v", err)
 	}
 	bot, err := ParseBroker(botURL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	devBroker, err := ParseBroker(devURL)
+	devPassword, err := bundled.SetDevice(context.Background(), id)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("SetDevice: %v", err)
 	}
+	devBroker := Broker{Server: "tcp://" + admin.Host, Host: admin.Host, User: id, Password: devPassword}
+	defer func() { _ = bundled.RemoveDevice(context.Background(), id) }()
 	tr, err := i18n.New()
 	if err != nil {
 		t.Fatal(err)
@@ -49,13 +68,12 @@ func TestMQTTIntegration(t *testing.T) {
 	defer func() { cancel(); <-done }()
 	waitFor(t, "the bot to connect", func() bool { _, _, ok := hub.Broker(); return ok })
 
-	v, enc, err := hub.Add(ctx, 1, devBroker.User, 1)
+	v, enc, err := hub.Add(ctx, 1, id, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = hub.Remove(context.Background(), 1, v.ID) }()
 	key, _ := DecodeKey(enc)
-	id := devBroker.User
 
 	// The device, as DEVICES.md tells it to behave.
 	home := make(chan []byte, 4)
@@ -152,4 +170,60 @@ func TestMQTTIntegration(t *testing.T) {
 		other.Disconnect(100)
 	}
 	waitFor(t, "offline", func() bool { v, _ = hub.Get(1, v.ID); return !v.Online })
+
+	// The device may not read another device's commands.
+	spy := mqtt.NewClient(mqtt.NewClientOptions().AddBroker(devBroker.Server).SetClientID(id + "-spy").
+		SetUsername(id).SetPassword(devPassword))
+	if tok := spy.Connect(); !tok.WaitTimeout(10*time.Second) || tok.Error() != nil {
+		t.Fatalf("spy connect: %v", tok.Error())
+	}
+	spied := make(chan string, 1)
+	spy.Subscribe(Topic("gate-9", KindCmd), 1, func(_ mqtt.Client, m mqtt.Message) { spied <- m.Topic() }).Wait()
+	sender := mqtt.NewClient(mqtt.NewClientOptions().AddBroker(bot.Server).SetClientID("homebot-test").
+		SetUsername(bot.User).SetPassword(bot.Password))
+	if tok := sender.Connect(); !tok.WaitTimeout(10*time.Second) || tok.Error() != nil {
+		t.Fatalf("sender connect: %v", tok.Error())
+	}
+	sender.Publish(Topic("gate-9", KindCmd), 1, false, []byte("x")).Wait()
+	sender.Disconnect(100)
+	select {
+	case topic := <-spied:
+		t.Errorf("the device read %s", topic)
+	case <-time.After(500 * time.Millisecond):
+	}
+	spy.Disconnect(100)
+
+	// Switched off, the broker lets neither the device nor the bot in; a
+	// new password of the device locks the old one out.
+	login := func(user, password string) error {
+		c := mqtt.NewClient(mqtt.NewClientOptions().AddBroker(devBroker.Server).SetClientID(user + "-try").
+			SetUsername(user).SetPassword(password).SetConnectRetry(false).SetAutoReconnect(false))
+		tok := c.Connect()
+		if !tok.WaitTimeout(10 * time.Second) {
+			return errors.New("timed out")
+		}
+		if tok.Error() == nil {
+			c.Disconnect(100)
+		}
+		return tok.Error()
+	}
+	if err := bundled.Disable(context.Background(), []string{id}); err != nil {
+		t.Fatal(err)
+	}
+	if login(id, devPassword) == nil || login(BotUser, bot.Password) == nil {
+		t.Error("logged in while switched off")
+	}
+	if _, err := bundled.Enable(context.Background(), []string{id}); err != nil {
+		t.Fatal(err)
+	}
+	if err := login(id, devPassword); err != nil {
+		t.Errorf("the device after switching on: %v", err)
+	}
+	newPassword, err := bundled.SetDevice(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if login(id, devPassword) == nil || login(id, newPassword) != nil {
+		t.Error("the old password still works or the new one does not")
+	}
 }

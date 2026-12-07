@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -336,13 +337,57 @@ func TestDevicesManage(t *testing.T) {
 	tb.expectLast(t, "📡 Devices of the home")
 }
 
+// fakeBroker is the broker settings: a bundled broker that is there or
+// not, in use or not.
+type fakeBroker struct {
+	bundled, active, fail bool
+	enabled, disabled     int
+	own, removed          []string
+	logins                map[string]int
+}
+
+func (f *fakeBroker) Bundled() bool { return f.bundled }
+func (f *fakeBroker) Active() bool  { return f.active }
+func (f *fakeBroker) Port() string  { return "1883" }
+
+func (f *fakeBroker) Enable(context.Context) error {
+	if f.fail {
+		return devices.ErrNoBundled
+	}
+	f.enabled++
+	return nil
+}
+
+func (f *fakeBroker) Disable(context.Context) error { f.disabled++; return nil }
+
+func (f *fakeBroker) SetOwn(_ context.Context, address string) error {
+	f.own = append(f.own, address)
+	return nil
+}
+
+func (f *fakeBroker) DevicePassword(_ context.Context, id string) (string, error) {
+	if !f.active {
+		return "", nil
+	}
+	if f.logins == nil {
+		f.logins = map[string]int{}
+	}
+	f.logins[id]++
+	return "pw-" + id + "-" + strconv.Itoa(f.logins[id]), nil
+}
+
+func (f *fakeBroker) RemoveDevice(_ context.Context, id string) error {
+	f.removed = append(f.removed, id)
+	return nil
+}
+
 func TestDevicesBroker(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
 	h := withDevices(t, tb)
 	h.broker = ""
-	var saved []string
-	tb.deps.SaveBroker = func(_ context.Context, a string) error { saved = append(saved, a); return nil }
+	fb := &fakeBroker{}
+	tb.deps.Broker = fb
 
 	tb.text(t, "/devices")
 	list := tb.expectLast(t, "Broker: not set")
@@ -351,13 +396,13 @@ func TestDevicesBroker(t *testing.T) {
 	tb.expectLast(t, "Send the address of the broker")
 	tb.text(t, "http://nope")
 	tb.expectLast(t, "I don't understand the address")
-	if len(saved) != 0 {
-		t.Fatalf("saved %v", saved)
+	if len(fb.own) != 0 {
+		t.Fatalf("saved %v", fb.own)
 	}
 	tb.text(t, "mqtt://homebot:secret@mqtt:1883")
 	tb.expectLast(t, "Saved. The bot restarts")
-	if len(saved) != 1 || saved[0] != "mqtt://homebot:secret@mqtt:1883" {
-		t.Errorf("saved %v", saved)
+	if len(fb.own) != 1 || fb.own[0] != "mqtt://homebot:secret@mqtt:1883" {
+		t.Errorf("saved %v", fb.own)
 	}
 	if !tb.restartWanted.Load() {
 		t.Error("no restart asked")
@@ -466,5 +511,83 @@ func TestDevicesCheck(t *testing.T) {
 	tb.tap(t, olga, tb.lastTo(t, olga.id).messageID, domain.CBDevice+"1")
 	if tb.lastTo(t, olga.id).hasButton(cbDevices + "t:1") {
 		t.Error("a viewer may check")
+	}
+}
+
+// TestDevicesBundled: the devices are turned on and off from the chat with
+// the bundled broker, which gives each device its login.
+func TestDevicesBundled(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	h := withDevices(t, tb)
+	h.broker = ""
+	fb := &fakeBroker{bundled: true, fail: true}
+	tb.deps.Broker = fb
+
+	tb.text(t, "/devices")
+	list := tb.expectLast(t, "Devices are off: turn them on")
+	tb.press(t, list.messageID, cbDevices+"on")
+	tb.expectLast(t, "The built-in broker does not answer")
+	if tb.restartWanted.Load() {
+		t.Error("a restart after a failure")
+	}
+	fb.fail = false
+	tb.press(t, list.messageID, cbDevices+"on")
+	tb.expectLast(t, "Devices are on")
+	if fb.enabled != 1 || !tb.restartWanted.Load() {
+		t.Errorf("enabled %d, restart %v", fb.enabled, tb.restartWanted.Load())
+	}
+
+	// After the restart: the bundled broker is in use.
+	tb.restartWanted.Store(false)
+	fb.active, h.broker = true, "homebot@127.0.0.1:1883"
+	tb.text(t, "/devices")
+	list = tb.expectLast(t, "Broker: built-in broker · connected")
+	if list.hasButton(cbDevices + "on") {
+		t.Error("turn on offered while on")
+	}
+	tb.press(t, list.messageID, cbDevices+"broker")
+	tb.expectLast(t, "port 1883")
+	tb.press(t, list.messageID, cbDevices+"add")
+	tb.text(t, "gate-2")
+	added := tb.expectLast(t, "Device gate-2 is added")
+	if !strings.Contains(added.text, "user gate-2, password:\n\npw-gate-2-1") || !strings.Contains(added.text, "port 1883") {
+		t.Errorf("added %q", added.text)
+	}
+	tb.press(t, list.messageID, cbDevices+"ky:1")
+	if m := tb.expectLast(t, "TmV3LWtleQ=="); !strings.Contains(m.text, "pw-gate-1-1") {
+		t.Errorf("new key %q", m.text)
+	}
+	tb.press(t, list.messageID, cbDevices+"rmy:2")
+	if !slices.Equal(fb.removed, []string{"gate-2"}) {
+		t.Errorf("removed logins %v", fb.removed)
+	}
+
+	// Off: the bundled broker lets nobody in.
+	tb.press(t, list.messageID, cbDevices+"boff")
+	tb.expectLast(t, "Switch the devices off?")
+	tb.press(t, list.messageID, cbDevices+"boffy")
+	tb.expectLast(t, "Saved. The bot restarts")
+	if fb.disabled != 1 || len(fb.own) != 0 || !tb.restartWanted.Load() {
+		t.Errorf("disabled %d, own %v", fb.disabled, fb.own)
+	}
+}
+
+// TestDevicesOwnBrokerLogin: with the owner's broker the device's login is
+// theirs to make.
+func TestDevicesOwnBrokerLogin(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	withDevices(t, tb)
+	tb.deps.Broker = &fakeBroker{bundled: true}
+	tb.text(t, "/devices")
+	list := tb.api.last()
+	if list.hasButton(cbDevices + "on") {
+		t.Error("turn on offered with the owner's broker set")
+	}
+	tb.press(t, list.messageID, cbDevices+"add")
+	tb.text(t, "gate-2")
+	if m := tb.expectLast(t, "login with the user gate-2 in your broker"); strings.Contains(m.text, "password") {
+		t.Errorf("added %q", m.text)
 	}
 }

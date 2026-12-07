@@ -137,29 +137,19 @@ model `qwen2.5vl`.
 
 ### Devices: MQTT
 
-Optional. The bot talks to devices of the home (an ESP board, a Raspberry
-Pi) through an MQTT broker; the protocol is in [DEVICES.md](DEVICES.md). The
-compose file has a Mosquitto broker that does not start unless asked:
+The bot talks to devices of the home (an ESP board, a Raspberry Pi) through
+an MQTT broker; the protocol is in [DEVICES.md](DEVICES.md). The compose
+file runs a Mosquitto broker (the `mqtt` service) that lets nobody in until
+the owner turns the devices on in the bot: `/devices` → ▶️ Turn on devices.
+Nothing to do on the server: at its first start the broker makes the
+password of its admin and gives the bot a copy (the `mqttadmin` volume, read
+only by the bot); the bot makes its own login and one per device it adds,
+shown with the device's key. Devices on the network connect to port 1883 of
+this machine (`MQTT_PORT` in `.env`). With host networking the bot finds the
+broker on `127.0.0.1:MQTT_PORT` by itself.
 
-```bash
-docker compose --profile devices up -d mqtt
-```
-
-It takes no anonymous clients. Make a user for the bot and one per device;
-the user name of a device is its id, which the ACL of the compose file
-matches to its topics:
-
-```bash
-docker compose exec -u mosquitto mqtt mosquitto_passwd -b /mosquitto/data/passwd homebot '<bot password>'
-docker compose exec -u mosquitto mqtt mosquitto_passwd -b /mosquitto/data/passwd gate-1 '<device password>'
-docker compose kill -s HUP mqtt
-```
-
-The last line makes Mosquitto read the passwords again; `mosquitto_passwd
--D /mosquitto/data/passwd gate-1` removes a user. Then in the bot: `/devices`
-→ 🔌 Broker → ✏️ Set the address, `mqtt://homebot:<bot password>@mqtt:1883`
-(`127.0.0.1:1883` with host networking). Devices on the network connect to
-port 1883 of this machine (`MQTT_PORT` in `.env`).
+A broker of your own works too: 🔌 Broker → ✏️ Own broker, then the logins
+are yours to make (DEVICES.md §10).
 
 ### Update
 
@@ -179,7 +169,9 @@ The bot keeps everything in two volumes, named after the folder (`home-bot`):
 
 * `home-bot_pgdata`: the database;
 * `home-bot_botdata`: `settings.json`, `secret.key` and `telegram.token`.
-* `home-bot_mqttdata`: the passwords of the MQTT broker, when it runs.
+* `home-bot_mqttdata` and `home-bot_mqttadmin`: the logins of the MQTT
+  broker and its admin's password (without them, turn the devices on again
+  and give every device 🔑 New key).
 
 Back up **both, together**. The Telegram token and the Gemini key are
 encrypted in the database with `secret.key`. A database restored without
