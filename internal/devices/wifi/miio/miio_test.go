@@ -42,6 +42,8 @@ type fakeDevice struct {
 	codes map[string]int // "siid/piid" → code a set answers
 	calls []string
 	ran   []string
+	// slow delays the answer to a set or an action.
+	slow time.Duration
 }
 
 func newFakeDevice(t *testing.T, model string) *fakeDevice {
@@ -98,6 +100,12 @@ func (f *fakeDevice) serve() {
 			continue
 		}
 		result := f.handle(req.Method, req.Params)
+		f.mu.Lock()
+		slow := f.slow
+		f.mu.Unlock()
+		if slow > 0 && (req.Method == "set_properties" || req.Method == "action") {
+			time.Sleep(slow)
+		}
 		body, _ := json.Marshal(map[string]any{"id": req.ID, "result": result})
 		f.conn.WriteToUDP(f.keys.pack(devDID, h.Stamp, append(body, 0)), from)
 	}
@@ -499,18 +507,48 @@ func TestAct(t *testing.T) {
 	}
 }
 
+// A device slow to answer gets an action once, and the answer to the first
+// try of a set counts while the second try waits.
+func TestActSlowDevice(t *testing.T) {
+	dev := newFakeDevice(t, "yeelink.light.color1")
+	dev.setProps(map[string]any{"2/1": false, "2/2": 10, "2/3": 1, "2/4": 2700, "2/5": 1})
+	d := testDriver(newSpecServer(t))
+	cfg := &devices.Config{Addr: dev.addr()}
+	if _, err := d.Act(ctxFor(t, 5*time.Second), cfg, devToken, "on_s2_p1", nil); err != nil {
+		t.Fatal(err)
+	}
+	dev.mu.Lock()
+	dev.slow = 2*tryWait + tryWait/3
+	dev.mu.Unlock()
+	for _, action := range []string{"a2_1", "off_s2_p1"} {
+		r, err := d.Act(ctxFor(t, 5*time.Second), cfg, devToken, action, nil)
+		if err != nil || !r.OK {
+			t.Fatalf("%s: %+v %v", action, r, err)
+		}
+	}
+	ran, _ := dev.log()
+	if fmt.Sprint(ran) != "[2/1]" {
+		t.Fatalf("actions run %v", ran)
+	}
+	if dev.prop("2/1") != false {
+		t.Fatalf("2/1 = %v", dev.prop("2/1"))
+	}
+}
+
 func TestErrors(t *testing.T) {
 	dev := newFakeDevice(t, "yeelink.light.color1")
 	d := testDriver(newSpecServer(t))
 	cfg := &devices.Config{Addr: dev.addr()}
 
-	if _, _, err := d.Read(ctxFor(t, 5*time.Second), cfg, "ffeeddccbbaa99887766554433221100"); !errors.Is(err, devices.ErrAuth) {
+	// A device given a wrong token stays silent: the hub tells that from a
+	// lost answer (devices.ErrSilent).
+	if _, _, err := d.Read(ctxFor(t, 5*time.Second), cfg, "ffeeddccbbaa99887766554433221100"); !errors.Is(err, devices.ErrSilent) {
 		t.Fatalf("wrong token: %v", err)
 	}
 	if _, _, err := d.Read(ctxFor(t, 5*time.Second), cfg, "not a token"); !errors.Is(err, devices.ErrAuth) {
 		t.Fatalf("bad token: %v", err)
 	}
-	if _, err := d.Act(ctxFor(t, 5*time.Second), cfg, "ffeeddccbbaa99887766554433221100", "on_s2_p1", nil); !errors.Is(err, devices.ErrAuth) {
+	if _, err := d.Act(ctxFor(t, 5*time.Second), cfg, "ffeeddccbbaa99887766554433221100", "on_s2_p1", nil); !errors.Is(err, devices.ErrSilent) {
 		t.Fatalf("act with a wrong token: %v", err)
 	}
 

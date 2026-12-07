@@ -13,6 +13,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"hash/fnv"
 	"net"
 	"net/netip"
 	"strings"
@@ -122,6 +124,12 @@ var (
 	ErrUnsupported = errors.New("devices: the bot cannot control this device")
 	// ErrUnreachable: the device did not answer at its address.
 	ErrUnreachable = errors.New("devices: the device did not answer")
+	// ErrSilent: the device answered at its address but not the call. A
+	// device given a wrong key (a Xiaomi token) stays silent, but so does
+	// one whose answer was lost on the way: the hub takes it for a wrong
+	// key only when it happens offlineAfter times in a row, or when a key
+	// was just typed (adding the device, changing its key).
+	ErrSilent = errors.New("devices: the device did not answer the call: a wrong key, or the answer was lost")
 	// ErrNoSpec: the description of the model, which the driver needs to
 	// know what the device can do, is not available (the MIoT spec of a
 	// Xiaomi model when miot-spec.org cannot be reached).
@@ -199,8 +207,12 @@ func WiFiDeviceID(brand, id string) string {
 		}
 	}
 	s := brand + "-" + strings.Trim(b.String(), "-")
-	if len(s) > 32 {
-		s = s[:32]
+	if len(s) <= 32 {
+		return s
 	}
-	return strings.TrimRight(s, "-")
+	// Too long: the start, then a hash of all of it, so ids that differ
+	// only at the end (the last digit of a MAC) stay apart.
+	h := fnv.New32a()
+	h.Write([]byte(s))
+	return strings.TrimRight(s[:23], "-") + "-" + fmt.Sprintf("%08x", h.Sum32())
 }

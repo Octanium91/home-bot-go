@@ -263,10 +263,7 @@ func homeState(repos *domain.Repositories, mon *monitor.Monitor, wx *weather.Cli
 					l := s.Last
 					hi = devices.HomeInverter{Name: inv.Name, Online: true, Grid: l.GridPresent, BatterySOC: l.BatterySOC,
 						BatteryW: l.BatteryPowerW, LoadW: l.LoadPowerW, PVW: l.PVPowerW}
-					if st.Grid == nil {
-						grid, soc, bat, load, pv := l.GridPresent, l.BatterySOC, l.BatteryPowerW, l.LoadPowerW, l.PVPowerW
-						st.Grid, st.BatterySOC, st.BatteryW, st.LoadW, st.PVW = &grid, &soc, &bat, &load, &pv
-					}
+					addHomeInverter(st, l)
 				}
 				st.Inverters = append(st.Inverters, hi)
 			}
@@ -321,4 +318,29 @@ func homePlace(repos *domain.Repositories, wx *weather.Client) func(ctx context.
 		}
 		return p.Lat, p.Lon, nil
 	}
+}
+
+// addHomeInverter adds the sample of one inverter that answers to the
+// state of the home: the grid is off when any inverter lost it, the
+// battery is the lowest charge of those with a battery (one reads some
+// voltage) and the powers are their sums.
+func addHomeInverter(st *devices.HomeState, l *domain.Telemetry) {
+	if st.Grid == nil {
+		grid, bat, load, pv := l.GridPresent, l.BatteryPowerW, l.LoadPowerW, l.PVPowerW
+		st.Grid, st.BatteryW, st.LoadW, st.PVW = &grid, &bat, &load, &pv
+	} else {
+		*st.Grid = *st.Grid && l.GridPresent
+		*st.BatteryW += l.BatteryPowerW
+		*st.LoadW += l.LoadPowerW
+		*st.PVW += l.PVPowerW
+	}
+	if l.BatteryVoltage <= 0 && l.BatterySOC == 0 {
+		return
+	}
+	if st.BatterySOC == nil {
+		soc := l.BatterySOC
+		st.BatterySOC = &soc
+		return
+	}
+	*st.BatterySOC = min(*st.BatterySOC, l.BatterySOC)
 }

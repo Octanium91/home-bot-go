@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -17,6 +18,7 @@ type fakeDriver struct {
 	secret string
 	on     bool
 	down   bool
+	silent bool
 	reads  int
 	acts   []string
 	addrs  []string
@@ -36,6 +38,9 @@ func (f *fakeDriver) Read(_ context.Context, cfg *Config, secret string) (*Manif
 	if f.down {
 		return nil, nil, ErrUnreachable
 	}
+	if f.silent {
+		return nil, nil, ErrSilent
+	}
 	if secret != f.secret {
 		return nil, nil, ErrAuth
 	}
@@ -48,6 +53,9 @@ func (f *fakeDriver) Read(_ context.Context, cfg *Config, secret string) (*Manif
 func (f *fakeDriver) Act(_ context.Context, _ *Config, secret, action string, _ map[string]any) (Result, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.silent {
+		return Result{}, ErrSilent
+	}
 	if secret != f.secret {
 		return Result{}, ErrAuth
 	}
@@ -207,19 +215,67 @@ func TestWiFiSecretAndAddress(t *testing.T) {
 	}
 }
 
+// A device that answers its address but not the call (a lost answer, or a
+// Xiaomi token that changed) is a wrong key only after offlineAfter reads
+// in a row, or at once where a key was just typed.
+func TestWiFiSilent(t *testing.T) {
+	r := newRig(t)
+	drv := &fakeDriver{secret: "pw"}
+	v := r.addPlug(t, drv)
+	poll := func() {
+		r.now = r.now.Add(pollOffline)
+		r.hub.pollDue(context.Background())
+		waitFor(t, "a poll", func() bool {
+			r.hub.mu.Lock()
+			defer r.hub.mu.Unlock()
+			return !r.hub.devs[v.DeviceID].wifi.polling
+		})
+	}
+	drv.mu.Lock()
+	drv.silent = true
+	drv.mu.Unlock()
+	poll()
+	r.hub.mu.Lock()
+	next := r.hub.devs[v.DeviceID].wifi.next.Sub(r.now)
+	r.hub.mu.Unlock()
+	if got, _ := r.hub.Get(homeID, v.ID); !got.Online || slices.Contains(r.journal.types(), domain.EntryDeviceRejected) || next != pollEvery {
+		t.Fatalf("one silent read: online %v, journal %v, next in %v", got.Online, r.journal.types(), next)
+	}
+	if _, err := r.hub.Act(context.Background(), r.owner, homeID, v.ID, "turn_on", nil); !errors.Is(err, ErrNoAnswer) {
+		t.Fatalf("act on a silent device: %v", err)
+	}
+	if err := r.hub.SetSecret(context.Background(), homeID, v.ID, "typed"); !errors.Is(err, ErrAuth) {
+		t.Fatalf("a typed key the device is silent to: %v", err)
+	}
+	for i := 1; i < offlineAfter; i++ {
+		poll()
+	}
+	if got, _ := r.hub.Get(homeID, v.ID); got.Online || !slices.Contains(r.journal.types(), domain.EntryDeviceRejected) {
+		t.Fatalf("silent %d times: online %v, journal %v", offlineAfter, got.Online, r.journal.types())
+	}
+}
+
 func TestWiFiDeviceID(t *testing.T) {
 	for in, want := range map[[2]string]string{
-		{"tuya", "bf1234567890abcdefgh12"}:             "tuya-bf1234567890abcdefgh12",
-		{"shelly", "ShellyPlus1-A8032AB12345"}:         "shelly-shellyplus1-a8032ab12345",
-		{"xiaomi", "123456789"}:                        "xiaomi-123456789",
-		{"tasmota", "AA:BB:CC:DD:EE:FF"}:               "tasmota-aa-bb-cc-dd-ee-ff",
-		{"yeelight", "0x000000000f1e2d3c"}:             "yeelight-0x000000000f1e2d3c",
-		{"sonoff", "--10000abcde--"}:                   "sonoff-10000abcde",
-		{"tuya", "a-very-long-id-that-goes-on-and-on"}: "tuya-a-very-long-id-that-goes-on",
+		{"tuya", "bf1234567890abcdefgh12"}:     "tuya-bf1234567890abcdefgh12",
+		{"shelly", "ShellyPlus1-A8032AB12345"}: "shelly-shellyplus1-a8032ab12345",
+		{"xiaomi", "123456789"}:                "xiaomi-123456789",
+		{"tasmota", "AA:BB:CC:DD:EE:FF"}:       "tasmota-aa-bb-cc-dd-ee-ff",
+		{"yeelight", "0x000000000f1e2d3c"}:     "yeelight-0x000000000f1e2d3c",
+		{"sonoff", "--10000abcde--"}:           "sonoff-10000abcde",
 	} {
 		got := WiFiDeviceID(in[0], in[1])
 		if got != want || !ValidID(got) {
 			t.Errorf("WiFiDeviceID(%q, %q) = %q, want %q", in[0], in[1], got, want)
 		}
+	}
+	// Too long: the start and a hash; ids that differ only in the last
+	// digit of a MAC stay apart.
+	a, b := WiFiDeviceID("shelly", "shellyplus1pm-a8032ab12340"), WiFiDeviceID("shelly", "shellyplus1pm-a8032ab12341")
+	if a == b || len(a) != 32 || !ValidID(a) || !ValidID(b) || !strings.HasPrefix(a, "shelly-shellyplus1pm-a8-") {
+		t.Errorf("long ids %q, %q", a, b)
+	}
+	if again := WiFiDeviceID("shelly", "shellyplus1pm-a8032ab12340"); again != a {
+		t.Errorf("not stable: %q, %q", a, again)
 	}
 }

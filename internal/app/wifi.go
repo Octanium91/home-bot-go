@@ -19,7 +19,7 @@ import (
 // wifiDrivers are the drivers of the Wi-Fi devices (internal/devices,
 // driver.go), one per brand.
 func wifiDrivers() []devices.Driver {
-	return []devices.Driver{tuya.New(), miio.New(), shelly.New(), tasmota.New(), yeelight.New(), sonoff.New(), matter.New()}
+	return tuneDrivers([]devices.Driver{tuya.New(), miio.New(), shelly.New(), tasmota.New(), yeelight.New(), sonoff.New(), matter.New()})
 }
 
 // wifiTools finds Wi-Fi devices for the chat (telegram.WiFiTools).
@@ -30,7 +30,7 @@ type wifiTools struct {
 
 // Scan searches the home network with every driver.
 func (w wifiTools) Scan(ctx context.Context) ([]devices.Found, error) {
-	return scan.Scan(ctx, w.hub.Drivers(), scan.Options{Log: w.log})
+	return scan.Scan(ctx, w.hub.Drivers(), scanOptions(scan.Options{Log: w.log}))
 }
 
 // Probe asks the driver of brand whether its device answers at addr.

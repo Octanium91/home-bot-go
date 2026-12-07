@@ -1,5 +1,6 @@
 {
   "devices.title": "📡 Devices of the home",
+  "devices.page": "Page {{.Page}} of {{.Pages}} · {{.Count}} devices, {{.Online}} online",
   "devices.broker_none": "Broker: not set",
   "devices.broker_on": "Broker: {{.Broker}} · connected",
   "devices.broker_off": "Broker: {{.Broker}} · no connection",

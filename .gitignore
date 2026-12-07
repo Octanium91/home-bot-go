@@ -15,3 +15,6 @@
 
 # Go
 /vendor/
+
+# Load test results (go run -tags loadtest ./cmd/loadtest)
+/loadtest-results/

@@ -151,7 +151,10 @@ type Deps struct {
 	// LastUpdate is the last Telegram update a previous run (or the set-up)
 	// handled: polling goes on after it, so none is handled twice.
 	LastUpdate int64
-	Logger     *slog.Logger
+	// ServerURL is the Bot API address; "" is Telegram's own. Only a build
+	// with the loadtest tag sets it (internal/app).
+	ServerURL string
+	Logger    *slog.Logger
 }
 
 // Settings is the store of the settings of the bot (config.Store).
@@ -214,6 +217,8 @@ type Bot struct {
 	buildInfo func() buildinfo.Info
 	// link tracks whether Telegram is reachable (link.go).
 	link *link
+	// pace spaces the notifications out to Telegram's limits (pace.go).
+	pace *pacer
 	// callbacks routes stateless callback queries by data prefix.
 	callbacks *callbackRegistry
 	// wizard implements the cold-start onboarding dialogue.
@@ -299,7 +304,7 @@ func New(cfg *config.Config, deps Deps) (*Bot, error) {
 		return nil, err
 	}
 	b := newBot(cfg, deps, nil)
-	tg, err := bot.New(cfg.TelegramToken,
+	opts := []bot.Option{
 		bot.WithInitialOffset(deps.LastUpdate),
 		// The library's own client, but for the Date header of the answers.
 		bot.WithHTTPClient(time.Minute, &http.Client{
@@ -322,7 +327,11 @@ func New(cfg *config.Config, deps Deps) (*Bot, error) {
 			}
 			b.log.Warn("telegram: update polling error", "err", err)
 		}),
-	)
+	}
+	if deps.ServerURL != "" {
+		opts = append(opts, bot.WithServerURL(deps.ServerURL))
+	}
+	tg, err := bot.New(cfg.TelegramToken, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("telegram: create client: %w", err)
 	}
@@ -350,6 +359,10 @@ func newBot(cfg *config.Config, deps Deps, a api) *Bot {
 		now:       time.Now,
 		askTurn:   make(chan struct{}, 1),
 		askRate:   newRateLimit(askPerHour, time.Hour),
+	}
+	if a == nil {
+		// Telegram's limits; the tests' fake api has none.
+		b.pace = newPacer()
 	}
 	b.fsm = fsm.New(&dialogStore{repo: deps.Repos.DialogStates})
 	b.wizard = &wizard{Bot: b}
@@ -449,18 +462,43 @@ func (b *Bot) Send(ctx context.Context, chatID int64, text string, buttons [][]d
 	if chatID == 0 {
 		return errors.New("telegram: notifier: chat id is zero")
 	}
-	if !b.delivery() {
-		return b.sendText(ctx, chatID, text, keyboardFrom(buttons))
-	}
-	if b.link.holding() {
+	if b.delivery() && b.link.holding() {
 		return b.keep(ctx, chatID, text, buttons)
 	}
-	err := b.sendText(ctx, chatID, text, keyboardFrom(buttons))
-	if err == nil || !isNetworkError(err) {
+	err := b.sendPaced(ctx, chatID, text, buttons)
+	if !b.delivery() || err == nil || !isNetworkError(err) {
 		return err
 	}
 	b.linkFailed(ctx, err)
 	return b.keep(ctx, chatID, text, buttons)
+}
+
+// sendPaced sends a notification when Telegram's limits let it go (pace.go)
+// and sends it again after the wait Telegram asks for when it still answers
+// 429. A burst may take longer than the caller's deadline, so the wait has
+// its own: paceTimeout.
+func (b *Bot) sendPaced(ctx context.Context, chatID int64, text string, buttons [][]domain.InlineButton) error {
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), paceTimeout)
+	defer cancel()
+	pctx = context.WithValue(pctx, pacedKey{}, true)
+	for try := 0; ; try++ {
+		if b.pace != nil && !b.pace.wait(pctx, chatID) {
+			return fmt.Errorf("telegram: no room to send within %v: %w", paceTimeout, pctx.Err())
+		}
+		err := b.sendText(pctx, chatID, text, keyboardFrom(buttons))
+		wait, ok := retryAfter(err)
+		if !ok || try >= 3 {
+			return err
+		}
+		b.log.Info("telegram: Telegram asks to slow down, sending again", "chat", chatID, "after", wait)
+		t := time.NewTimer(wait)
+		select {
+		case <-pctx.Done():
+			t.Stop()
+			return err
+		case <-t.C:
+		}
+	}
 }
 
 // --- Telegram API helpers ---------------------------------------------------
@@ -500,7 +538,8 @@ func (b *Bot) sendMarkup(ctx context.Context, chatID int64, text string, markup 
 		if markup != nil && i == len(chunks)-1 {
 			params.ReplyMarkup = markup
 		}
-		msg, err := b.api.SendMessage(ctx, params)
+		b.paceReply(ctx, chatID)
+		msg, err := slowDown(ctx, func() (*models.Message, error) { return b.api.SendMessage(ctx, params) })
 		if err != nil {
 			return nil, fmt.Errorf("telegram: send message to %d: %w", chatID, err)
 		}
@@ -522,9 +561,14 @@ func (b *Bot) editText(ctx context.Context, chatID int64, messageID int, text st
 	if kb != nil {
 		params.ReplyMarkup = kb
 	}
-	if _, err := b.api.EditMessageText(ctx, params); err != nil {
+	b.paceReply(ctx, chatID)
+	if _, err := slowDown(ctx, func() (*models.Message, error) { return b.api.EditMessageText(ctx, params) }); err != nil {
 		if notModified(err) {
 			return messageID, nil
+		}
+		if _, ok := retryAfter(err); ok {
+			// Sending instead would only be refused the same way.
+			return messageID, fmt.Errorf("telegram: edit a message in %d: %w", chatID, err)
 		}
 		b.log.Debug("telegram: edit failed, sending instead", "chat", chatID, "message", messageID, "err", err)
 		return b.sendTextID(ctx, chatID, text, kb)
@@ -543,10 +587,48 @@ func (b *Bot) editOnly(ctx context.Context, chatID int64, messageID int, text st
 	if kb != nil {
 		params.ReplyMarkup = kb
 	}
-	if _, err := b.api.EditMessageText(ctx, params); err != nil && !notModified(err) {
+	b.paceReply(ctx, chatID)
+	if _, err := slowDown(ctx, func() (*models.Message, error) { return b.api.EditMessageText(ctx, params) }); err != nil && !notModified(err) {
 		return err
 	}
 	return nil
+}
+
+// pacedKey marks a context whose message has its turn already (sendPaced).
+type pacedKey struct{}
+
+// paceReply waits for the turn of a message to chatID, so that replies and
+// notifications to a chat share Telegram's limits; a message whose turn is
+// not there by the end of ctx goes anyway.
+func (b *Bot) paceReply(ctx context.Context, chatID int64) {
+	if b.pace == nil || ctx.Value(pacedKey{}) != nil {
+		return
+	}
+	b.pace.wait(ctx, chatID)
+}
+
+// maxReplyWait is the longest wait slowDown grants Telegram when it asks
+// to slow down (429) a message sent or edited in answer to a person.
+const maxReplyWait = 10 * time.Second
+
+// slowDown makes a call to Telegram and, when Telegram answers 429 with a
+// short wait, makes it again after that wait, up to twice: a reply is late
+// rather than lost.
+func slowDown[T any](ctx context.Context, call func() (T, error)) (T, error) {
+	for try := 0; ; try++ {
+		v, err := call()
+		wait, ok := retryAfter(err)
+		if !ok || wait > maxReplyWait || try >= 2 {
+			return v, err
+		}
+		t := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return v, err
+		case <-t.C:
+		}
+	}
 }
 
 // notModified reports whether Telegram refused an edit because the message

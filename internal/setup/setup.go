@@ -53,6 +53,9 @@ type Params struct {
 	// Retry is how often the stored database is tried again by itself
 	// (0: never).
 	Retry time.Duration
+	// ServerURL is the Bot API address; "" is Telegram's own (only a build
+	// with the loadtest tag sets it).
+	ServerURL string
 }
 
 // api is the part of the Telegram client the dialogue uses.
@@ -67,14 +70,18 @@ type api interface {
 // ends. It returns the last update it handled, for the bot to go on after.
 func Run(ctx context.Context, token string, last int64, p Params) (int64, error) {
 	d := newDialog(p, last)
-	tg, err := bot.New(token,
+	opts := []bot.Option{
 		bot.WithSkipGetMe(),
 		bot.WithInitialOffset(last),
 		bot.WithNotAsyncHandlers(),
 		bot.WithAllowedUpdates(bot.AllowedUpdates{"message", "callback_query"}),
 		bot.WithDefaultHandler(func(ctx context.Context, _ *bot.Bot, upd *models.Update) { d.handle(ctx, upd) }),
 		bot.WithErrorsHandler(func(err error) { d.log.Debug("setup: update polling error", "err", err) }),
-	)
+	}
+	if p.ServerURL != "" {
+		opts = append(opts, bot.WithServerURL(p.ServerURL))
+	}
+	tg, err := bot.New(token, opts...)
 	if err != nil {
 		return last, err
 	}

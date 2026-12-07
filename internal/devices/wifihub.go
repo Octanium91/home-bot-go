@@ -142,6 +142,10 @@ func (h *Hub) poll(ctx context.Context, dev *device) {
 	} else {
 		w.misses++
 		w.next = now.Add(pollEvery)
+		if errors.Is(err, ErrSilent) && w.misses >= offlineAfter {
+			// Silent every time: the key, not a lost answer.
+			err = typedKey(err)
+		}
 		if w.misses >= offlineAfter || errors.Is(err, ErrAuth) {
 			w.next = now.Add(pollOffline)
 		}
@@ -249,7 +253,7 @@ func (h *Hub) AddWiFi(ctx context.Context, homeID int64, cfg Config, secret stri
 	defer cancel()
 	work := cloneConfig(cfg)
 	if _, _, err := drv.Read(rctx, &work, secret); err != nil {
-		return View{}, err
+		return View{}, typedKey(err)
 	}
 	// The id as the driver knows it once it read the device (a Tasmota
 	// with a password tells its MAC only then).
@@ -307,7 +311,7 @@ func (h *Hub) SetSecret(ctx context.Context, homeID, id int64, secret string) er
 	rctx, cancel := context.WithTimeout(ctx, addTimeout)
 	defer cancel()
 	if _, _, err := drv.Read(rctx, &cfg, secret); err != nil {
-		return err
+		return typedKey(err)
 	}
 	if err := h.repos.Devices.SetKey(ctx, id, secret); err != nil {
 		return err
@@ -375,7 +379,7 @@ func (h *Hub) actWiFi(ctx context.Context, dev *device, actor *domain.User, acti
 		if errors.Is(err, ErrAuth) {
 			h.reject(ctx, dev, "act", "key refused")
 		}
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrUnreachable) {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrUnreachable) || errors.Is(err, ErrSilent) {
 			return Result{}, ErrNoAnswer
 		}
 		return Result{}, err
@@ -431,8 +435,17 @@ func (h *Hub) checkWiFi(ctx context.Context, dev *device) (Result, time.Duration
 		return Result{OK: true}, took, nil
 	case errors.Is(err, ErrAuth):
 		return Result{}, 0, err
-	case errors.Is(err, ErrUnreachable), errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, ErrUnreachable), errors.Is(err, ErrSilent), errors.Is(err, context.DeadlineExceeded):
 		return Result{}, 0, ErrNoAnswer
 	}
 	return Result{}, 0, err
+}
+
+// typedKey makes a silent device a refused key where a key was just typed
+// or the device stayed silent offlineAfter times in a row (ErrSilent).
+func typedKey(err error) error {
+	if errors.Is(err, ErrSilent) && !errors.Is(err, ErrAuth) {
+		return fmt.Errorf("%w: %w", ErrAuth, err)
+	}
+	return err
 }

@@ -382,8 +382,12 @@ trust it through the ACL (only the bot may write it).
 ```
 
 `code` is the WMO weather code (as Open-Meteo gives it). `weather` is there only
-when the home has a city, asked once an hour. The power fields are of the
-first inverter that answers; fields the bot does not know are left out.
+when the home has a city, asked once an hour. With several inverters the
+top fields are of all that answer: `grid` is false when any of them lost the
+grid, `battery_soc` is the lowest charge of those with a battery, the powers
+are their sums; each one is in `inverters`. Fields the bot does not know are
+left out. The schedule conditions on the grid and the battery read the same
+values.
 
 ## 12. Examples
 

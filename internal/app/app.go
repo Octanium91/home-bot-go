@@ -228,7 +228,7 @@ func (r *runner) waitDatabase(ctx context.Context, cfg config.Config, failure er
 	started := false
 	if token := r.tokens.cached(); token != "" {
 		started = true
-		p := setup.Params{Store: r.store, Translator: r.tr, Logger: slog.Default(), Check: postgres.Check}
+		p := setup.Params{Store: r.store, Translator: r.tr, Logger: slog.Default(), Check: postgres.Check, ServerURL: telegramServer()}
 		if cfg.DatabaseURL != "" {
 			p.Failure, p.Retry = failure, setupRetry
 		}
@@ -388,6 +388,9 @@ func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *p
 	repos := postgres.NewRepositories(pool, postgres.WithSecrets(r.box))
 	secrets := postgres.NewSecrets(pool)
 	noteOwner(ctx, repos, store, logger)
+	// A build with the loadtest tag shows how it is doing on a debug
+	// listener; a no-op otherwise.
+	debugListener(pool, logger)
 
 	// --- Inverter integration ---------------------------------------------
 	scanner := discovery.New(discovery.Config{
@@ -473,6 +476,7 @@ func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *p
 		Schedules:  schedules,
 		Broker:     newBrokerAdmin(ctx, newBundled(), secrets, r.box, repos, logger),
 		LastUpdate: last,
+		ServerURL:  telegramServer(),
 		Logger:     logger,
 	})
 	if err != nil {

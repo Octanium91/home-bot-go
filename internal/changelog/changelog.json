@@ -1,5 +1,32 @@
 [
   {
+    "id": 27,
+    "date": "2026-12-07",
+    "lines": {
+      "en": [
+        "📡 Devices: a long list is split into pages of 20 with ◀️ ▶️, and a device's card goes back to its page.",
+        "🏠 With several inverters the home state counts all of them: the grid is off when any inverter lost it, and the battery is the lowest charge among them. Schedule conditions and devices see the same.",
+        "🔔 Alerts sent in a burst (a grid loss on many inverters) are paced to Telegram's limits and sent again when Telegram asks to wait, instead of being lost. Replies to buttons wait it out too.",
+        "⏰ Schedules of Wi-Fi devices run on time while the MQTT broker is down; /status refreshes all inverters at once.",
+        "📶 A Xiaomi device whose answer got lost is no longer taken for a wrong token, and an action is sent to it once; two Wi-Fi devices with long, alike ids no longer get the same id."
+      ],
+      "uk": [
+        "📡 Пристрої: довгий список поділено на сторінки по 20 зі стрілками ◀️ ▶️, а картка пристрою повертає на його сторінку.",
+        "🏠 Коли інверторів кілька, стан дому враховує всі: мережі немає, якщо її втратив будь-який інвертор, а батарея — найменший заряд серед них. Умови розкладу й пристрої бачать те саме.",
+        "🔔 Сповіщення, що йдуть пачкою (зникла мережа на багатьох інверторах), надсилаються в межах лімітів Telegram і повторюються, коли Telegram просить зачекати, а не губляться. Відповіді на кнопки теж чекають.",
+        "⏰ Розклади Wi-Fi пристроїв виконуються вчасно, навіть коли MQTT-брокер недоступний; /status оновлює всі інвертори одночасно.",
+        "📶 Пристрій Xiaomi, чия відповідь загубилася, більше не вважається таким, що має неправильний токен, а дію йому надсилають один раз; два Wi-Fi пристрої з довгими схожими id більше не отримують однаковий id."
+      ],
+      "ru": [
+        "📡 Устройства: длинный список разбит на страницы по 20 со стрелками ◀️ ▶️, а карточка устройства возвращает на его страницу.",
+        "🏠 Когда инверторов несколько, состояние дома учитывает все: сети нет, если её потерял любой инвертор, а батарея — наименьший заряд среди них. Условия расписания и устройства видят то же самое.",
+        "🔔 Уведомления, идущие пачкой (пропала сеть на многих инверторах), отправляются в пределах лимитов Telegram и повторяются, когда Telegram просит подождать, а не теряются. Ответы на кнопки тоже ждут.",
+        "⏰ Расписания Wi-Fi устройств выполняются вовремя, даже когда MQTT-брокер недоступен; /status обновляет все инверторы одновременно.",
+        "📶 Устройство Xiaomi, чей ответ потерялся, больше не считается устройством с неверным токеном, а действие ему отправляется один раз; два Wi-Fi устройства с длинными похожими id больше не получают одинаковый id."
+      ]
+    }
+  },
+  {
     "id": 26,
     "date": "2026-12-07",
     "lines": {
