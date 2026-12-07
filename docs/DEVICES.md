@@ -462,9 +462,15 @@ reed switch on the gate: the states `door`, `light` and `rssi`, the actions
 protocol part stays as it is.
 
 * **Board:** any ESP32 (also Nano ESP32, the ESP32-C3 and -S3) with the
-  Arduino core 3.x (Boards Manager: "esp32" by Espressif).
+  Arduino core 4.x (Boards Manager: "esp32" by Espressif). Checked: it
+  builds for `esp32:esp32:esp32` with core 4.0.0, and its `hmacHex` gives
+  the signature of the example in §10.
 * **Libraries** (Library Manager): PubSubClient by Nick O'Leary, ArduinoJson
-  7 by Benoit Blanchon. HMAC-SHA256 and base64 are mbedtls, in the core.
+  7 by Benoit Blanchon. HMAC-SHA256 is the core's Hash library
+  (`HMACBuilder`), base64 is mbedtls, also in the core. Core 4 has Mbed TLS
+  4, which dropped `mbedtls_md_hmac`; on the older core 3.x
+  `mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), ...)` from
+  `mbedtls/md.h` does the same.
 * **Settings** at the top: Wi-Fi, the address of the bot's server, the
   device id, and the MQTT password and the key the bot showed when the
   device was added.
@@ -495,7 +501,7 @@ The ESP32 sketch, with these changes:
   `#include <ESP8266WiFi.h>` instead of `<WiFi.h>`. The pins are GPIO numbers
   (D1 is GPIO 5, D2 is 4, D5 is 14); avoid GPIO 0, 2 and 15, which decide
   how the board boots.
-* **HMAC-SHA256** with BearSSL, in the core, instead of mbedtls:
+* **HMAC-SHA256** with BearSSL, in the core, instead of `HMACBuilder`:
 
   ```cpp
   #include <bearssl/bearssl.h>
