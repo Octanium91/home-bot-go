@@ -65,8 +65,8 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 | `invites` | invitations to a home: the SHA-256 of a one-time token, the role, `expires_at`, `used_at` / `used_by`, `revoked_at` |
 | `bot_secrets` | the secrets of the bot itself, sealed (`internal/secret`): `telegram_token` (migration 00013), `mqtt_broker` (the address of the devices' broker with the bot's login, §18) |
 | `devices` | the devices of a home over MQTT (§18): `device_id` (unique, the MQTT id), `key` (sealed), the last `manifest` and `state` (JSONB, with their times), `online` / `status_at`, `helpers` (the actions helpers may use), `created_by` (migration 00020) |
-| `device_schedules` | the schedules of the devices (§18): `device_id` (cascade), `action`, `params` (JSONB), `days` (a bit per weekday; 0 exactly when it runs once on `on_date`), `minute` of the home's day, `enabled` / `paused_why`, `report` (`all` / `failures`), `created_by` (whose rights it runs with), `updated_at` (Telegram's time of the last save: occurrences before it are not run, and the runner stops a schedule only if it was not saved since it read it) (migration 00021) |
-| `device_schedule_runs` | an occurrence of a schedule, `(schedule_id, due_at)` unique: claimed (`started`, or `missed`) before the command goes out, then `ok` / `failed` / `no_answer` / `unknown` with the device's text (for `missed`, why); pruned daily after 90 days |
+| `device_schedules` | the schedules of the devices (§18): `device_id` (cascade), `action`, `params` (JSONB), `kind` (`weekly`, `interval`, `monthly`, `sun`, `once`) and `spec` (JSONB, `domain.ScheduleSpec`: `days` a bit per weekday, `times` minutes of the home's day, `date`, `every` / `from` / `to`, `month_days` with -1 the last, `sun` / `offset`), `conditions` (JSONB, `domain.ScheduleCondition`: `grid`, `battery_min` / `battery_max`, `state`), `enabled` / `paused_why`, `report` (`all` / `failures`), `created_by` (whose rights it runs with), `updated_at` (Telegram's time of the last save: occurrences before it are not run, and the runner stops a schedule only if it was not saved since it read it) (migration 00021) |
+| `device_schedule_runs` | an occurrence of a schedule, `(schedule_id, due_at)` unique: claimed (`started`, `missed` or `skipped`) before the command goes out, then `ok` / `failed` / `no_answer` / `unknown` with the device's text (for `missed`, why; for `skipped`, the condition and its value then as JSON); pruned daily after 90 days |
 | `home_items` | the lists of a home (§17): `kind` `plan` (with `due_date` and maybe `due_time`: a plan; without: a note) or `shopping`, `text`, `owner_id` (NULL: the home's, the default; else one person's own), `done` / `done_at`, `created_by`; bought entries go a week after the tick, past plans with the journal (migration 00017) |
 | `assistant_requests` | every question to the assistant (§16): the home and who asked (role, language of the answer), the question, the answer, the status and error, provider, model, `prompt_version`, rounds, tokens, duration, the 👍/👎 `feedback`; pruned with the journal (`history_months`) (migration 00014) |
 | `assistant_steps` | the tool calls of a question in order: round, tool, arguments (`JSONB`), the result the model got, rows, whether rows were left out, error, duration |
@@ -788,7 +788,7 @@ repository is a no-op, a failure is logged).
 | `settings` | `rent_enabled`, `rent_disabled`, `meters_changed` | service Home (`SaveSettings`) | the rent `amount`, `currency`, `day`; the `meters` of the home |
 | `device` | `inverter_added`, `inverter_removed`, `inverter_enabled`, `inverter_disabled`, `inverter_moved` | service Inverters | name, address, protocol, rated power; `from` / `to` of a moved one |
 | `device` | `device_added`, `device_removed`, `device_key_renewed`, `device_registered`, `device_online`, `device_offline`, `device_action`, `device_checked`, `device_notified`, `device_rejected` | `devices.Hub` (§18) | `device` (its id) always; a manifest's `name`, `fw` and counts; an action's `action`, `params`, `req` and `ok` / `text` / `ms` or `error`; a check's `req`, `ok` / `text` / `ms` or `error`; a notification's `id`, `text`; a refused message's `kind`, `why` (at most once an hour per device and kind); `schedule` on an action a schedule sent |
-| `device` | `device_schedule_added`, `device_schedule_changed`, `device_schedule_removed`, `device_schedule_paused`, `device_schedule_resumed`, `device_schedule_missed` | `devices.Schedules` (§18) | `schedule` (its id), `device`, `action`; when: `days`, `minute`, `date`, `params`; a pause's `why`; a miss's `due` and `why` (`bot_down`, `offline`, `broker`, `clock`, `unknown`, or why a command checked a moment before was refused: `not_allowed`, `action_gone`, `params`, `error`) |
+| `device` | `device_schedule_added`, `device_schedule_changed`, `device_schedule_removed`, `device_schedule_paused`, `device_schedule_resumed`, `device_schedule_missed`, `device_schedule_skipped` | `devices.Schedules` (§18) | `schedule` (its id), `device`, `action`; when: `kind`, `spec`, `params`, `conditions`; a pause's `why`; a skip's `due`, `condition` and `now` (its value then, "" not known); a miss's `due` and `why` (`bot_down`, `offline`, `broker`, `clock`, `unknown`, or why a command checked a moment before was refused: `not_allowed`, `action_gone`, `params`, `error`) |
 | `people` | `invite_created`, `invite_revoked`, `member_joined`, `member_role`, `member_blocked`, `member_unblocked`, `member_removed` | service Home (members.go) | `invite_id`, `role` and `expires_at`; the `member_id`, `name`, `role` (`from` / `to`), `again` for a member who came back |
 
 Every entry names who caused it (`actor_id`, from the context of the request:
@@ -1287,7 +1287,12 @@ new key, removes it, ticks the actions helpers may use, and sets the broker
 **Schedules.** `devices.Schedules` keeps the schedules (`device_schedules`,
 at most 30 a home) and runs them: every 15 s it takes the latest occurrence
 of each enabled one (`DeviceSchedule.Due`, in the home's time zone; one
-before the schedule was last saved is skipped). Nothing runs until
+before the schedule was last saved is skipped). The kinds: times on
+weekdays, an interval in a window of the day, days of the month (the last
+too), the sunrise or the sunset ± an offset (`domain.SunTimes`, the NOAA
+approximation, at the home's city by `weather.Place`, cached an hour; a sun
+schedule cannot be saved without the city), once; `Due` and `Next` look
+62 days around. Nothing runs until
 Telegram's time confirmed the wall clock (`domain.ServerTime`, then a
 `ClockGuard` while it is unknown): a host that comes up offline with a
 wrong clock holds them, and a save is dated with Telegram's time. A home
@@ -1296,7 +1301,11 @@ a person who cannot be read pauses nothing. An occurrence within its grace (5 mi
 `confirm` action) is checked like a press — the author is still in the home
 and may use the action, the action and its params still fit (else the
 schedule is paused, `paused_why`) — and waits while the broker or the
-device is offline. Then it is claimed in `device_schedule_runs` (a unique
+device is offline. Its conditions are checked then (the grid and the
+battery from `Hub.HomeNow`, a state of the device from its last report; a
+value not known fails): one that does not hold claims the run `skipped`,
+journals `device_schedule_skipped` and tells the author quietly. Else it
+is claimed in `device_schedule_runs` (a unique
 row: one send at most, also across restarts) and sent by `Hub.Act` with the
 author as the actor; the result is recorded and reported (an outcome that
 cannot be stored is retried every pass). Past the grace it is recorded as
@@ -1310,7 +1319,11 @@ a schedule runs it from then on; the owner may keep any, a helper those of
 the actions they may use, a viewer only sees them. In Telegram: ⏰ Schedules
 on a device's card and, with the count, on 📡 Devices for the whole home
 (`internal/telegram/schedules.go`, `sch:`): the action and its params as
-for a press, then the days (presets and a toggle per weekday, or once) and
-the time typed (`stSchTime`: the last word is the time, so `07.10` is not a
-date; for once a day before it via `service.ParseWhen`). Changing a
+for a press, then the kind and its days (presets and a toggle per
+weekday), interval step or sun and offset, the times typed (`stSchTime`,
+`schedule_draft.go`: a time is a word like `7:30` or `07.10`, never a date;
+`08:00-20:00` for an interval; days of the month and `last` with the times;
+for once a day before the time via `service.ParseWhen`), and the conditions
+offered from what is known (the grid and the battery when the home state
+has them, the yes/no and choice states of the device). Changing a
 schedule whose values the device no longer takes asks them again.

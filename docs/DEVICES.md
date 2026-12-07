@@ -10,9 +10,10 @@ Raspberry Pi, anything that speaks MQTT) through one small protocol:
 * the bot shows the device in 📡 **Devices**: its states, a button per action;
 * a person presses an action, the bot sends a **signed command**, the device
   does it and answers with a **result**;
-* a person may **schedule** an action: every chosen weekday or once, at a
-  time of the home; the bot sends the same command then and reports the
-  result;
+* a person may **schedule** an action: at times of chosen weekdays, every
+  N minutes, on days of the month, at the sunrise or the sunset, or once,
+  optionally only when the grid, the battery or a state of the device says
+  so; the bot sends the same command then and reports the result;
 * the device sends **notifications**, delivered like the inverter's alerts;
 * the bot publishes the **state of the home** (power, battery, solar, the
   weather tomorrow) for devices that want to decide something by it.
@@ -190,8 +191,25 @@ its limits, a heater has its own thermostat).
 
 ### Scheduled actions
 
-In ⏰ Schedules of a device a person sets an action to run every chosen
-weekday or once, at a time of the home. The bot sends the very same command
+In ⏰ Schedules of a device a person sets an action to run, in the home's
+time:
+
+* **📅 Days**: at one or several times (up to 12) on chosen weekdays;
+* **🔁 Every…**: every 15 min to 12 h within hours of the day
+  (`08:00-20:00`) on chosen weekdays;
+* **🗓 Month**: on days of the month (1–31, or the last day; a month without
+  the 31st skips it) at one or several times;
+* **🌅 Sun**: at the sunrise or the sunset, up to 3 h before or after, at
+  the city of the home (⚙️ Settings);
+* **1️⃣ Once**: on a day at a time.
+
+A schedule may have up to three **conditions**, all checked when it is due:
+the grid on or off, the battery at least or at most some %, a yes/no or
+choice state of the device being a value. When one does not hold, or is not
+known, the time is **skipped**: nothing is sent, and the author is told
+quietly which condition and its value then.
+
+The bot sends the very same command
 then, with `by` the role of the schedule's author, and checks everything a
 press checks: the action is still in the manifest, the params still fit, the
 author may still use it. A schedule that can no longer run is paused and the
@@ -207,8 +225,9 @@ its author: it runs with their rights and reports to them from then on.
   again.
 * The bot runs schedules only on a wall clock Telegram's time confirms; a
   time missed while it could not is reported as such.
-* **Conditions belong on the device.** "Water at 06:00 unless it rained" is
-  a schedule at 06:00 and a device that answers
+* **Other conditions belong on the device.** The bot checks only what it
+  knows (the grid, the battery, the device's states). "Water at 06:00 unless
+  it rained" is a schedule at 06:00 and a device that answers
   `{"ok": false, "text": "Skipped: it rained 4 mm"}` when it did. The author
   gets the text with the result.
 

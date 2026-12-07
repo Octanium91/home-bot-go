@@ -287,6 +287,14 @@ func (h *Hub) publish(topic string, retain bool, payload []byte) error {
 	return conn.Publish(topic, retain, payload)
 }
 
+// HomeNow returns the state of the home now (nil when it is not known).
+func (h *Hub) HomeNow(ctx context.Context) *HomeState {
+	if h.home == nil {
+		return nil
+	}
+	return h.home(ctx)
+}
+
 // publishHome publishes the state of the home when it changed (always with
 // force) or homeRefresh passed.
 func (h *Hub) publishHome(ctx context.Context, force bool) {

@@ -2,10 +2,12 @@ package devices
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -54,6 +56,8 @@ const keepRuns = 90 * 24 * time.Hour
 var (
 	ErrTooMany = errors.New("devices: too many schedules")
 	ErrPast    = errors.New("devices: the time has passed")
+	// ErrNoPlace: the sunrise needs the city of the home.
+	ErrNoPlace = errors.New("devices: the place of the home is not known")
 )
 
 // scheduleKey is the schedule of a command in the context (the journal
@@ -97,6 +101,9 @@ type Schedules struct {
 	// when the old runs were deleted (monotonic).
 	reconciled bool
 	prunedAt   time.Duration
+	// placeOf tells where a home is; places keeps its answers.
+	placeOf func(ctx context.Context, homeID int64) (lat, lon float64, err error)
+	places  map[int64]placeAt
 
 	running atomic.Bool
 	now     func() time.Time
@@ -109,6 +116,13 @@ type Schedules struct {
 type runKey struct {
 	id  int64
 	due int64
+}
+
+// placeAt is where a home is, as asked at (monotonic).
+type placeAt struct {
+	lat, lon float64
+	err      error
+	at       time.Duration
 }
 
 // outcome is the outcome of a run to store.
@@ -124,7 +138,7 @@ func NewSchedules(repos *domain.Repositories, hub *Hub, tr *i18n.Translator, ser
 		logger = slog.Default()
 	}
 	s := &Schedules{repos: repos, hub: hub, tr: tr, log: logger, server: server, waiting: map[runKey]string{},
-		settled: map[int64]int64{}, unfinished: map[runKey]outcome{},
+		settled: map[int64]int64{}, unfinished: map[runKey]outcome{}, places: map[int64]placeAt{},
 		guard: domain.ClockGuard{Tolerance: scheduleClockTolerance}, now: time.Now, start: time.Now()}
 	s.mono = func() time.Duration { return time.Since(s.start) }
 	return s
@@ -203,22 +217,26 @@ func (s *Schedules) check(ctx context.Context, u *domain.User, sc *domain.Device
 		return v, err
 	}
 	sc.Params = values
-	if sc.Minute < 0 || sc.Minute >= 24*60 || sc.Days < 0 || sc.Days > domain.EveryDay {
-		return v, fmt.Errorf("%w: the time of a schedule", domain.ErrValidation)
+	if err := sc.Validate(); err != nil {
+		return v, err
 	}
-	if sc.Once() {
-		if sc.OnDate.IsZero() {
-			return v, fmt.Errorf("%w: the day of a schedule", domain.ErrValidation)
+	for _, c := range sc.Conditions {
+		if c.Kind == domain.CondState && !stateCondition(&v, c) {
+			return v, fmt.Errorf("%w: a condition on a state the device does not have", domain.ErrValidation)
 		}
-		loc, err := s.location(ctx, sc.HomeID)
-		if err != nil {
-			return v, err
+	}
+	loc, err := s.location(ctx, sc.HomeID)
+	if err != nil {
+		return v, err
+	}
+	sun := s.sunFor(ctx, sc.HomeID)
+	if sc.Kind == domain.KindSun {
+		if _, _, err := s.place(ctx, sc.HomeID); err != nil {
+			return v, ErrNoPlace
 		}
-		if _, ahead := sc.Next(s.stamp(), loc); !ahead {
-			return v, ErrPast
-		}
-	} else {
-		sc.OnDate = time.Time{}
+	}
+	if _, ahead := sc.Next(s.stamp(), loc, sun); !ahead {
+		return v, ErrPast
 	}
 	if sc.Report != domain.ReportFailures {
 		sc.Report = domain.ReportAll
@@ -241,11 +259,100 @@ func (s *Schedules) record(ctx context.Context, sc *domain.DeviceSchedule, typ s
 }
 
 func whenDetails(sc *domain.DeviceSchedule) map[string]any {
-	d := map[string]any{"days": sc.Days, "minute": sc.Minute, "params": sc.Params}
-	if sc.Once() {
-		d["date"] = sc.OnDate.Format(time.DateOnly)
+	d := map[string]any{"kind": sc.Kind, "spec": sc.Spec, "params": sc.Params}
+	if len(sc.Conditions) > 0 {
+		d["conditions"] = sc.Conditions
 	}
 	return d
+}
+
+// stateCondition reports whether c names a state of v that can be a
+// condition (bool or enum) with a value it may have.
+func stateCondition(v *View, c domain.ScheduleCondition) bool {
+	if v.Manifest == nil {
+		return false
+	}
+	for i := range v.Manifest.States {
+		d := &v.Manifest.States[i]
+		if d.ID != c.State {
+			continue
+		}
+		switch d.Type {
+		case TypeBool:
+			return c.Value == "true" || c.Value == "false"
+		case TypeEnum:
+			return slices.Contains(d.Values, c.Value)
+		}
+	}
+	return false
+}
+
+// SetPlace sets where the homes are (their latitude and longitude), for
+// the sunrise and the sunset.
+func (s *Schedules) SetPlace(place func(ctx context.Context, homeID int64) (lat, lon float64, err error)) {
+	s.mu.Lock()
+	s.placeOf = place
+	s.mu.Unlock()
+}
+
+// place returns where the home is, asked at most hourly per home.
+func (s *Schedules) place(ctx context.Context, homeID int64) (lat, lon float64, err error) {
+	s.mu.Lock()
+	of := s.placeOf
+	p, ok := s.places[homeID]
+	s.mu.Unlock()
+	if of == nil {
+		return 0, 0, ErrNoPlace
+	}
+	if ok && s.mono()-p.at < time.Hour {
+		return p.lat, p.lon, p.err
+	}
+	lat, lon, err = of(ctx, homeID)
+	if err != nil && ctx.Err() != nil {
+		return 0, 0, err // not cached: the next pass asks again
+	}
+	s.mu.Lock()
+	s.places[homeID] = placeAt{lat, lon, err, s.mono()}
+	s.mu.Unlock()
+	return lat, lon, err
+}
+
+// sunFor is the sunrise and the sunset at the home (none when its place
+// is not known).
+func (s *Schedules) sunFor(ctx context.Context, homeID int64) domain.SunFunc {
+	return func(day time.Time) (time.Time, time.Time, bool) {
+		lat, lon, err := s.place(ctx, homeID)
+		if err != nil {
+			return time.Time{}, time.Time{}, false
+		}
+		return domain.SunTimes(day.Year(), day.Month(), day.Day(), lat, lon)
+	}
+}
+
+// NextRun returns the next occurrence of a schedule.
+func (s *Schedules) NextRun(ctx context.Context, sc *domain.DeviceSchedule) (time.Time, bool) {
+	loc, err := s.location(ctx, sc.HomeID)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return sc.Next(s.now(), loc, s.sunFor(ctx, sc.HomeID))
+}
+
+// PowerKnown reports whether the state of the home tells the grid and the
+// battery (a condition on them can be met).
+func (s *Schedules) PowerKnown(ctx context.Context) bool {
+	h := s.hub.HomeNow(ctx)
+	return h != nil && h.Grid != nil
+}
+
+// SunToday returns today's sunrise and sunset at the home.
+func (s *Schedules) SunToday(ctx context.Context, homeID int64) (rise, set time.Time, ok bool) {
+	loc, err := s.location(ctx, homeID)
+	if err != nil {
+		return time.Time{}, time.Time{}, false
+	}
+	n := s.now().In(loc)
+	return s.sunFor(ctx, homeID)(time.Date(n.Year(), n.Month(), n.Day(), 0, 0, 0, 0, time.UTC))
 }
 
 // Add saves a new schedule of u (HomeID, DeviceID, Action, Params and the
@@ -469,7 +576,7 @@ func (s *Schedules) Pass(ctx context.Context) {
 			}
 			locs[sc.HomeID] = loc
 		}
-		if run := s.consider(ctx, sc, now, loc); run != nil {
+		if run := s.consider(ctx, sc, now, loc, s.sunFor(ctx, sc.HomeID)); run != nil {
 			wg.Go(run)
 		}
 	}
@@ -503,8 +610,8 @@ func (s *Schedules) housekeep(ctx context.Context, now time.Time) {
 
 // consider decides about the latest occurrence of a schedule; it returns
 // the run to start, if any.
-func (s *Schedules) consider(ctx context.Context, sc *domain.DeviceSchedule, now time.Time, loc *time.Location) func() {
-	due, ok := sc.Due(now, loc)
+func (s *Schedules) consider(ctx context.Context, sc *domain.DeviceSchedule, now time.Time, loc *time.Location, sun domain.SunFunc) func() {
+	due, ok := sc.Due(now, loc, sun)
 	if !ok {
 		return nil
 	}
@@ -569,6 +676,10 @@ func (s *Schedules) consider(ctx context.Context, sc *domain.DeviceSchedule, now
 	}
 	if !v.Online {
 		s.wait(key, whyOffline)
+		return nil
+	}
+	if skip := s.unmet(ctx, sc, &v); skip != nil {
+		s.skipped(ctx, sc, loc, due, key, skip)
 		return nil
 	}
 	claimed, err := s.repos.DeviceSchedules.Claim(ctx, sc.ID, due, domain.RunStarted, now)
@@ -638,6 +749,79 @@ func (s *Schedules) missed(ctx context.Context, sc *domain.DeviceSchedule, loc *
 	s.log.Info("devices: a schedule missed", "schedule", sc.ID, "due", due, "why", why)
 	s.record(ctx, sc, domain.EntryScheduleMissed, map[string]any{"due": due.UTC().Format(time.RFC3339), "why": why})
 	s.report(ctx, sc, loc, due, domain.RunMissed, why, "")
+	s.done(ctx, sc)
+}
+
+// unmet returns the first condition of the schedule that does not hold
+// now, with its value (nil: all hold). A value not known does not hold.
+func (s *Schedules) unmet(ctx context.Context, sc *domain.DeviceSchedule, v *View) *domain.SkippedText {
+	var home *HomeState
+	for _, c := range sc.Conditions {
+		if c.Kind != domain.CondState && home == nil {
+			if home = s.hub.HomeNow(ctx); home == nil {
+				home = &HomeState{}
+			}
+		}
+		ok, now := holds(c, home, v)
+		if !ok {
+			return &domain.SkippedText{Cond: c, Now: now}
+		}
+	}
+	return nil
+}
+
+// holds checks a condition against the state of the home and of the
+// device; now is the value it was checked against ("" not known).
+func holds(c domain.ScheduleCondition, home *HomeState, v *View) (bool, string) {
+	switch c.Kind {
+	case domain.CondGrid:
+		if home.Grid == nil {
+			return false, ""
+		}
+		now := "off"
+		if *home.Grid {
+			now = "on"
+		}
+		return now == c.Value, now
+	case domain.CondBatteryMin, domain.CondBatteryMax:
+		if home.BatterySOC == nil {
+			return false, ""
+		}
+		soc := *home.BatterySOC
+		now := strconv.Itoa(soc)
+		if c.Kind == domain.CondBatteryMin {
+			return soc >= c.Number, now
+		}
+		return soc <= c.Number, now
+	case domain.CondState:
+		x, ok := v.State[c.State]
+		if !ok || x == nil {
+			return false, ""
+		}
+		now := fmt.Sprint(x)
+		return now == c.Value, now
+	}
+	return false, ""
+}
+
+// skipped records an occurrence whose condition did not hold: nothing is
+// sent; the author hears of it when they hear of every run.
+func (s *Schedules) skipped(ctx context.Context, sc *domain.DeviceSchedule, loc *time.Location, due time.Time, key runKey, skip *domain.SkippedText) {
+	body, _ := json.Marshal(skip)
+	claimed, err := s.repos.DeviceSchedules.Claim(ctx, sc.ID, due, domain.RunSkipped, s.now())
+	if err != nil {
+		s.log.Warn("devices: claim a run", "schedule", sc.ID, "err", err)
+		return
+	}
+	s.settle(key)
+	if !claimed {
+		s.done(ctx, sc)
+		return
+	}
+	s.finish(ctx, key, due, domain.RunSkipped, string(body))
+	s.log.Info("devices: a schedule skipped", "schedule", sc.ID, "due", due, "condition", skip.Cond.Kind, "now", skip.Now)
+	s.record(ctx, sc, domain.EntryScheduleSkipped, map[string]any{"due": due.UTC().Format(time.RFC3339), "condition": skip.Cond, "now": skip.Now})
+	s.report(ctx, sc, loc, due, domain.RunSkipped, "", string(body))
 	s.done(ctx, sc)
 }
 
@@ -769,7 +953,7 @@ func (s *Schedules) report(ctx context.Context, sc *domain.DeviceSchedule, loc *
 	if !ok {
 		return
 	}
-	good := status == domain.RunOK
+	good := status == domain.RunOK || status == domain.RunSkipped
 	people, err := s.repos.Users.Members(ctx, sc.HomeID, false)
 	if err != nil {
 		s.log.Warn("devices: the people of the home", "err", err)
@@ -784,7 +968,7 @@ func (s *Schedules) report(ctx context.Context, sc *domain.DeviceSchedule, loc *
 		owner := u.Role == domain.RoleSuperuser
 		switch {
 		case author && (!good || sc.Report != domain.ReportFailures):
-		case owner && !good && u.Alerts.OrAll() != domain.AlertsNone:
+		case owner && !good && !author && u.Alerts.OrAll() != domain.AlertsNone:
 		default:
 			continue
 		}
@@ -795,7 +979,7 @@ func (s *Schedules) report(ctx context.Context, sc *domain.DeviceSchedule, loc *
 			{Text: s.tr.T(lang, "devices.btn_open"), Data: domain.CBDevice + strconv.FormatInt(v.ID, 10)},
 			{Text: s.tr.T(lang, "devices.sch_btn_open"), Data: domain.CBSchedule + id},
 		}}
-		if good && author && !sc.Once() {
+		if status == domain.RunOK && author && !sc.Once() {
 			buttons = append(buttons, []domain.InlineButton{{Text: s.tr.T(lang, "devices.sch_btn_failures_only"), Data: "sch:rq:" + id}})
 		}
 		sctx, cancel := context.WithTimeout(ctx, sendTimeout)
@@ -823,6 +1007,11 @@ func (s *Schedules) reportText(lang domain.Language, sc *domain.DeviceSchedule, 
 	}
 	if why != "" {
 		data["Why"] = s.tr.T(lang, "devices.sch_why_"+why)
+	}
+	if status == domain.RunSkipped {
+		var skip domain.SkippedText
+		_ = json.Unmarshal([]byte(text), &skip)
+		data["Why"], text = CondText(s.tr, lang, v, skip.Cond, &skip.Now), ""
 	}
 	msg := s.tr.T(lang, "devices.sch_run_"+status, data)
 	if text != "" {

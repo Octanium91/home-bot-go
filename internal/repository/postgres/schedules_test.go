@@ -28,25 +28,26 @@ func TestDeviceSchedules(t *testing.T) {
 
 	now := micro(time.Now().UTC())
 	s := &domain.DeviceSchedule{HomeID: home.ID, DeviceID: dev.ID, Action: "light", Params: map[string]any{"on": true},
-		Days: domain.EveryDay, Minute: 7*60 + 30, Enabled: true, Report: domain.ReportAll, CreatedBy: home.ID, UpdatedAt: now}
+		Kind: domain.KindWeekly, Spec: domain.ScheduleSpec{Days: domain.EveryDay, Times: []int{7*60 + 30, 19 * 60}},
+		Conditions: []domain.ScheduleCondition{{Kind: domain.CondGrid, Value: "off"}, {Kind: domain.CondState, State: "open", Value: "false"}},
+		Enabled:    true, Report: domain.ReportAll, CreatedBy: home.ID, UpdatedAt: now}
 	mustNoErr(t, "create", repo.Create(ctx, s))
-	once := &domain.DeviceSchedule{HomeID: home.ID, DeviceID: dev.ID, Action: "pulse", OnDate: time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC),
-		Minute: 60, Enabled: true, Report: domain.ReportFailures, UpdatedAt: now}
+	once := &domain.DeviceSchedule{HomeID: home.ID, DeviceID: dev.ID, Action: "pulse", Kind: domain.KindOnce,
+		Spec: domain.ScheduleSpec{Date: "2026-12-24", Times: []int{60}}, Enabled: true, Report: domain.ReportFailures, UpdatedAt: now}
 	mustNoErr(t, "create once", repo.Create(ctx, once))
-	mustErrIs(t, "days and a date", repo.Create(ctx, &domain.DeviceSchedule{HomeID: home.ID, DeviceID: dev.ID, Action: "x",
-		Days: 1, OnDate: once.OnDate, Minute: 1, Report: domain.ReportAll, UpdatedAt: now}), domain.ErrValidation)
-	mustErrIs(t, "no days, no date", repo.Create(ctx, &domain.DeviceSchedule{HomeID: home.ID, DeviceID: dev.ID, Action: "x",
-		Minute: 1, Report: domain.ReportAll, UpdatedAt: now}), domain.ErrValidation)
+	mustErrIs(t, "a kind not known", repo.Create(ctx, &domain.DeviceSchedule{HomeID: home.ID, DeviceID: dev.ID, Action: "x",
+		Kind: "yearly", Spec: domain.ScheduleSpec{Days: 1, Times: []int{1}}, Report: domain.ReportAll, UpdatedAt: now}), domain.ErrValidation)
 
 	got, err := repo.Get(ctx, home.ID, s.ID)
 	mustNoErr(t, "get", err)
-	if got.Action != "light" || got.Params["on"] != true || got.Days != domain.EveryDay || got.Minute != 450 ||
-		!got.Enabled || got.CreatedBy != home.ID || !got.UpdatedAt.Equal(now) || !got.OnDate.IsZero() {
+	if got.Action != "light" || got.Params["on"] != true || got.Kind != domain.KindWeekly || got.Spec.Days != domain.EveryDay ||
+		len(got.Spec.Times) != 2 || got.Spec.Times[1] != 19*60 || len(got.Conditions) != 2 || got.Conditions[1].State != "open" ||
+		got.Conditions[1].Value != "false" || !got.Enabled || got.CreatedBy != home.ID || !got.UpdatedAt.Equal(now) || got.Spec.Date != "" {
 		t.Errorf("got %+v", got)
 	}
 	g, err := repo.Get(ctx, home.ID, once.ID)
 	mustNoErr(t, "get once", err)
-	if !g.OnDate.Equal(once.OnDate) || g.Report != domain.ReportFailures || g.CreatedBy != 0 || !g.UpdatedAt.Equal(now) {
+	if g.Kind != domain.KindOnce || g.Spec.Date != "2026-12-24" || g.Spec.Times[0] != 60 || g.Conditions == nil || g.Report != domain.ReportFailures || g.CreatedBy != 0 || !g.UpdatedAt.Equal(now) {
 		t.Errorf("got once %+v", g)
 	}
 	_, err = repo.Get(ctx, other.ID, s.ID)
@@ -60,7 +61,8 @@ func TestDeviceSchedules(t *testing.T) {
 	}
 	mustNoErr(t, "report", repo.SetReport(ctx, home.ID, once.ID, domain.ReportAll))
 	mustErrIs(t, "report of another home's", repo.SetReport(ctx, other.ID, once.ID, domain.ReportAll), domain.ErrNotFound)
-	got.Enabled, got.PausedWhy, got.Minute = false, domain.PausedByUser, 480
+	got.Enabled, got.PausedWhy = false, domain.PausedByUser
+	got.Kind, got.Spec, got.Conditions = domain.KindSun, domain.ScheduleSpec{Days: 3, Sun: domain.Sunset, Offset: -15}, nil
 	mustNoErr(t, "update", repo.Update(ctx, got))
 	enabled, err := repo.ListEnabled(ctx)
 	mustNoErr(t, "enabled", err)
@@ -69,7 +71,8 @@ func TestDeviceSchedules(t *testing.T) {
 	}
 	list, err := repo.List(ctx, home.ID)
 	mustNoErr(t, "list", err)
-	if len(list) != 2 || list[1].PausedWhy != domain.PausedByUser || list[1].Minute != 480 {
+	if len(list) != 2 || list[0].ID != s.ID || list[0].PausedWhy != domain.PausedByUser || list[0].Kind != domain.KindSun ||
+		list[0].Spec.Offset != -15 || list[0].Spec.Sun != domain.Sunset || len(list[0].Conditions) != 0 {
 		t.Errorf("list %+v", list)
 	}
 
@@ -92,7 +95,11 @@ func TestDeviceSchedules(t *testing.T) {
 	if len(started) != 0 {
 		t.Errorf("still started %+v", started)
 	}
-	_, _ = repo.Claim(ctx, s.ID, due.Add(-24*time.Hour), domain.RunMissed, now)
+	skipped, err := repo.Claim(ctx, s.ID, due.Add(-24*time.Hour), domain.RunSkipped, now)
+	mustNoErr(t, "claim skipped", err)
+	if !skipped {
+		t.Error("a skipped run not claimed")
+	}
 	last, err := repo.LastRuns(ctx, home.ID)
 	mustNoErr(t, "last runs", err)
 	if r := last[s.ID]; r == nil || r.Status != domain.RunOK || r.Text != "Light on" || !r.DueAt.Equal(due) || len(last) != 1 {

@@ -77,6 +77,7 @@ const (
 	EntrySchedulePaused   = "device_schedule_paused"
 	EntryScheduleResumed  = "device_schedule_resumed"
 	EntryScheduleMissed   = "device_schedule_missed"
+	EntryScheduleSkipped  = "device_schedule_skipped"
 	EntryDeviceNotified   = "device_notified"
 	EntryDeviceRejected   = "device_rejected"
 )

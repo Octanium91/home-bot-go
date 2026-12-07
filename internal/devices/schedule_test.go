@@ -2,6 +2,7 @@ package devices
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strconv"
@@ -258,7 +259,7 @@ func (s *srig) to(chat int64) []sent {
 }
 
 func lightAt(minute int) domain.DeviceSchedule {
-	return domain.DeviceSchedule{Action: "light", Params: map[string]any{"on": true}, Days: domain.EveryDay, Minute: minute}
+	return domain.DeviceSchedule{Action: "light", Params: map[string]any{"on": true}, Kind: domain.KindWeekly, Spec: domain.ScheduleSpec{Days: domain.EveryDay, Times: []int{minute}}}
 }
 
 func TestScheduleRunsOnce(t *testing.T) {
@@ -413,7 +414,7 @@ func TestSchedulePauses(t *testing.T) {
 	s := newSrig(t)
 	ctx := context.Background()
 	byHelper := s.add(t, s.helperWith(t, "light"), lightAt(12*60+1))
-	byOwner := s.add(t, s.owner, domain.DeviceSchedule{Action: "mode", Params: map[string]any{"mode": "auto"}, Days: domain.EveryDay, Minute: 12*60 + 1})
+	byOwner := s.add(t, s.owner, domain.DeviceSchedule{Action: "mode", Params: map[string]any{"mode": "auto"}, Kind: domain.KindWeekly, Spec: domain.ScheduleSpec{Days: domain.EveryDay, Times: []int{12*60 + 1}}})
 
 	// The owner takes the leave back; the device drops the action "mode".
 	if err := s.hub.SetHelpers(ctx, homeID, s.dev.ID, nil); err != nil {
@@ -460,8 +461,7 @@ func TestScheduleOnce(t *testing.T) {
 	s := newSrig(t)
 	ctx := context.Background()
 	cmds := s.answer(s.key, true, "")
-	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
-	sc := s.add(t, s.owner, domain.DeviceSchedule{Action: "pulse", OnDate: day, Minute: 12*60 + 1})
+	sc := s.add(t, s.owner, domain.DeviceSchedule{Action: "pulse", Kind: domain.KindOnce, Spec: domain.ScheduleSpec{Date: "2026-12-07", Times: []int{12*60 + 1}}})
 	s.at(12, 1, 0)
 	s.sch.Pass(ctx)
 	<-cmds
@@ -470,12 +470,12 @@ func TestScheduleOnce(t *testing.T) {
 	}
 
 	// A once in the past is refused.
-	past := domain.DeviceSchedule{HomeID: homeID, DeviceID: s.dev.ID, Action: "pulse", OnDate: day, Minute: 11 * 60}
+	past := domain.DeviceSchedule{HomeID: homeID, DeviceID: s.dev.ID, Action: "pulse", Kind: domain.KindOnce, Spec: domain.ScheduleSpec{Date: "2026-12-07", Times: []int{11 * 60}}}
 	if err := s.sch.Add(ctx, s.owner, &past); !errors.Is(err, ErrPast) {
 		t.Errorf("a once in the past: %v", err)
 	}
 	// An action the device wants confirmed has a shorter grace.
-	late := s.add(t, s.owner, domain.DeviceSchedule{Action: "pulse", Days: domain.EveryDay, Minute: 12*60 + 5})
+	late := s.add(t, s.owner, domain.DeviceSchedule{Action: "pulse", Kind: domain.KindWeekly, Spec: domain.ScheduleSpec{Days: domain.EveryDay, Times: []int{12*60 + 5}}})
 	s.at(12, 8, 0)
 	s.sch.Pass(ctx)
 	if runs := s.mem.runsOf(late.ID); len(runs) != 1 || runs[0].Status != domain.RunMissed {
@@ -501,10 +501,10 @@ func TestScheduleChecks(t *testing.T) {
 	if err := add(s.owner, bad); !errors.Is(err, ErrParam) {
 		t.Errorf("bad params: %v", err)
 	}
-	if err := add(s.owner, domain.DeviceSchedule{Action: "explode", Days: 1, Minute: 1}); !errors.Is(err, ErrNoAction) {
+	if err := add(s.owner, domain.DeviceSchedule{Action: "explode", Kind: domain.KindWeekly, Spec: domain.ScheduleSpec{Days: 1, Times: []int{1}}}); !errors.Is(err, ErrNoAction) {
 		t.Errorf("no action: %v", err)
 	}
-	if err := add(s.owner, domain.DeviceSchedule{Action: "pulse", Days: 1, Minute: 24 * 60}); !errors.Is(err, domain.ErrValidation) {
+	if err := add(s.owner, domain.DeviceSchedule{Action: "pulse", Kind: domain.KindWeekly, Spec: domain.ScheduleSpec{Days: 1, Times: []int{24 * 60}}}); !errors.Is(err, domain.ErrValidation) {
 		t.Errorf("minute 1440: %v", err)
 	}
 	for i := range domain.MaxSchedules {
@@ -519,11 +519,11 @@ func TestScheduleChecks(t *testing.T) {
 	// Change and remove: whoever may use the action.
 	list, _ := s.sch.List(ctx, homeID)
 	sc := list[0]
-	sc.Minute = 700
+	sc.Spec.Times = []int{700}
 	if err := s.sch.Change(ctx, s.helper, sc); !errors.Is(err, ErrNotAllowed) {
 		t.Errorf("a helper changes: %v", err)
 	}
-	if err := s.sch.Change(ctx, s.owner, sc); err != nil || s.get(t, sc.ID).Minute != 700 {
+	if err := s.sch.Change(ctx, s.owner, sc); err != nil || s.get(t, sc.ID).Spec.Times[0] != 700 {
 		t.Errorf("the owner changes: %v", err)
 	}
 	if err := s.sch.Remove(ctx, s.viewer, homeID, sc.ID); !errors.Is(err, ErrNotAllowed) {
@@ -651,8 +651,7 @@ func TestScheduleDatabaseErrors(t *testing.T) {
 func TestScheduleChangedMeanwhile(t *testing.T) {
 	s := newSrig(t)
 	ctx := context.Background()
-	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
-	sc := s.add(t, s.owner, domain.DeviceSchedule{Action: "light", Params: map[string]any{"on": true}, OnDate: day, Minute: 12*60 + 1})
+	sc := s.add(t, s.owner, domain.DeviceSchedule{Action: "light", Params: map[string]any{"on": true}, Kind: domain.KindOnce, Spec: domain.ScheduleSpec{Date: "2026-12-07", Times: []int{12*60 + 1}}})
 	s.answer(s.key, true, "")
 	s.broker.mu.Lock()
 	hook := s.broker.onPublish
@@ -660,7 +659,7 @@ func TestScheduleChangedMeanwhile(t *testing.T) {
 		// While the command is out, the owner moves it to 13:00.
 		if p.topic == Topic("gate-1", KindCmd) {
 			moved := *s.get(t, sc.ID)
-			moved.Minute = 13 * 60
+			moved.Spec.Times = []int{13 * 60}
 			if err := s.sch.Change(ctx, s.owner, &moved); err != nil {
 				t.Error(err)
 			}
@@ -670,7 +669,7 @@ func TestScheduleChangedMeanwhile(t *testing.T) {
 	s.broker.mu.Unlock()
 	s.at(12, 1, 0)
 	s.sch.Pass(ctx)
-	if got := s.get(t, sc.ID); !got.Enabled || got.Minute != 13*60 {
+	if got := s.get(t, sc.ID); !got.Enabled || got.Spec.Times[0] != 13*60 {
 		t.Errorf("the change was lost: %+v", got)
 	}
 }
@@ -680,8 +679,7 @@ func TestScheduleChangedMeanwhile(t *testing.T) {
 func TestScheduleOnceAfterUnknown(t *testing.T) {
 	s := newSrig(t)
 	ctx := context.Background()
-	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
-	sc := s.add(t, s.owner, domain.DeviceSchedule{Action: "pulse", OnDate: day, Minute: 12*60 + 1})
+	sc := s.add(t, s.owner, domain.DeviceSchedule{Action: "pulse", Kind: domain.KindOnce, Spec: domain.ScheduleSpec{Date: "2026-12-07", Times: []int{12*60 + 1}}})
 	due := time.Date(2026, 12, 7, 12, 1, 0, 0, time.UTC)
 	_, _ = s.mem.Claim(ctx, sc.ID, due, domain.RunStarted, due)
 	s.at(12, 2, 0)
@@ -739,5 +737,120 @@ func TestScheduleMissedOnTheClock(t *testing.T) {
 	}
 	if s.mem.pruned.IsZero() {
 		t.Error("old runs not pruned")
+	}
+}
+
+// TestScheduleConditions: an occurrence whose condition does not hold is
+// skipped, journaled and told quietly to its author only; one whose
+// conditions hold runs.
+func TestScheduleConditions(t *testing.T) {
+	s := newSrig(t)
+	ctx := context.Background()
+	cmds := s.answer(s.key, true, "")
+	s.send(s.key, "gate-1", KindState, `{"v":1,"door":"closed"}`)
+	helper := s.helperWith(t, "light")
+	withIf := func(minute int, conds ...domain.ScheduleCondition) domain.DeviceSchedule {
+		sc := lightAt(minute)
+		sc.Conditions = conds
+		return sc
+	}
+	noGrid := s.add(t, helper, withIf(12*60+1, domain.ScheduleCondition{Kind: domain.CondGrid, Value: "off"}))
+	closed := s.add(t, helper, withIf(12*60+1, domain.ScheduleCondition{Kind: domain.CondGrid, Value: "on"},
+		domain.ScheduleCondition{Kind: domain.CondState, State: "door", Value: "closed"}))
+	battery := s.add(t, helper, withIf(12*60+1, domain.ScheduleCondition{Kind: domain.CondBatteryMin, Number: 50}))
+	s.at(12, 1, 10)
+	s.sch.Pass(ctx)
+	<-cmds
+	if n := len(s.broker.on(Topic("gate-1", KindCmd))); n != 1 {
+		t.Fatalf("%d commands, want the one whose conditions hold", n)
+	}
+	if runs := s.mem.runsOf(closed.ID); len(runs) != 1 || runs[0].Status != domain.RunOK {
+		t.Errorf("conditions held: %+v", runs)
+	}
+	for _, c := range []struct {
+		sc  *domain.DeviceSchedule
+		now string
+	}{{noGrid, "on"}, {battery, ""}} {
+		runs := s.mem.runsOf(c.sc.ID)
+		var why domain.SkippedText
+		if len(runs) != 1 || runs[0].Status != domain.RunSkipped || json.Unmarshal([]byte(runs[0].Text), &why) != nil ||
+			why.Now != c.now || why.Cond.Kind != c.sc.Conditions[0].Kind {
+			t.Errorf("skipped %d: %+v", c.sc.ID, runs)
+		}
+	}
+	if e := s.journal.last(domain.EntryScheduleSkipped); e == nil || e.Details["schedule"] == nil {
+		t.Errorf("journal: %+v", e)
+	}
+	got := s.to(helper.ChatID)
+	skipped := 0
+	for _, m := range got {
+		if !m.quiet {
+			t.Errorf("a loud report: %q", m.text)
+		}
+		if strings.Contains(m.text, "⏭") {
+			skipped++
+		}
+	}
+	if skipped != 2 || !strings.Contains(got[0].text+got[1].text+got[2].text, "(зараз: невідомо)") {
+		t.Errorf("reports: %+v", got)
+	}
+	if n := len(s.to(s.owner.ChatID)); n != 0 {
+		t.Errorf("%d reports to the owner of good runs", n)
+	}
+
+	// A condition on a state the device has not, or a value it never has.
+	for _, c := range []domain.ScheduleCondition{{Kind: domain.CondState, State: "temp", Value: "1"},
+		{Kind: domain.CondState, State: "door", Value: "ajar"}, {Kind: domain.CondState, State: "nope", Value: "true"}} {
+		sc := withIf(600, c)
+		sc.HomeID, sc.DeviceID = homeID, s.dev.ID
+		if err := s.sch.Add(ctx, s.owner, &sc); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("%+v: %v", c, err)
+		}
+	}
+}
+
+// TestScheduleSunAndInterval: a sun schedule needs the place of the home;
+// an interval runs every step of its window once.
+func TestScheduleSunAndInterval(t *testing.T) {
+	s := newSrig(t)
+	ctx := context.Background()
+	sun := domain.DeviceSchedule{HomeID: homeID, DeviceID: s.dev.ID, Action: "light", Params: map[string]any{"on": true},
+		Kind: domain.KindSun, Spec: domain.ScheduleSpec{Days: domain.EveryDay, Sun: domain.Sunrise, Offset: -15}}
+	if err := s.sch.Add(ctx, s.owner, &sun); !errors.Is(err, ErrNoPlace) {
+		t.Errorf("no place: %v", err)
+	}
+	asked := 0
+	s.sch.SetPlace(func(context.Context, int64) (float64, float64, error) {
+		asked++
+		return 50.45, 30.52, nil // Kyiv
+	})
+	sc := s.add(t, s.owner, sun)
+	next, ok := s.sch.NextRun(ctx, sc)
+	// The sunrise in Kyiv on 2026-12-08 is about 05:50 UTC.
+	if lo, hi := time.Date(2026, 12, 8, 5, 25, 0, 0, time.UTC), time.Date(2026, 12, 8, 5, 45, 0, 0, time.UTC); !ok ||
+		next.Before(lo) || next.After(hi) {
+		t.Errorf("next sunrise less 15 min: %v %v", next, ok)
+	}
+	if rise, set, ok := s.sch.SunToday(ctx, homeID); !ok || !rise.Before(set) {
+		t.Errorf("today: %v %v %v", rise, set, ok)
+	}
+	s.sch.NextRun(ctx, sc)
+	if asked != 1 {
+		t.Errorf("the place asked %d times", asked)
+	}
+
+	cmds := s.answer(s.key, true, "")
+	every := s.add(t, s.owner, domain.DeviceSchedule{Action: "light", Params: map[string]any{"on": false},
+		Kind: domain.KindInterval, Spec: domain.ScheduleSpec{Days: domain.EveryDay, Every: 15, From: 12 * 60, To: 13 * 60}})
+	for _, at := range [][2]int{{15, 10}, {16, 0}, {30, 5}, {31, 0}} {
+		s.at(12, at[0], at[1])
+		s.sch.Pass(ctx)
+	}
+	<-cmds
+	<-cmds
+	runs := s.mem.runsOf(every.ID)
+	if len(runs) != 2 || !runs[0].DueAt.Equal(time.Date(2026, 12, 7, 12, 15, 0, 0, time.UTC)) ||
+		!runs[1].DueAt.Equal(time.Date(2026, 12, 7, 12, 30, 0, 0, time.UTC)) {
+		t.Errorf("interval runs: %+v", runs)
 	}
 }
