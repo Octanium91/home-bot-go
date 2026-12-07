@@ -49,7 +49,6 @@ jobs:
         run: |
           python3 scripts/release/compose.py docker-compose.yml "$IMAGE:check" > /tmp/release-compose.yml
           docker compose -f /tmp/release-compose.yml config --quiet
-          bash -n scripts/release/ghcr-prune.sh
 
   e2e:
     # The docker-compose stack from scratch against a stand-in for Telegram.
@@ -144,10 +143,3 @@ jobs:
           } > notes.md
           gh release create "$TAG" dist/homebot-* dist/SHA256SUMS \
             --target "$BUILD_COMMIT" --title "Build $BUILD_NUMBER" --notes-file notes.md --latest
-
-      - name: Older images off ghcr.io
-        env:
-          OWNER: ${{ github.repository_owner }}
-          PACKAGE: home-bot-go
-          KEEP: "5"
-        run: bash scripts/release/ghcr-prune.sh

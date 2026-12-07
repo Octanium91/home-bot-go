@@ -229,9 +229,8 @@ released as `build-<N>` (N: the number of the CI run) on the
   linux/amd64 and linux/arm64: Docker pulls the variant of the machine;
 * `SHA256SUMS` of the files.
 
-The image on ghcr.io has the tags `build-N` and `latest`; the release keeps
-the newest five builds there. While the package is private, a machine
-needs `docker login ghcr.io` (a token that may read packages) to pull it. `/about` in the bot shows the build that runs; a build
+The image on ghcr.io has the tags `build-N` and `latest` and is public: a
+machine pulls it without `docker login`. `/about` in the bot shows the build that runs; a build
 made anywhere else (`go run`, a local `docker compose build`) says it is a
 local or test build and shows what it knows (the commit and the date of
 the checkout). The Makefile stamps the commit, the date and the git user;
@@ -293,3 +292,7 @@ CGO_ENABLED=0 GOOS=linux go build -o /dev/null ./cmd/bot
 
 Architecture, DB schema and the FSM designs are documented in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## License
+
+[MIT](LICENSE). To report a security problem, see [SECURITY.md](SECURITY.md).

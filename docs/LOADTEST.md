@@ -1,10 +1,9 @@
 # Load test: 20 inverters, 30 MQTT devices, 450 Wi-Fi devices
 
-> **Status: draft of the method.** Nothing here has been run yet. Sections 1
-> to 8 are the design; section 9 (results) and section 10 (fixes) are
-> placeholders to fill after the first run. Everything said about the bot's
-> behaviour under load in section 3 is a **prediction from reading the
-> code**, not a measurement.
+> Sections 1 to 8 are the method; section 9 holds the results of the runs
+> and section 10 the fixes they led to. What section 3 says about the bot's
+> behaviour under load was a prediction from reading the code, made before
+> the first run; section 9 is the measurement.
 
 The test runs on one Windows machine against synthetic devices. The deployed
 bot is not touched, nothing goes to the real Telegram API, and the load-test

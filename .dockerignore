@@ -5,6 +5,7 @@
 .env*
 bin
 out
+loadtest-results
 docs
 *.md
 # Database files of a deployment that bind-mounts the data next to the
