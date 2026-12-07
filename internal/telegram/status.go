@@ -169,7 +169,7 @@ func (b *Bot) homeStatus(ctx context.Context, c *call, refresh bool) (string, *m
 // when it did not (the bot is online, or the status would not arrive).
 func (b *Bot) internetLine(ctx context.Context, c *call, now time.Time) string {
 	if j := b.deps.Repos.Journal; j != nil {
-		entries, err := j.List(ctx, c.home.ID, now.Add(-lastOutageWindow), now.Add(time.Second))
+		entries, err := j.List(ctx, c.home.ID, now.Add(-lastOutageWindow), now.Add(time.Second), domain.EntryTelegramOnline)
 		if err != nil {
 			b.log.Warn("telegram: read the journal for the home status", "err", err)
 		}

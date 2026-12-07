@@ -327,7 +327,7 @@ func (j *fakeJournal) Add(_ context.Context, e *domain.JournalEntry) error {
 	return nil
 }
 
-func (j *fakeJournal) List(context.Context, int64, time.Time, time.Time) ([]*domain.JournalEntry, error) {
+func (j *fakeJournal) List(context.Context, int64, time.Time, time.Time, ...string) ([]*domain.JournalEntry, error) {
 	return nil, nil
 }
 

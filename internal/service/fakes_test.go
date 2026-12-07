@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -317,12 +318,12 @@ func (f *fakeJournal) Add(_ context.Context, e *domain.JournalEntry) error {
 	return nil
 }
 
-func (f *fakeJournal) List(_ context.Context, userID int64, from, to time.Time) ([]*domain.JournalEntry, error) {
+func (f *fakeJournal) List(_ context.Context, userID int64, from, to time.Time, types ...string) ([]*domain.JournalEntry, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []*domain.JournalEntry
 	for _, e := range f.entries {
-		if e.UserID == userID && !e.OccurredAt.Before(from) && e.OccurredAt.Before(to) {
+		if e.UserID == userID && !e.OccurredAt.Before(from) && e.OccurredAt.Before(to) && (len(types) == 0 || slices.Contains(types, e.Type)) {
 			cp := e
 			out = append(out, &cp)
 		}

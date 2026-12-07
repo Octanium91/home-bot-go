@@ -34,7 +34,7 @@ func (f *fakeRepo) Add(ctx context.Context, e *domain.JournalEntry) error {
 	return nil
 }
 
-func (f *fakeRepo) List(context.Context, int64, time.Time, time.Time) ([]*domain.JournalEntry, error) {
+func (f *fakeRepo) List(context.Context, int64, time.Time, time.Time, ...string) ([]*domain.JournalEntry, error) {
 	return nil, nil
 }
 

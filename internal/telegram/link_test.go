@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -210,12 +211,13 @@ func (r *memJournal) Add(_ context.Context, e *domain.JournalEntry) error {
 	return nil
 }
 
-func (r *memJournal) List(_ context.Context, userID int64, from, to time.Time) ([]*domain.JournalEntry, error) {
+func (r *memJournal) List(_ context.Context, userID int64, from, to time.Time, types ...string) ([]*domain.JournalEntry, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var out []*domain.JournalEntry
 	for _, e := range r.entries {
-		if (e.UserID == userID || e.UserID == 0) && !e.OccurredAt.Before(from) && e.OccurredAt.Before(to) {
+		if (e.UserID == userID || e.UserID == 0) && !e.OccurredAt.Before(from) && e.OccurredAt.Before(to) &&
+			(len(types) == 0 || slices.Contains(types, e.Type)) {
 			cp := e
 			out = append(out, &cp)
 		}

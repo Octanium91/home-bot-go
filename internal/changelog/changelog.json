@@ -4,13 +4,16 @@
     "date": "2026-12-07",
     "lines": {
       "en": [
-        "📡 Many device buttons pressed in a row: each command goes to its device at once, without waiting for the bot's previous answers in the chat; the answers follow at Telegram's pace."
+        "📡 Many device buttons pressed in a row: each command goes to its device at once, without waiting for the bot's previous answers in the chat; the answers follow at Telegram's pace.",
+        "📊 /status no longer slows down as the event journal grows in a home with many devices."
       ],
       "uk": [
-        "📡 Багато кнопок пристроїв поспіль: кожна команда йде на пристрій одразу, не чекаючи попередніх відповідей бота в чаті; відповіді надходять у темпі, який дозволяє Telegram."
+        "📡 Багато кнопок пристроїв поспіль: кожна команда йде на пристрій одразу, не чекаючи попередніх відповідей бота в чаті; відповіді надходять у темпі, який дозволяє Telegram.",
+        "📊 /status більше не сповільнюється, коли журнал подій росте в домі з багатьма пристроями."
       ],
       "ru": [
-        "📡 Много кнопок устройств подряд: каждая команда уходит на устройство сразу, не дожидаясь предыдущих ответов бота в чате; ответы приходят в темпе, который позволяет Telegram."
+        "📡 Много кнопок устройств подряд: каждая команда уходит на устройство сразу, не дожидаясь предыдущих ответов бота в чате; ответы приходят в темпе, который позволяет Telegram.",
+        "📊 /status больше не замедляется, когда журнал событий растёт в доме с множеством устройств."
       ]
     }
   },
