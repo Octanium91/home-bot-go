@@ -22,6 +22,12 @@ type fakeHub struct {
 	acts      []fakeAct
 	result    devices.Result
 	actErr    error
+	// Wi-Fi devices: the configs and secrets added, the secret each
+	// device has, what a search told, the error AddWiFi gives.
+	wifiAdded []devices.Config
+	secrets   map[int64]string
+	seen      []devices.Found
+	addErr    error
 }
 
 type fakeAct struct {
@@ -100,6 +106,48 @@ func (h *fakeHub) Act(_ context.Context, actor *domain.User, homeID, id int64, a
 	defer h.mu.Unlock()
 	h.acts = append(h.acts, fakeAct{actor.Role, id, action, params})
 	return h.result, h.actErr
+}
+
+func (h *fakeHub) AddWiFi(_ context.Context, homeID int64, cfg devices.Config, secret string, _ int64) (devices.View, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.addErr != nil {
+		return devices.View{}, h.addErr
+	}
+	id := devices.WiFiDeviceID(cfg.Brand, cfg.ID)
+	for _, v := range h.views {
+		if v.DeviceID == id {
+			return devices.View{}, devices.ErrTaken
+		}
+	}
+	h.wifiAdded = append(h.wifiAdded, cfg)
+	v := devices.View{ID: int64(100 + len(h.views)), HomeID: homeID, DeviceID: id, Kind: cfg.Brand, Addr: cfg.Addr, Online: true,
+		Manifest: &devices.Manifest{V: devices.Version, Name: "Plug " + cfg.ID}}
+	h.views = append(h.views, v)
+	if h.secrets == nil {
+		h.secrets = map[int64]string{}
+	}
+	h.secrets[v.ID] = secret
+	return v, nil
+}
+
+func (h *fakeHub) SetSecret(_ context.Context, _ int64, id int64, secret string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.addErr != nil {
+		return h.addErr
+	}
+	if h.secrets == nil {
+		h.secrets = map[int64]string{}
+	}
+	h.secrets[id] = secret
+	return nil
+}
+
+func (h *fakeHub) Seen(_ context.Context, found []devices.Found) {
+	h.mu.Lock()
+	h.seen = append(h.seen, found...)
+	h.mu.Unlock()
 }
 
 func (h *fakeHub) Check(_ context.Context, actor *domain.User, _, id int64) (devices.Result, time.Duration, error) {
@@ -295,6 +343,7 @@ func TestDevicesManage(t *testing.T) {
 
 	// Add: a bad id, a taken one, then a new one with its key.
 	tb.press(t, list.messageID, cbDevices+"add")
+	tb.press(t, list.messageID, cbWiFi+"mqtt")
 	tb.expectLast(t, "Send the ID of the new device")
 	tb.text(t, "Gate 2")
 	tb.expectLast(t, "3 to 32 characters")
@@ -549,6 +598,7 @@ func TestDevicesBundled(t *testing.T) {
 	tb.press(t, list.messageID, cbDevices+"broker")
 	tb.expectLast(t, "port 1883")
 	tb.press(t, list.messageID, cbDevices+"add")
+	tb.press(t, list.messageID, cbWiFi+"mqtt")
 	tb.text(t, "gate-2")
 	added := tb.expectLast(t, "Device gate-2 is added")
 	if !strings.Contains(added.text, "user gate-2, password:\n\npw-gate-2-1") || !strings.Contains(added.text, "port 1883") {
@@ -586,6 +636,7 @@ func TestDevicesOwnBrokerLogin(t *testing.T) {
 		t.Error("turn on offered with the owner's broker set")
 	}
 	tb.press(t, list.messageID, cbDevices+"add")
+	tb.press(t, list.messageID, cbWiFi+"mqtt")
 	tb.text(t, "gate-2")
 	if m := tb.expectLast(t, "login with the user gate-2 in your broker"); strings.Contains(m.text, "password") {
 		t.Errorf("added %q", m.text)

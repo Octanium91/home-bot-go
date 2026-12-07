@@ -118,7 +118,7 @@ func statePerm(st fsm.State) permission {
 	switch {
 	case strings.HasPrefix(name, "bill_"), strings.HasPrefix(name, "meter_input_"), st == stPhotoValue:
 		return permRecord
-	case strings.HasPrefix(name, "settings_"), strings.HasPrefix(name, "onb_"), st == stResetConfirm:
+	case strings.HasPrefix(name, "settings_"), strings.HasPrefix(name, "onb_"), strings.HasPrefix(name, "wifi_"), st == stResetConfirm:
 		return permConfigure
 	}
 	return permAll

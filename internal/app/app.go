@@ -431,6 +431,9 @@ func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *p
 	wx := weather.New()
 	hub := devices.New(repos, tr, loadBroker(ctx, secrets, r.box, logger), devices.Dial,
 		homeState(repos, mon, wx), logger)
+	// Wi-Fi devices of their maker's protocol (Tuya, Xiaomi, Shelly, ...),
+	// read by the hub through their brand's driver.
+	hub.SetDrivers(wifiDrivers()...)
 	if err := hub.Load(ctx); err != nil {
 		return last, fmt.Errorf("load the devices: %w", err)
 	}
@@ -466,6 +469,7 @@ func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *p
 			}
 		},
 		Devices:    hub,
+		WiFi:       wifiTools{hub: hub, log: logger},
 		Schedules:  schedules,
 		Broker:     newBrokerAdmin(ctx, newBundled(), secrets, r.box, repos, logger),
 		LastUpdate: last,

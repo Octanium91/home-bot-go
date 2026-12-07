@@ -142,6 +142,9 @@ type Deps struct {
 	// Broker sets the devices' MQTT broker: the bundled one or the
 	// owner's; nil hides it. The bot restarts with a change.
 	Broker BrokerAdmin
+	// WiFi finds Wi-Fi devices of their maker's protocol on the home
+	// network; nil leaves only the devices of the bot's own protocol.
+	WiFi WiFiTools
 	// Schedules keeps the schedules of the devices (devices.Schedules);
 	// nil hides ⏰ Schedules.
 	Schedules DeviceSchedules
@@ -243,6 +246,9 @@ type Bot struct {
 	restartWanted atomic.Bool
 	// pending are the device actions being filled in (devices.go).
 	pending pendingBox
+	// wifi are the Wi-Fi devices each person's last search found
+	// (wifidevices.go).
+	wifi wifiBox
 	// now is overridable in tests.
 	now func() time.Time
 	// runCtx is the context of Run, for the work an update starts and that

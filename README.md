@@ -75,6 +75,14 @@ get the alerts, not the money).
   Arduino boards. The compose file runs a Mosquitto broker the bot keeps
   itself: the devices are turned on in the chat, and each device gets its
   login with its key.
+* **Wi-Fi devices.** Stock smart plugs, switches, lamps and sensors of Tuya
+  (Smart Life), Xiaomi (Mi Home), Shelly, Tasmota, Yeelight and Sonoff (DIY
+  mode) are controlled over their maker's local protocol, with the same
+  states, actions and schedules. The bot searches the home network and
+  tells which device is which and what each needs (a Tuya local key, a
+  Xiaomi token, a password), takes tinytuya's `devices.json` to add all Tuya
+  devices at once, and names Matter devices it cannot control yet.
+  [docs/WIFI_DEVICES.md](docs/WIFI_DEVICES.md) has the instructions.
 
 ## Quick start
 

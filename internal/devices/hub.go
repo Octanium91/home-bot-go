@@ -65,7 +65,15 @@ type View struct {
 	Online   bool
 	StatusAt time.Time
 	Helpers  []string
+	// Kind is KindMQTT or the brand of a Wi-Fi device; Addr and Model are
+	// a Wi-Fi device's address and model as its driver keeps them.
+	Kind  string
+	Addr  string
+	Model string
 }
+
+// WiFi reports whether the device is a Wi-Fi device of a driver.
+func (v *View) WiFi() bool { return v.Kind != "" && v.Kind != KindMQTT }
 
 // Name is the device's name in lang, its id before it registered.
 func (v *View) Name(lang domain.Language) string {
@@ -99,11 +107,17 @@ type device struct {
 	problem   string
 	problemAt time.Time
 	pingedAt  time.Time
+	// wifi is set for a Wi-Fi device (wifihub.go).
+	wifi *wifiState
 }
 
 func (d *device) view() View {
-	return View{ID: d.d.ID, HomeID: d.d.HomeID, DeviceID: d.d.DeviceID, Manifest: d.m, State: d.state,
-		StateAt: d.d.StateAt, Online: d.d.Online, StatusAt: d.d.StatusAt, Helpers: slices.Clone(d.d.Helpers)}
+	v := View{ID: d.d.ID, HomeID: d.d.HomeID, DeviceID: d.d.DeviceID, Manifest: d.m, State: d.state,
+		StateAt: d.d.StateAt, Online: d.d.Online, StatusAt: d.d.StatusAt, Helpers: slices.Clone(d.d.Helpers), Kind: KindMQTT}
+	if d.wifi != nil {
+		v.Kind, v.Addr, v.Model = d.wifi.cfg.Brand, d.wifi.cfg.Addr, d.wifi.cfg.Model
+	}
+	return v
 }
 
 // Hub runs the channel: it keeps the devices, takes their messages, sends
@@ -117,6 +131,7 @@ type Hub struct {
 	home   HomeSource
 
 	mu        sync.Mutex
+	drivers   map[string]Driver
 	devs      map[string]*device
 	conn      Conn
 	connected bool
@@ -183,6 +198,23 @@ func (h *Hub) Load(ctx context.Context) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, d := range list {
+		if d.Kind != "" && d.Kind != KindMQTT {
+			dev, err := loadWiFi(d)
+			if err != nil {
+				h.log.Warn("devices: a Wi-Fi device the bot cannot read", "device", d.DeviceID, "err", err)
+				continue
+			}
+			if d.Manifest != nil {
+				if m, err := ParseManifest(d.Manifest); err == nil {
+					dev.m = m
+				}
+			}
+			if d.State != nil {
+				dev.state = parseState(d.State)
+			}
+			h.devs[d.DeviceID] = dev
+			continue
+		}
 		key, err := DecodeKey(d.Key)
 		if err != nil {
 			h.log.Warn("devices: a device without a key it can use", "device", d.DeviceID, "err", err)
@@ -211,9 +243,11 @@ func parseState(body []byte) map[string]any {
 	return st
 }
 
-// Run connects to the broker and publishes the state of the home until ctx
-// is done. Without a broker it waits.
+// Run reads the Wi-Fi devices, connects to the broker and publishes the
+// state of the home until ctx is done. Without a broker it only reads the
+// Wi-Fi devices.
 func (h *Hub) Run(ctx context.Context) error {
+	go h.runPolls(ctx)
 	if h.broker == nil || h.dial == nil {
 		<-ctx.Done()
 		return nil
@@ -703,6 +737,9 @@ func (h *Hub) RenewKey(ctx context.Context, homeID, id int64) (string, error) {
 	if dev == nil {
 		return "", domain.ErrNotFound
 	}
+	if dev.wifi != nil {
+		return "", ErrUnsupported // its secret is its maker's: SetSecret
+	}
 	key, err := NewKey()
 	if err != nil {
 		return "", err
@@ -732,8 +769,10 @@ func (h *Hub) Remove(ctx context.Context, homeID, id int64) error {
 	h.mu.Lock()
 	delete(h.devs, dev.d.DeviceID)
 	h.mu.Unlock()
-	for _, kind := range []string{KindManifest, KindState, KindStatus} {
-		_ = h.publish(Topic(dev.d.DeviceID, kind), true, nil)
+	if dev.wifi == nil {
+		for _, kind := range []string{KindManifest, KindState, KindStatus} {
+			_ = h.publish(Topic(dev.d.DeviceID, kind), true, nil)
+		}
 	}
 	h.record(ctx, dev, domain.EntryDeviceRemoved, nil)
 	return nil
@@ -789,6 +828,11 @@ func (h *Hub) Act(ctx context.Context, actor *domain.User, homeID, id int64, act
 	if err != nil {
 		return Result{}, err
 	}
+	if dev.wifi != nil {
+		// Tried even when the last read failed: the device may be back,
+		// and the driver tells quickly when it is not.
+		return h.actWiFi(ctx, dev, actor, action, values)
+	}
 	if !view.Online {
 		return Result{}, ErrOffline
 	}
@@ -817,6 +861,9 @@ func (h *Hub) Check(ctx context.Context, actor *domain.User, homeID, id int64) (
 	h.mu.Unlock()
 	if dev == nil {
 		return Result{}, 0, domain.ErrNotFound
+	}
+	if dev.wifi != nil {
+		return h.checkWiFi(ctx, dev)
 	}
 	return h.command(ctx, dev, deviceID, key, actor, ActionPing, map[string]any{}, domain.EntryDeviceChecked)
 }

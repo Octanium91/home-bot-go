@@ -1,0 +1,5 @@
+{"Status":{"Module":0,"DeviceName":"Athom LB01","FriendlyName":[""],"Topic":"tasmota_123456","ButtonTopic":"0","Power":"1","PowerOnState":3,"LedState":1},
+"StatusFWR":{"Version":"13.4.0(tasmota)","BuildDateTime":"2024-02-19T10:00:00","Boot":31,"Core":"2_7_6","SDK":"2.2.2-dev(38a443e)","CpuFrequency":80,"Hardware":"ESP8285N08","CR":"352/699"},
+"StatusNET":{"Hostname":"tasmota-123456","IPAddress":"192.0.2.31","Gateway":"192.0.2.1","Subnetmask":"255.255.255.0","Mac":"11:22:33:12:34:56","Webserver":2,"HTTP_API":1,"WifiConfig":4,"WifiPower":17.0},
+"StatusSNS":{"Time":"2026-12-07T03:02:03"},
+"StatusSTS":{"Time":"2026-12-07T03:02:03","Uptime":"0T00:10:00","UptimeSec":600,"POWER":"ON","Dimmer":60,"Color":"0000009966","HSBColor":"0,0,0","White":60,"CT":250,"Channel":[0,0,0,0,60],"Scheme":0,"Fade":"OFF","Speed":1,"LedTable":"ON","Wifi":{"AP":1,"SSId":"example","BSSId":"00:11:22:33:44:55","Channel":6,"Mode":"11n","RSSI":100,"Signal":-40,"LinkCount":1,"Downtime":"0T00:00:03"}}}

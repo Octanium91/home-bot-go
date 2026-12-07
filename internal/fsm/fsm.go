@@ -42,6 +42,9 @@ const (
 	EventPhoto
 	// EventCommand is a bot command ("/cancel"); Text holds the command.
 	EventCommand
+	// EventDocument is a file that is not an image (FileID holds its file
+	// id, Text its name).
+	EventDocument
 )
 
 // Event is one piece of user input.
@@ -51,7 +54,7 @@ type Event struct {
 	Text string
 	// Data is the callback payload for EventCallback.
 	Data string
-	// FileID is the Telegram file id for EventPhoto.
+	// FileID is the Telegram file id for EventPhoto and EventDocument.
 	FileID string
 	// ChatID is the chat the input came from.
 	ChatID int64

@@ -1,0 +1,10 @@
+{
+  "wifi_sta": {"connected": true, "ssid": "example", "ip": "192.0.2.21", "rssi": -60},
+  "lights": [
+    {"ison": false, "source": "http", "has_timer": false, "timer_started": 0, "timer_duration": 0, "timer_remaining": 0, "mode": "white", "brightness": 50, "transition": 500}
+  ],
+  "meters": [{"power": 0, "overpower": 7.64, "is_valid": true, "timestamp": 0, "counters": [1, 2, 3], "total": 4}],
+  "inputs": [{"input": 0, "event": "S", "event_cnt": 2}, {"input": 0, "event": "L", "event_cnt": 4}],
+  "tmp": {"tC": 50.3, "tF": 122.54, "is_valid": true},
+  "overtemperature": false
+}

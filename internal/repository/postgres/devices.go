@@ -23,10 +23,10 @@ const deviceKeyName = "device_key"
 
 const (
 	deviceColumns = `id, home_id, device_id, key, manifest, manifest_at, state, state_at, online, status_at,
-       helpers, COALESCE(created_by, 0), created_at`
+       helpers, COALESCE(created_by, 0), created_at, kind, config`
 
 	sqlDeviceCreate = `
-INSERT INTO devices (home_id, device_id, key, created_by) VALUES ($1, $2, $3, NULLIF($4, 0))
+INSERT INTO devices (home_id, device_id, key, created_by, kind, config) VALUES ($1, $2, $3, NULLIF($4, 0), $5, $6)
 RETURNING id, created_at`
 	sqlDeviceList     = `SELECT ` + deviceColumns + ` FROM devices ORDER BY home_id, id`
 	sqlDeviceKey      = `UPDATE devices SET key = $2 WHERE id = $1`
@@ -34,6 +34,7 @@ RETURNING id, created_at`
 	sqlDeviceState    = `UPDATE devices SET state = $2, state_at = $3 WHERE id = $1`
 	sqlDeviceOnline   = `UPDATE devices SET online = $2, status_at = $3 WHERE id = $1`
 	sqlDeviceHelpers  = `UPDATE devices SET helpers = $2 WHERE id = $1`
+	sqlDeviceConfig   = `UPDATE devices SET config = $2 WHERE id = $1`
 	sqlDeviceDelete   = `DELETE FROM devices WHERE home_id = $1 AND id = $2`
 )
 
@@ -57,7 +58,10 @@ func (r *Devices) Create(ctx context.Context, d *domain.Device) error {
 	if err != nil {
 		return fmt.Errorf("postgres: seal the device key: %w", err)
 	}
-	return wrapErr("create device", r.pool.QueryRow(ctx, sqlDeviceCreate, d.HomeID, d.DeviceID, key, d.CreatedBy).
+	if d.Kind == "" {
+		d.Kind = "mqtt"
+	}
+	return wrapErr("create device", r.pool.QueryRow(ctx, sqlDeviceCreate, d.HomeID, d.DeviceID, key, d.CreatedBy, d.Kind, nullJSON(d.Config)).
 		Scan(&d.ID, &d.CreatedAt))
 }
 
@@ -76,7 +80,7 @@ func (r *Devices) ListAll(ctx context.Context) ([]*domain.Device, error) {
 			manifestAt, stateAt, statusAt *time.Time
 		)
 		if err := rows.Scan(&d.ID, &d.HomeID, &d.DeviceID, &key, &d.Manifest, &manifestAt, &d.State, &stateAt,
-			&d.Online, &statusAt, &d.Helpers, &d.CreatedBy, &d.CreatedAt); err != nil {
+			&d.Online, &statusAt, &d.Helpers, &d.CreatedBy, &d.CreatedAt, &d.Kind, &d.Config); err != nil {
 			return nil, wrapErr("scan device", err)
 		}
 		if d.Key, err = r.unseal(key); err != nil {
@@ -125,6 +129,19 @@ func (r *Devices) SetHelpers(ctx context.Context, id int64, actions []string) er
 		actions = []string{}
 	}
 	return execAffecting(ctx, r.pool, "set device helpers", sqlDeviceHelpers, id, actions)
+}
+
+// SetConfig implements domain.DeviceRepository.
+func (r *Devices) SetConfig(ctx context.Context, id int64, config []byte) error {
+	return execAffecting(ctx, r.pool, "set device config", sqlDeviceConfig, id, nullJSON(config))
+}
+
+// nullJSON stores an empty JSON value as NULL.
+func nullJSON(b []byte) any {
+	if len(b) == 0 {
+		return nil
+	}
+	return b
 }
 
 // Delete implements domain.DeviceRepository.

@@ -38,6 +38,11 @@ type DeviceHub interface {
 	SetHelpers(ctx context.Context, homeID, id int64, actions []string) error
 	Act(ctx context.Context, actor *domain.User, homeID, id int64, action string, params map[string]any) (devices.Result, error)
 	Check(ctx context.Context, actor *domain.User, homeID, id int64) (devices.Result, time.Duration, error)
+	// AddWiFi adds a Wi-Fi device, read first with its secret; SetSecret
+	// gives one another secret; Seen takes the addresses a search found.
+	AddWiFi(ctx context.Context, homeID int64, cfg devices.Config, secret string, by int64) (devices.View, error)
+	SetSecret(ctx context.Context, homeID, id int64, secret string) error
+	Seen(ctx context.Context, found []devices.Found)
 }
 
 // BrokerAdmin sets the broker of the devices (app.brokerAdmin): the one
@@ -266,6 +271,9 @@ func (b *Bot) deviceCard(c *call, v *devices.View) (string, *models.InlineKeyboa
 		lines = append(lines, b.t(lang, "devices.offline", map[string]any{"Since": b.clock(lang, c.home.Location(), v.StatusAt)}))
 	}
 	var rows [][]models.InlineKeyboardButton
+	if v.WiFi() {
+		lines = append(lines, b.wifiLine(lang, v))
+	}
 	if m := v.Manifest; m != nil {
 		if about := strings.TrimSpace(strings.Join([]string{devices.Clean(m.Model, 40), fwText(m.FW)}, " ")); about != "" {
 			lines = append(lines, about)
@@ -365,8 +373,12 @@ func (b *Bot) manageScreen(c *call, v *devices.View) (string, *models.InlineKeyb
 			rows = append(rows, row(toggleButton(slices.Contains(v.Helpers, a.ID), a.TitleIn(lang), cbDevices+"h:"+id+":"+a.ID)))
 		}
 	}
+	key := btn(b.t(lang, "devices.btn_key"), cbDevices+"k:"+id)
+	if v.WiFi() {
+		key = btn(b.t(lang, "devices.wifi_btn_secret"), cbWiFi+"sec:"+id)
+	}
 	rows = append(rows,
-		row(btn(b.t(lang, "devices.btn_key"), cbDevices+"k:"+id), btn(b.t(lang, "devices.btn_remove"), cbDevices+"rm:"+id)),
+		row(key, btn(b.t(lang, "devices.btn_remove"), cbDevices+"rm:"+id)),
 		b.backRow(lang, domain.CBDevice+id))
 	return text, keyboard(rows...)
 }
@@ -562,7 +574,7 @@ func (b *Bot) cbDevice(ctx context.Context, c *call, arg string) {
 			b.reportError(ctx, c, err)
 			return
 		}
-		if b.deps.Broker != nil {
+		if b.deps.Broker != nil && !v.WiFi() {
 			if err := b.deps.Broker.RemoveDevice(ctx, v.DeviceID); err != nil {
 				b.log.Warn("telegram: drop the broker login of a device", "device", v.DeviceID, "err", err)
 			}
@@ -570,8 +582,8 @@ func (b *Bot) cbDevice(ctx context.Context, c *call, arg string) {
 		text, kb := b.devicesScreen(ctx, c)
 		show(b.t(lang, "devices.removed", map[string]any{"Name": v.Name(lang)}), text, kb)
 	case "add":
-		b.answer(ctx, c, "", false)
-		b.startInput(ctx, c, stDevAdd, nil)
+		text, kb := b.wifiMenu(c)
+		show("", text, kb)
 	case "broker":
 		text, kb := b.brokerScreen(c)
 		show("", text, kb)

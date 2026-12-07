@@ -78,6 +78,10 @@ func (r *memDevices) SetHelpers(_ context.Context, id int64, actions []string) e
 	return r.with(id, func(d *domain.Device) { d.Helpers = actions })
 }
 
+func (r *memDevices) SetConfig(_ context.Context, id int64, config []byte) error {
+	return r.with(id, func(d *domain.Device) { d.Config = config })
+}
+
 func (r *memDevices) Delete(_ context.Context, homeID, id int64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
