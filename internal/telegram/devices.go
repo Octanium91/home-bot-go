@@ -172,11 +172,33 @@ func deviceMark(v *devices.View) string {
 	return "⚪"
 }
 
-// devicesScreen lists the devices of the home.
+// devicesPerPage is how many devices one page of the list shows: Telegram
+// refuses a keyboard of about a hundred buttons and more.
+const devicesPerPage = 20
+
+// devicePage is the page of the list that shows the device id (0: not in
+// it).
+func (b *Bot) devicePage(c *call, id int64) int {
+	for i, v := range b.deps.Devices.List(c.home.ID, c.lang) {
+		if v.ID == id {
+			return i / devicesPerPage
+		}
+	}
+	return 0
+}
+
+// devicesScreen lists the devices of the home, the first page.
 func (b *Bot) devicesScreen(ctx context.Context, c *call) (string, *models.InlineKeyboardMarkup) {
+	return b.devicesPage(ctx, c, 0)
+}
+
+// devicesPage lists the devices of the home, page by page.
+func (b *Bot) devicesPage(ctx context.Context, c *call, page int) (string, *models.InlineKeyboardMarkup) {
 	lang := c.lang
 	hub := b.deps.Devices
 	list := hub.List(c.home.ID, lang)
+	pages := max(1, (len(list)+devicesPerPage-1)/devicesPerPage)
+	page = min(max(page, 0), pages-1)
 	lines := []string{b.t(lang, "devices.title")}
 	owner := c.may(permConfigure)
 	turnOn := false
@@ -192,9 +214,27 @@ func (b *Bot) devicesScreen(ctx context.Context, c *call) (string, *models.Inlin
 		}
 	}
 	var rows [][]models.InlineKeyboardButton
-	for i := range list {
+	for i := page * devicesPerPage; i < min(len(list), (page+1)*devicesPerPage); i++ {
 		v := &list[i]
 		rows = append(rows, row(btn(deviceMark(v)+" "+v.Name(lang), domain.CBDevice+strconv.FormatInt(v.ID, 10))))
+	}
+	if pages > 1 {
+		online := 0
+		for i := range list {
+			if list[i].Online {
+				online++
+			}
+		}
+		lines = append(lines, b.t(lang, "devices.page", map[string]any{
+			"Page": page + 1, "Pages": pages, "Count": len(list), "Online": online}))
+		var nav []models.InlineKeyboardButton
+		if page > 0 {
+			nav = append(nav, btn("◀️ "+strconv.Itoa(page), cbDevices+"list:"+strconv.Itoa(page-1)))
+		}
+		if page < pages-1 {
+			nav = append(nav, btn(strconv.Itoa(page+2)+" ▶️", cbDevices+"list:"+strconv.Itoa(page+1)))
+		}
+		rows = append(rows, nav)
 	}
 	if label := b.schedulesLine(ctx, c); label != "" {
 		rows = append(rows, row(btn(label, cbSchedules+"l")))
@@ -311,7 +351,7 @@ func (b *Bot) deviceCard(c *call, v *devices.View) (string, *models.InlineKeyboa
 	if b.deps.Schedules != nil && v.Manifest != nil {
 		rows = append(rows, row(btn(b.t(lang, "devices.sch_btn_list"), cbSchedules+"l:"+id)))
 	}
-	rows = append(rows, b.backRow(lang, cbDevices+"list"))
+	rows = append(rows, b.backRow(lang, cbDevices+"list:"+strconv.Itoa(b.devicePage(c, v.ID))))
 	return strings.Join(lines, "\n"), keyboard(rows...)
 }
 
@@ -438,7 +478,11 @@ func (b *Bot) cbDevice(ctx context.Context, c *call, arg string) {
 	}
 	switch parts[0] {
 	case "list":
-		text, kb := b.devicesScreen(ctx, c)
+		page := 0
+		if len(parts) > 1 {
+			page, _ = strconv.Atoi(parts[1])
+		}
+		text, kb := b.devicesPage(ctx, c, page)
 		show("", text, kb)
 	case "c":
 		if v, ok := device(); ok {

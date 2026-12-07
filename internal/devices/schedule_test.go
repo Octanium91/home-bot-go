@@ -854,3 +854,35 @@ func TestScheduleSunAndInterval(t *testing.T) {
 		t.Errorf("interval runs: %+v", runs)
 	}
 }
+
+// TestWiFiScheduleWithoutTheBroker: a schedule of a Wi-Fi device runs
+// while the MQTT broker is away; one of an own device waits for it.
+func TestWiFiScheduleWithoutTheBroker(t *testing.T) {
+	s := newSrig(t)
+	ctx := context.Background()
+	drv := &fakeDriver{secret: "pw"}
+	s.hub.SetDrivers(drv)
+	plug := s.addPlug(t, drv)
+	s.broker.handlers().Lost(errors.New("gone"))
+
+	wifi := domain.DeviceSchedule{HomeID: homeID, DeviceID: plug.ID, Action: "turn_on", Kind: domain.KindWeekly,
+		Spec: domain.ScheduleSpec{Days: domain.EveryDay, Times: []int{12*60 + 1}}}
+	if err := s.sch.Add(ctx, s.owner, &wifi); err != nil {
+		t.Fatal(err)
+	}
+	own := s.add(t, s.owner, lightAt(12*60+1))
+	s.at(12, 1, 10)
+	s.sch.Pass(ctx)
+	if runs := s.mem.runsOf(wifi.ID); len(runs) != 1 || runs[0].Status != domain.RunOK {
+		t.Errorf("Wi-Fi runs: %+v", runs)
+	}
+	drv.mu.Lock()
+	acts := slices.Clone(drv.acts)
+	drv.mu.Unlock()
+	if !slices.Equal(acts, []string{"turn_on"}) {
+		t.Errorf("actions %v", acts)
+	}
+	if runs := s.mem.runsOf(own.ID); len(runs) != 0 {
+		t.Errorf("an own device's schedule ran without the broker: %+v", runs)
+	}
+}

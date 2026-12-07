@@ -106,6 +106,14 @@ internet only then. Older models without a MIoT description are found but
 not controlled. Bluetooth and Zigbee devices without a gateway are not on
 the network.
 
+A device given a wrong token does not say so: it answers the bot's Hello
+and stays silent to everything else, just like a device whose answer got
+lost on the way. So the bot takes the token for wrong when a token was just
+typed (adding the device, 🔑 Change the key) or when the device stays
+silent three reads in a row; one lost answer is only a missed read. An
+action (a toggle) is sent once and never repeated, since a second one
+would undo it.
+
 ### Shelly
 
 Generation 1 (HTTP) and 2+ (JSON-RPC). No key; a device with a password

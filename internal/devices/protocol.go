@@ -647,9 +647,10 @@ type HomeInverter struct {
 	PVW        int    `json:"pv_w"`
 }
 
-// HomeState is what the bot publishes on TopicHomeState: the first
-// inverter that answers at the top (the fields of the others are in
-// Inverters), and the weather of today and tomorrow when the home has a
+// HomeState is what the bot publishes on TopicHomeState: at the top the
+// inverters that answer taken together (the grid is off when any lost it,
+// the lowest battery charge, the sums of the powers), each of them in
+// Inverters, and the weather of today and tomorrow when the home has a
 // city.
 type HomeState struct {
 	V          int                     `json:"v"`

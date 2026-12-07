@@ -670,7 +670,7 @@ func (s *Schedules) consider(ctx context.Context, sc *domain.DeviceSchedule, now
 		s.pause(ctx, sc, loc, domain.PausedNotAllowed)
 		return nil
 	}
-	if _, _, connected := s.hub.Broker(); !connected {
+	if _, _, connected := s.hub.Broker(); !connected && !v.WiFi() {
 		s.wait(key, whyBroker)
 		return nil
 	}

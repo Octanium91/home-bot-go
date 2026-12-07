@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-telegram/bot/models"
@@ -81,17 +82,30 @@ func (b *Bot) homeStatus(ctx context.Context, c *call, refresh bool) (string, *m
 	if len(invs) == 0 {
 		lines = append(lines, "", b.t(lang, "bot.status.no_inverters"))
 	}
-	for _, inv := range invs {
-		note := ""
-		if refresh && inv.Enabled {
-			rctx, cancel := context.WithTimeout(ctx, refreshTimeout)
-			_, rerr := b.deps.Monitor.Refresh(rctx, inv.ID)
-			cancel()
-			if rerr != nil && !errors.Is(rerr, domain.ErrNotFound) {
-				b.log.Debug("telegram: inverter refresh failed", "inverter", inv.ID, "err", rerr)
-				note = b.t(lang, "bot.status.refresh_failed", map[string]any{"Error": b.errorMessage(lang, rerr)})
+	// The inverters are read at once: one that does not answer takes the
+	// whole refreshTimeout, and one after another several such would not
+	// fit in the handler's time.
+	notes := make([]string, len(invs))
+	if refresh {
+		var wg sync.WaitGroup
+		for i, inv := range invs {
+			if !inv.Enabled {
+				continue
 			}
+			wg.Go(func() {
+				rctx, cancel := context.WithTimeout(ctx, refreshTimeout)
+				_, rerr := b.deps.Monitor.Refresh(rctx, inv.ID)
+				cancel()
+				if rerr != nil && !errors.Is(rerr, domain.ErrNotFound) {
+					b.log.Debug("telegram: inverter refresh failed", "inverter", inv.ID, "err", rerr)
+					notes[i] = b.t(lang, "bot.status.refresh_failed", map[string]any{"Error": b.errorMessage(lang, rerr)})
+				}
+			})
 		}
+		wg.Wait()
+	}
+	for i, inv := range invs {
+		note := notes[i]
 		st, _ := b.deps.Monitor.State(inv.ID)
 		lines = append(lines, "", monitor.FormatBrief(b.tr, lang, inv, st, now, len(invs) > 1))
 		if !inv.Enabled {

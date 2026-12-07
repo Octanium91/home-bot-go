@@ -237,8 +237,11 @@ type info struct {
 func readInfo(ctx context.Context, s *session, cfg *devices.Config) (info, error) {
 	var in info
 	err := s.call(ctx, "miIO.info", nil, &in)
-	if errors.Is(err, errNoAnswer) || errors.Is(err, errChecksum) {
-		return in, fmt.Errorf("%w: no answer to miIO.info", devices.ErrAuth)
+	if errors.Is(err, errChecksum) {
+		return in, fmt.Errorf("%w: miIO.info answered with another token", devices.ErrAuth)
+	}
+	if errors.Is(err, errNoAnswer) {
+		return in, fmt.Errorf("%w: no answer to miIO.info", devices.ErrSilent)
 	}
 	if err != nil {
 		return in, err
@@ -396,9 +399,12 @@ func (d *Driver) Act(ctx context.Context, cfg *devices.Config, secret, act strin
 	switch {
 	case errors.As(err, &rpc):
 		return devices.Result{OK: false, Text: fmt.Sprintf("code %d %s", rpc.Code, devices.Clean(rpc.Message, 100))}, nil
-	case errors.Is(err, errNoAnswer), errors.Is(err, errChecksum):
-		// It answered Hello and not the call: another token.
-		return devices.Result{}, fmt.Errorf("%w: no answer to %s", devices.ErrAuth, act)
+	case errors.Is(err, errChecksum):
+		return devices.Result{}, fmt.Errorf("%w: %s answered with another token", devices.ErrAuth, act)
+	case errors.Is(err, errNoAnswer):
+		// It answered Hello and not the call: another token, or the answer
+		// was lost.
+		return devices.Result{}, fmt.Errorf("%w: no answer to %s", devices.ErrSilent, act)
 	case err != nil:
 		return devices.Result{}, err
 	}

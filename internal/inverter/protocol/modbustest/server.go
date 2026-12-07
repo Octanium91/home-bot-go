@@ -13,11 +13,13 @@
 //	srv.Set(184, 42)
 //	tr := protocol.NewModbusTCP(srv.Addr(), time.Second)
 //
-// Servers are closed automatically through t.Cleanup.
+// Servers are closed automatically through t.Cleanup. Outside tests, Listen
+// starts one without a testing.TB; its caller closes it.
 package modbustest
 
 import (
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
 	"strconv"
@@ -30,7 +32,6 @@ import (
 
 // Server is a fake Modbus device listening on a loopback TCP port.
 type Server struct {
-	t        testing.TB
 	ln       net.Listener
 	solarman bool
 	serial   uint32
@@ -42,10 +43,11 @@ type Server struct {
 	heartbeats int
 	conns      map[net.Conn]struct{}
 
-	requests atomic.Int64
-	respSeq  atomic.Uint32
-	wg       sync.WaitGroup
-	closed   chan struct{}
+	requests  atomic.Int64
+	onRequest atomic.Pointer[func(fc byte, addr, count uint16)]
+	respSeq   atomic.Uint32
+	wg        sync.WaitGroup
+	closed    chan struct{}
 }
 
 // NewServer starts a Modbus TCP server serving regs and returns its
@@ -73,12 +75,24 @@ func StartSolarman(t testing.TB, serial uint32, regs map[uint16]uint16) *Server 
 
 func start(t testing.TB, regs map[uint16]uint16, solarman bool, serial uint32) *Server {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	s, err := Listen("127.0.0.1:0", regs, solarman, serial)
 	if err != nil {
-		t.Fatalf("modbustest: listen: %v", err)
+		t.Fatalf("modbustest: %v", err)
+	}
+	t.Cleanup(s.Close)
+	return s
+}
+
+// Listen starts a server on addr ("127.0.0.1:0" or a fixed loopback
+// address) without a test: a Solarman V5 logger emulator with the given
+// logger serial when solarman is set, plain Modbus TCP otherwise. Errors are
+// returned; the caller stops the server with Close.
+func Listen(addr string, regs map[uint16]uint16, solarman bool, serial uint32) (*Server, error) {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("listen %s: %w", addr, err)
 	}
 	s := &Server{
-		t:        t,
 		ln:       ln,
 		solarman: solarman,
 		serial:   serial,
@@ -91,8 +105,37 @@ func start(t testing.TB, regs map[uint16]uint16, solarman bool, serial uint32) *
 	}
 	s.wg.Add(1)
 	go s.acceptLoop()
-	t.Cleanup(s.Close)
-	return s
+	return s, nil
+}
+
+// OnRequest sets f to be called with every Modbus request received, stalled
+// ones included, before it is answered (nil removes it). f runs on the
+// connection's goroutine and must not block.
+func (s *Server) OnRequest(f func(fc byte, addr, count uint16)) {
+	if f == nil {
+		s.onRequest.Store(nil)
+		return
+	}
+	s.onRequest.Store(&f)
+}
+
+// received counts a request and tells the OnRequest callback.
+func (s *Server) received(pdu []byte) {
+	s.requests.Add(1)
+	f := s.onRequest.Load()
+	if f == nil {
+		return
+	}
+	var fc byte
+	var addr, count uint16
+	if len(pdu) > 0 {
+		fc = pdu[0]
+	}
+	if len(pdu) >= 5 {
+		addr = binary.BigEndian.Uint16(pdu[1:])
+		count = binary.BigEndian.Uint16(pdu[3:])
+	}
+	(*f)(fc, addr, count)
 }
 
 // Addr returns "127.0.0.1:port".
@@ -213,7 +256,8 @@ func (s *Server) CloseClients() {
 }
 
 // Close stops the server and waits for its goroutines. It is registered
-// with t.Cleanup by the constructors; calling it twice is harmless.
+// with t.Cleanup by the test constructors (not by Listen); calling it twice
+// is harmless.
 func (s *Server) Close() {
 	select {
 	case <-s.closed:
@@ -277,7 +321,7 @@ func (s *Server) serveTCP(conn net.Conn) {
 		if _, err := io.ReadFull(conn, pdu); err != nil {
 			return
 		}
-		s.requests.Add(1)
+		s.received(pdu)
 		if s.stalled() {
 			continue
 		}
@@ -316,7 +360,7 @@ func (s *Server) serveSolarman(conn net.Conn) {
 		if err != nil {
 			continue
 		}
-		s.requests.Add(1)
+		s.received(pdu)
 		if s.stalled() {
 			continue
 		}

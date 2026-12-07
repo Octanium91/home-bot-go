@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net"
+	"slices"
 	"strings"
 	"time"
 )
@@ -291,16 +292,27 @@ func (s *session) read(ctx context.Context, buf []byte, deadline time.Time) (int
 	return s.conn.Read(buf)
 }
 
-// call sends method with params and decodes the result into out. It tries
-// twice; a device that answers nothing gives errNoAnswer, an answer signed
-// with another token errChecksum.
+// call sends method with params and decodes the result into out. A read
+// or a set is tried twice, an answer to either try taken; an action (a
+// toggle, say) is sent once and waited for longer, since a device that got
+// it twice would undo it. A device that answers nothing gives errNoAnswer,
+// an answer signed with another token errChecksum.
 func (s *session) call(ctx context.Context, method string, params, out any) error {
 	if params == nil {
 		params = []any{}
 	}
+	tries, wait := 2, s.wait
+	switch method {
+	case "action":
+		tries, wait = 1, 3*s.wait
+	case "set_properties":
+		wait = 2 * s.wait
+	}
 	id := 1 + rand.IntN(9998)
+	var sent []int
 	buf := make([]byte, maxPacket)
-	for try := 0; try < 2; try++ {
+	for try := 0; try < tries; try++ {
+		sent = append(sent, id)
 		body, err := json.Marshal(request{ID: id, Method: method, Params: params})
 		if err != nil {
 			return err
@@ -311,7 +323,7 @@ func (s *session) call(ctx context.Context, method string, params, out any) erro
 		if _, err := s.conn.Write(s.keys.pack(s.did, stamp, append(body, 0))); err != nil {
 			return err
 		}
-		deadline := time.Now().Add(s.wait)
+		deadline := time.Now().Add(wait)
 		for {
 			n, err := s.read(ctx, buf, deadline)
 			if err != nil {
@@ -331,7 +343,7 @@ func (s *session) call(ctx context.Context, method string, params, out any) erro
 				continue
 			}
 			var r response
-			if json.Unmarshal(plain, &r) != nil || r.ID != id {
+			if json.Unmarshal(plain, &r) != nil || !slices.Contains(sent, r.ID) {
 				continue
 			}
 			if r.Error != nil {

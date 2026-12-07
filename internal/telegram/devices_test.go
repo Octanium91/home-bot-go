@@ -642,3 +642,35 @@ func TestDevicesOwnBrokerLogin(t *testing.T) {
 		t.Errorf("added %q", m.text)
 	}
 }
+
+// TestDevicesPages: a home of many devices gets its list page by page,
+// so the keyboard stays within Telegram's limits; a device card leads back
+// to its page.
+func TestDevicesPages(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	h := withDevices(t, tb)
+	first := h.views[0]
+	for i := 2; i <= 45; i++ {
+		v := first
+		v.ID, v.DeviceID = int64(i), "gate-"+strconv.Itoa(i)
+		v.Online = i%2 == 0
+		h.views = append(h.views, v)
+	}
+
+	tb.text(t, "/devices")
+	list := tb.expectLast(t, "Page 1 of 3 · 45 devices, 23 online")
+	buttons := list.inlineButtons()
+	if len(buttons) > 30 || !list.hasButton(cbDevices+"list:1") || list.hasButton(cbDevices+"list:-1") {
+		t.Fatalf("%d buttons: %v", len(buttons), buttons)
+	}
+	tb.press(t, list.messageID, cbDevices+"list:2")
+	last := tb.expectLast(t, "Page 3 of 3")
+	if !last.hasButton(domain.CBDevice+"45") || last.hasButton(domain.CBDevice+"1") || last.hasButton(cbDevices+"list:3") {
+		t.Fatalf("the last page: %v", last.inlineButtons())
+	}
+	tb.press(t, list.messageID, domain.CBDevice+"45")
+	if card := tb.expectLast(t, ""); !card.hasButton(cbDevices + "list:2") {
+		t.Errorf("the card does not lead back to its page: %v", card.inlineButtons())
+	}
+}

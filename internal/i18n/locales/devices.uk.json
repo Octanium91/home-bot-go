@@ -1,5 +1,6 @@
 {
   "devices.title": "📡 Пристрої дому",
+  "devices.page": "Сторінка {{.Page}} з {{.Pages}} · пристроїв: {{.Count}}, на зв'язку: {{.Online}}",
   "devices.broker_none": "Брокер: не задано",
   "devices.broker_on": "Брокер: {{.Broker}} · з'єднано",
   "devices.broker_off": "Брокер: {{.Broker}} · немає з'єднання",

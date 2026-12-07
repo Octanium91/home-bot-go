@@ -651,8 +651,10 @@ type fakeAPI struct {
 	sendAttempts int
 	// nextSendErrs fail the next SendMessage calls, one each, before sendErr.
 	nextSendErrs []error
-	// editErr, when set, makes EditMessageText fail.
-	editErr error
+	// editErr, when set, makes EditMessageText fail; nextEditErrs fail the
+	// next calls, one each, before it.
+	editErr      error
+	nextEditErrs []error
 	// deleted lists the ids of the deleted messages.
 	deleted []int
 }
@@ -720,6 +722,11 @@ func (f *fakeAPI) failEdits(err error) {
 func (f *fakeAPI) EditMessageText(_ context.Context, p *bot.EditMessageTextParams) (*models.Message, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if len(f.nextEditErrs) > 0 {
+		err := f.nextEditErrs[0]
+		f.nextEditErrs = f.nextEditErrs[1:]
+		return nil, err
+	}
 	if f.editErr != nil {
 		return nil, f.editErr
 	}

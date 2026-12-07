@@ -1,5 +1,6 @@
 {
   "devices.title": "📡 Устройства дома",
+  "devices.page": "Страница {{.Page}} из {{.Pages}} · устройств: {{.Count}}, на связи: {{.Online}}",
   "devices.broker_none": "Брокер: не задан",
   "devices.broker_on": "Брокер: {{.Broker}} · подключено",
   "devices.broker_off": "Брокер: {{.Broker}} · нет подключения",
