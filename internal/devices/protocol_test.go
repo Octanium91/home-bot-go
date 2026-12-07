@@ -3,6 +3,8 @@ package devices
 import (
 	"bytes"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -248,6 +250,52 @@ func TestBroker(t *testing.T) {
 	for _, s := range []string{"", "mqtt://", "http://host", "host:1883", "mqtt://host/path", "mqtt://host?x=1"} {
 		if _, err := ParseBroker(s); err == nil {
 			t.Errorf("ParseBroker(%q) took it", s)
+		}
+	}
+}
+
+// TestSignVector is the example of docs/DEVICES.md §10, for firmware to
+// check its signature against.
+func TestSignVector(t *testing.T) {
+	key, err := DecodeKey("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := `{"v":1,"door":"closed"}`
+	got := string(Sign(key, "homebot/dev/gate-1/state", []byte(body)))
+	if want := "634467c65d59b03ec6e78860728189b3f872ca8bd5f1e2a751cddbc28c24966f." + body; got != want {
+		t.Errorf("Sign = %s, want %s", got, want)
+	}
+}
+
+// TestExampleManifests: the manifests of the examples in examples/ are
+// ones the bot takes.
+func TestExampleManifests(t *testing.T) {
+	files, err := filepath.Glob("../../examples/*/*.ino")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no examples: %v", err)
+	}
+	for _, f := range files {
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, rest, ok := strings.Cut(string(src), `MANIFEST[] = R"json(`)
+		body, _, ok2 := strings.Cut(rest, `)json"`)
+		if !ok || !ok2 {
+			t.Errorf("%s: no MANIFEST", f)
+			continue
+		}
+		m, err := ParseManifest([]byte(body))
+		if err != nil {
+			t.Errorf("%s: %v", f, err)
+			continue
+		}
+		if len(body) > 3000 {
+			t.Errorf("%s: the manifest is %d bytes, more than the sketch's buffer takes with room", f, len(body))
+		}
+		if len(m.Actions) == 0 {
+			t.Errorf("%s: no actions", f)
 		}
 	}
 }
