@@ -268,6 +268,32 @@ func TestDevicesActions(t *testing.T) {
 		t.Errorf("sent %d times", n)
 	}
 
+	// With the chat's messages queued, the command goes without its
+	// "sending" line first.
+	tb.pace = newPacer()
+	for range paceBurst {
+		tb.pace.reserve(tgUser)
+	}
+	tb.press(t, card.messageID, cbDevices+"a:1:pulse")
+	ask = tb.expectLast(t, "Send it?")
+	for _, d := range ask.inlineData() {
+		if strings.HasPrefix(d, cbDevices+"y:") {
+			send = d
+		}
+	}
+	before := len(tb.api.msgs)
+	tb.press(t, ask.messageID, send)
+	tb.expectLast(t, "✅ Open / close: done\nFine")
+	for _, m := range tb.api.msgs[before:] {
+		if strings.HasPrefix(m.text, "⏳") {
+			t.Errorf("a sending line while the chat is busy: %q", m.text)
+		}
+	}
+	if n := len(h.acts); n != 2 {
+		t.Errorf("sent %d times", n)
+	}
+	tb.pace = nil
+
 	// An enum: a button per value, sent at once (no confirm).
 	tb.press(t, card.messageID, cbDevices+"a:1:mode")
 	pick := tb.expectLast(t, "mode?")

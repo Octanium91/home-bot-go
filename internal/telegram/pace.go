@@ -61,6 +61,13 @@ func (p *pacer) reserve(chatID int64) time.Duration {
 	return at.Sub(now)
 }
 
+// busy reports whether a message to chatID would have to wait its turn now.
+func (p *pacer) busy(chatID int64) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.chat[chatID].Add(-(paceBurst - 1) * paceChat).After(p.now())
+}
+
 // slot returns the first time from at on that leaves every second
 // holding it within the overall limit, and keeps it.
 func (p *pacer) slot(now, at time.Time) time.Time {

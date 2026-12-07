@@ -167,6 +167,7 @@ type Report struct {
 	Crashes    int                          `json:"bot_crashes"`
 	People     []string                     `json:"people_problems"`
 	Notes      []string                     `json:"notes"`
+	Soak       map[string]any               `json:"soak,omitempty"`
 }
 
 func (r *run) win(name string) (measure.Window, bool) {
@@ -439,7 +440,11 @@ func (r *run) report(ctx context.Context, broker *brokerWatch) *Report {
 		ch.Add("actions", p+" button to device", "p95 <= 2 s, p99 <= 5 s", f2(d.P95)+" / "+f2(d.P99)+" s", d.P95 <= 2 && d.P99 <= 5, d.String())
 	}
 	ld := measure.Of(late)
-	ch.Add("schedules", "every run within 30 s of its time", "<= 30 s", fmt.Sprintf("max %s s, %d over", f2(ld.Max), lateOver), ld.N > 0 && lateOver == 0, ld.String())
+	if ld.N == 0 && r.c.Soak > 0 {
+		ch.NA("schedules", "every run within 30 s of its time", "<= 30 s", "no schedule was due in the soak")
+	} else {
+		ch.Add("schedules", "every run within 30 s of its time", "<= 30 s", fmt.Sprintf("max %s s, %d over", f2(ld.Max), lateOver), ld.N > 0 && lateOver == 0, ld.String())
+	}
 	if hasSteady {
 		res := rep.Resources["steady"]
 		ch.Add("resources", "steady CPU average", "< 1 core", strconv.FormatFloat(res.CPUCoresAvg, 'f', 3, 64)+" cores ("+res.CPUSource+")", res.CPUCoresAvg < 1, "")
@@ -468,7 +473,11 @@ func (r *run) report(ctx context.Context, broker *brokerWatch) *Report {
 		ch.Add("resources", "goroutines back to steady within a minute of each event", fmt.Sprintf("<= %d*1.2+20", base),
 			fmt.Sprintf("%d events above: %v", len(slow), slow), len(slow) == 0, "")
 	}
-	ch.NA("soak", "flat heap, goroutines, connections; /status not slower", "< 5%/h", "the soak (7.5) is not part of this scenario")
+	if r.c.Soak > 0 {
+		r.soakReport(rep, samples)
+	} else {
+		ch.NA("soak", "flat heap, goroutines, connections; /status not slower", "< 5%/h", "the soak (7.5) is not part of this scenario")
+	}
 	return rep
 }
 
