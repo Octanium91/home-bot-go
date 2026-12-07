@@ -296,8 +296,9 @@ type JournalRepository interface {
 	// Add stores e and sets e.ID; a zero OccurredAt is stamped with now.
 	Add(ctx context.Context, e *JournalEntry) error
 	// List returns the entries of the user and the bot-wide ones with
-	// from <= OccurredAt < to, oldest first.
-	List(ctx context.Context, userID int64, from, to time.Time) ([]*JournalEntry, error)
+	// from <= OccurredAt < to, oldest first; with types, only those of
+	// these types (the journal of a home with many devices is large).
+	List(ctx context.Context, userID int64, from, to time.Time, types ...string) ([]*JournalEntry, error)
 	// Prune deletes the history older than its owner's HistoryMonths as of
 	// now: journal entries, telemetry samples, reported outages (bot-wide
 	// rows keep the longest retention of any user) and the copies of the

@@ -1086,6 +1086,12 @@ func TestJournal(t *testing.T) {
 	if list[0].UserID != 0 || list[0].InverterID != 0 {
 		t.Errorf("bot-wide entry = %+v", list[0])
 	}
+	// Some types only.
+	list, err = journal.List(ctx, short.ID, now.Add(-365*day), now.Add(time.Second), "recent", "bot_new", "kept")
+	mustNoErr(t, "list types", err)
+	if got, want := ids(list), []int64{botNew.ID, recent.ID}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("List of types = %v, want %v", got, want)
+	}
 
 	// Telemetry and reported outages follow the same retention; an outage
 	// not reported yet is kept whatever its age.

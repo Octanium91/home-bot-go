@@ -621,11 +621,13 @@ At most 12 of the 32 pool connections were in use (at the cold start).
    whichever inverter is first.
 7. **MQTT flood: not seen.** The stored state was the last of 3,000 sent;
    goroutines stayed flat.
-8. **Journal growth slows `/status`: not measured.** The soak run (7.5) is
-   not done yet.
+8. **Journal growth slows `/status`: confirmed** in the soak (9.4). The
+   home status read a month of the whole journal to find one type of entry.
+   Fixed (10).
 9. **`homebot/home/state` grows: confirmed, harmless.** 2.5 KB fits the
    4 KB buffer the example sketch sets.
-10. **Memory and goroutines over hours: not measured** (soak).
+10. **Memory and goroutines over hours: not seen** in the soak (9.4): heap,
+    goroutines and database connections were flat for 8 hours.
 
 ### 9.3 Findings not predicted
 
@@ -664,6 +666,48 @@ Warnings left in the log of the after run, all explained:
 * "show a device's answer": three replies refused just after E9's outage
   (since paced, section 10).
 
+### 9.4 Soak
+
+`-scenario soak` on 2026-12-07 at commit 5831377: ramp-up, 30 minutes of
+steady state, then 8 hours with E3 (100 devices offline) and E6 (200
+actions in a minute) every 30 minutes, 16 rounds of each; 8 h 34 min in
+all. 23 checks of 8.2 pass, 1 fails, 4 are not measured (no E1 or
+schedules in this scenario; warnings reviewed below).
+
+| Hour | heap (lowest), MB | goroutines (fewest) | database connections (most) | tables, MB | `/status` median, s |
+|---|---|---|---|---|---|
+| 0 | 15.1 | 98 | 32 | 4.7 | 0.10 |
+| 1 | 15.5 | 203 | 24 | 5.2 | 0.10 |
+| 2 | 16.0 | 209 | 21 | 6.8 | 0.10 |
+| 3 | 15.0 | 205 | 22 | 6.8 | 0.10 |
+| 4 | 15.3 | 209 | 26 | 7.5 | 0.10 |
+| 5 | 15.3 | 201 | 21 | 7.8 | 0.20 |
+| 6 | 15.1 | 197 | 21 | 8.5 | 0.20 |
+| 7 | 16.0 | 207 | 22 | 8.9 | 0.20 |
+
+Growth per hour after the first: heap −0.03 %, goroutines −0.28 %,
+database connections −1.11 %: no leak. CPU stayed at 0.01 to 0.02 of a
+core, the heap below 46 MB. Wi-Fi reads p99 36.8 s, inverters p99 10.0 s,
+every E3 back online within 114 s, 0 of 2,044 screens unanswered, no
+action or schedule twice, no 429 and no 400 from the stand-in.
+
+The failed check: **`/status` got slower, 15 % an hour.** The stand-in
+answers in steps of 0.1 s; the median crossed from 0.1 to 0.2 s in hour
+5. The database said why: the journal query of `/status` averaged 14 ms
+and reached 77 ms, the costliest statement after the device state
+updates, while `event_log` grew from 1,214 to 10,905 rows (6,190 of them
+device actions). For the line "internet last dropped" the status read
+every entry of the last 30 days and kept those of one type. In a home
+with 480 devices a month holds hundreds of thousands of entries. Fixed
+(10): the query asks for that type only, with an index on (type, time).
+
+E6 in the soak, after the fix of the paced "sending" line (10): button to
+device p95 0.17 s, p99 1.71 s, in every round. A 12-minute soak trial
+before that fix had p95 19 s.
+
+Warnings in the log: "rated power register implausible" (the foreign
+device, three starts) and one "update polling error" (the warm restart).
+
 ## 10. Fixes
 
 | Finding | Cause | Fix | Before → after |
@@ -679,6 +723,8 @@ Warnings left in the log of the after run, all explained:
 | Replies to buttons lost on 429 | no retry; a refused edit sent as a new message | sent again after a short `retry_after`; a refused edit is not sent anew (`telegram/bot.go`) | 30 lost → 3, just after the outage |
 | Replies and notifications burst into one chat after an outage | only notifications were paced | replies and edits wait their turn in the same pacer | 3 refused edits after E9 → none in the smoke run (one 429 in all, 0 unanswered screens) |
 | The test counted screens opened during the Telegram outage as unanswered; the viewer's refusal not seen | the stand-in logged `answerCallbackQuery` without its chat | the stand-in keeps the chat of each callback; steps during E9's outage are counted apart | — |
+| Device commands of a burst waited behind the chat's queued replies | the "⏳ sending" edit waited its turn in the pacer before the command went | with the chat's messages queued, a command goes without that line; the answer follows (`telegram/devices.go`) | E6 button to device p95 19 s → 0.17 s |
+| `/status` slower as the journal grows | the internet line read 30 days of every journal entry and kept one type | `JournalRepository.List` takes types; index `event_log_type_time_idx` (migration 00023) | journal query mean 14 ms, max 77 ms at 11,000 rows; now reads only Telegram outages |
 | The smoke scenario's grid came back before its schedules were due; an MQTT schedule waiting for the broker in E8 was counted as late | the smoke outage of 90 s; the lateness check took every run | the smoke grid outage is 4 min; the MQTT runs of E8 are not lateness (they wait by design) | — |
 
 A smoke run after the last two fixes (`-scenario smoke`, a twentieth of
@@ -686,7 +732,7 @@ the fleet, 43 min) passed every check but the two that row describes.
 Neither was a fault of the bot: the schedules ran by the grid as it was at
 their time, and the MQTT run came 98 s late, when the broker was back.
 
-The user-visible fixes are in the changelog (entry 27).
+The user-visible fixes are in the changelog (entries 27 and 28).
 
 ## 11. Code layout
 
@@ -778,6 +824,10 @@ go run -tags loadtest ./cmd/loadtest -scenario smoke
 # Full: section 7 (ramp-up, 30 minutes steady, E1 to E12); about 2 hours
 go run -tags loadtest ./cmd/loadtest -scenario full
 
+# Soak: 7.5, the full fleet, 30 minutes steady, then E3 and E6 every 30
+# minutes for 8 hours (-soak 2h for less); about 9 hours
+go run -tags loadtest ./cmd/loadtest -scenario soak
+
 # Remove the hb-load- containers left by an interrupted run or by -keep
 go run -tags loadtest ./cmd/loadtest down
 ```
@@ -799,6 +849,9 @@ debug listener on 127.0.0.1:18082.
   or n/a;
 * `summary.txt`: the same, short, for people;
 * `samples.json`, `actions.json`: the 5-second samples and every action;
+* the soak's probes (database connections and table sizes every 10
+  minutes) in `results.json` under `soak`, and `status_times.json`, the
+  owner's `/status` times;
 * `bot.log` (the bot's own log), `progress.log` (the scenario's).
 
 ### 11.5 Where the build departs from the design

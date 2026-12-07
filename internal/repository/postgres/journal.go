@@ -27,6 +27,14 @@ SELECT id, COALESCE(user_id, 0), COALESCE(inverter_id, 0), COALESCE(actor_id, 0)
  WHERE (user_id = $1 OR user_id IS NULL) AND occurred_at >= $2 AND occurred_at < $3
  ORDER BY occurred_at, id`
 
+	// sqlJournalListTypes is sqlJournalList of some types only (the index
+	// event_log_type_time_idx).
+	sqlJournalListTypes = `
+SELECT id, COALESCE(user_id, 0), COALESCE(inverter_id, 0), COALESCE(actor_id, 0), category, type, occurred_at, details
+  FROM event_log
+ WHERE type = ANY($4) AND (user_id = $1 OR user_id IS NULL) AND occurred_at >= $2 AND occurred_at < $3
+ ORDER BY occurred_at, id`
+
 	// The retention of bot-wide rows: the longest of any user, so that no
 	// user loses history they asked to keep.
 	sqlLongestRetention = `(SELECT COALESCE(MAX(history_months), $2::int) FROM home_settings)`
@@ -106,7 +114,10 @@ func (r *Journal) Add(ctx context.Context, e *domain.JournalEntry) error {
 }
 
 // List implements domain.JournalRepository.
-func (r *Journal) List(ctx context.Context, userID int64, from, to time.Time) ([]*domain.JournalEntry, error) {
+func (r *Journal) List(ctx context.Context, userID int64, from, to time.Time, types ...string) ([]*domain.JournalEntry, error) {
+	if len(types) > 0 {
+		return queryAll(ctx, r.pool, "list journal", scanJournalEntry, sqlJournalListTypes, userID, from, to, types)
+	}
 	return queryAll(ctx, r.pool, "list journal", scanJournalEntry, sqlJournalList, userID, from, to)
 }
 

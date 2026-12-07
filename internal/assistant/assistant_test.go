@@ -114,7 +114,7 @@ type fakeJournal struct {
 	entries []*domain.JournalEntry
 }
 
-func (f *fakeJournal) List(_ context.Context, _ int64, from, to time.Time) ([]*domain.JournalEntry, error) {
+func (f *fakeJournal) List(_ context.Context, _ int64, from, to time.Time, _ ...string) ([]*domain.JournalEntry, error) {
 	var out []*domain.JournalEntry
 	for _, e := range f.entries {
 		if !e.OccurredAt.Before(from) && e.OccurredAt.Before(to) {
