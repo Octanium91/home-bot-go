@@ -63,7 +63,7 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 |-------|---------|
 | `users` | Telegram user, chat id, language, time zone, `onboarded` flag; the people of the home (§13): `role` (`superuser`, `admin`, `observer`), `home_id` (the superuser whose home a member belongs to, NULL for the superuser), Telegram `name` / `username`, `blocked`, `removed_at` (the row of a removed member stays), `invited_by`; the inverter alerts the person wants (`alerts`: `all`, `important`, `none`) and `quiet_night` (migration 00011) ; the morning digest (`digest_enabled`, `digest_hour` 0..23, default 10, `digest_parts` TEXT[], migration 00016, §5.1) ; the evening digest (`evening_enabled`, `evening_hour` default 21, `evening_parts`, migration 00018) ; `news_off`: not told what a new build brought (migration 00019, §14) |
 | `invites` | invitations to a home: the SHA-256 of a one-time token, the role, `expires_at`, `used_at` / `used_by`, `revoked_at` |
-| `bot_secrets` | the secrets of the bot itself, sealed (`internal/secret`): `telegram_token` (migration 00013), `mqtt_broker` (the address of the devices' broker with the bot's login, §18) |
+| `bot_secrets` | the secrets of the bot itself, sealed (`internal/secret`): `telegram_token` (migration 00013), `mqtt_broker` (the address of the devices' broker with the bot's login, §18), `mqtt_bundled` (`1` while that broker is the bundled one; not sealed) |
 | `devices` | the devices of a home over MQTT (§18): `device_id` (unique, the MQTT id), `key` (sealed), the last `manifest` and `state` (JSONB, with their times), `online` / `status_at`, `helpers` (the actions helpers may use), `created_by` (migration 00020) |
 | `device_schedules` | the schedules of the devices (§18): `device_id` (cascade), `action`, `params` (JSONB), `kind` (`weekly`, `interval`, `monthly`, `sun`, `once`) and `spec` (JSONB, `domain.ScheduleSpec`: `days` a bit per weekday, `times` minutes of the home's day, `date`, `every` / `from` / `to`, `month_days` with -1 the last, `sun` / `offset`), `conditions` (JSONB, `domain.ScheduleCondition`: `grid`, `battery_min` / `battery_max`, `state`), `enabled` / `paused_why`, `report` (`all` / `failures`), `created_by` (whose rights it runs with), `updated_at` (Telegram's time of the last save: occurrences before it are not run, and the runner stops a schedule only if it was not saved since it read it) (migration 00021) |
 | `device_schedule_runs` | an occurrence of a schedule, `(schedule_id, due_at)` unique: claimed (`started`, `missed` or `skipped`) before the command goes out, then `ok` / `failed` / `no_answer` / `unknown` with the device's text (for `missed`, why; for `skipped`, the condition and its value then as JSON); pruned daily after 90 days |
@@ -1250,6 +1250,23 @@ limits. A manifest is validated whole (`ParseManifest`) or refused. Without
 a broker the hub only waits; the broker is set in the bot (sealed in
 `bot_secrets`, the bot restarts with it).
 
+**The bundled broker.** The compose file's `mqtt` service (Mosquitto with
+its dynamic security plugin) runs always and lets nobody in at first. At
+its first start it makes its `admin` password and copies it into the
+`mqttadmin` volume for the bot (uid 10001, `/mqtt/password`). The owner
+turns the devices on in the bot (`app.brokerAdmin`, `devices.Bundled`): the
+bot connects as the admin (to `mqtt:1883`, else `127.0.0.1:MQTT_PORT` with
+host networking), sends `$CONTROL/dynamic-security/v1` commands — the roles
+`homebot-bot` (`homebot/#`) and `homebot-device` (a device's own topics by
+`%u`), the user `homebot` with a new password, the devices' users enabled —
+stores `mqtt://homebot:…` as the broker and `mqtt_bundled`, and restarts.
+Adding a device makes its user (the id) with a random password, shown with
+its key; a new key gives a new password; removing it deletes the user.
+Switching off disables the bot's and the devices' users. Making a thing
+that is there or dropping one that is not counts as done, so every step can
+be repeated. Without the volume (the bare binary) only a broker of the
+owner's can be set.
+
 **Actions.** `Hub.Act` checks that the action exists, that the person may
 use it (the owner always, a helper when the action is in `helpers`, a
 viewer never), the params against the manifest (`CheckParams`), and that
@@ -1281,8 +1298,10 @@ per device with its states and the actions the person may use. The params
 are asked one by one (`pendingBox`, 10 minutes): buttons for `bool`, `enum`
 and a `number` of at most 12 values, typed otherwise (`stDevParam`). The
 owner adds a device (`stDevAdd`: the id; the key is shown once), gives it a
-new key, removes it, ticks the actions helpers may use, and sets the broker
-(`stDevBroker`: the message with the password is deleted at once).
+new key, removes it, ticks the actions helpers may use, turns the devices
+on and off with the bundled broker (`dev:on`, `dev:boffy`), or sets a
+broker of their own (`stDevBroker`: the message with the password is
+deleted at once).
 
 **Schedules.** `devices.Schedules` keeps the schedules (`device_schedules`,
 at most 30 a home) and runs them: every 15 s it takes the latest occurrence

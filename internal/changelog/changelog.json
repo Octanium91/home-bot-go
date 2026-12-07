@@ -1,5 +1,20 @@
 [
   {
+    "id": 25,
+    "date": "2026-12-07",
+    "lines": {
+      "en": [
+        "📡 Devices are turned on right in the chat: /devices → ▶️ Turn on devices. The MQTT broker comes with the bot, and each device you add gets its login with its key — no server commands. A broker of your own still works."
+      ],
+      "uk": [
+        "📡 Пристрої вмикаються прямо в чаті: /devices → ▶️ Увімкнути пристрої. MQTT-брокер іде разом із ботом, і кожен доданий пристрій отримує свій логін разом із ключем — без команд на сервері. Свій брокер теж можна підключити."
+      ],
+      "ru": [
+        "📡 Устройства включаются прямо в чате: /devices → ▶️ Включить устройства. MQTT-брокер идёт вместе с ботом, и каждое добавленное устройство получает свой логин вместе с ключом — без команд на сервере. Свой брокер тоже можно подключить."
+      ]
+    }
+  },
+  {
     "id": 24,
     "date": "2026-12-07",
     "lines": {

@@ -5,6 +5,9 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"net"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -62,6 +65,165 @@ func saveBroker(ctx context.Context, secrets *postgres.Secrets, box *secret.Box,
 		return err
 	}
 	return secrets.Set(ctx, mqttSecret, sealed)
+}
+
+// mqttBundledSecret marks that the broker of the devices is the bundled one
+// ("1"), whose users the bot keeps.
+const mqttBundledSecret = "mqtt_bundled"
+
+// The bundled broker (the mqtt service of docker-compose.yml): the file
+// with its admin's password (the mqttadmin volume) and its port on this
+// machine with host networking; both may be changed in the environment.
+const (
+	bundledPasswordFile = "/mqtt/password"
+	bundledPasswordEnv  = "MQTT_ADMIN_FILE"
+	bundledPortEnv      = "MQTT_PORT"
+)
+
+// newBundled is the bundled broker: on the compose network as mqtt, with
+// host networking on the loopback.
+func newBundled() *devices.Bundled {
+	file := strings.TrimSpace(os.Getenv(bundledPasswordEnv))
+	if file == "" {
+		file = bundledPasswordFile
+	}
+	return devices.NewBundled(file, []string{"mqtt:1883", net.JoinHostPort("127.0.0.1", bundledPort())})
+}
+
+// bundledPort is the port devices reach the bundled broker on.
+func bundledPort() string {
+	if p := strings.TrimSpace(os.Getenv(bundledPortEnv)); p != "" {
+		if _, err := strconv.Atoi(p); err == nil {
+			return p
+		}
+	}
+	return devices.DefaultPort
+}
+
+// brokerAdmin sets the broker of the devices: the bundled one, which the
+// bot turns on and off and keeps a user per device in, or one of the
+// owner's. A change takes effect when the bot restarts.
+type brokerAdmin struct {
+	bundled *devices.Bundled
+	secrets *postgres.Secrets
+	box     *secret.Box
+	repos   *domain.Repositories
+	// active: the bot started with the bundled broker.
+	active bool
+	log    *slog.Logger
+}
+
+func newBrokerAdmin(ctx context.Context, bundled *devices.Bundled, secrets *postgres.Secrets, box *secret.Box,
+	repos *domain.Repositories, logger *slog.Logger) *brokerAdmin {
+	a := &brokerAdmin{bundled: bundled, secrets: secrets, box: box, repos: repos, log: logger}
+	v, err := secrets.Get(ctx, mqttBundledSecret)
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		logger.Warn("app: read whether the broker is the bundled one", "err", err)
+	}
+	a.active = v == "1"
+	return a
+}
+
+// Bundled implements telegram.BrokerAdmin.
+func (a *brokerAdmin) Bundled() bool { return a.bundled.Available() }
+
+// Active implements telegram.BrokerAdmin.
+func (a *brokerAdmin) Active() bool { return a.active }
+
+// Port implements telegram.BrokerAdmin.
+func (a *brokerAdmin) Port() string { return bundledPort() }
+
+func (a *brokerAdmin) deviceIDs(ctx context.Context) ([]string, error) {
+	devs, err := a.repos.Devices.ListAll(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(devs))
+	for _, d := range devs {
+		ids = append(ids, d.DeviceID)
+	}
+	return ids, nil
+}
+
+func (a *brokerAdmin) setBundled(ctx context.Context, on bool) error {
+	v := ""
+	if on {
+		v = "1"
+	}
+	return a.secrets.Set(ctx, mqttBundledSecret, v)
+}
+
+// Enable implements telegram.BrokerAdmin: the bundled broker gets the
+// bot's user with a new password and lets the devices in again.
+func (a *brokerAdmin) Enable(ctx context.Context) error {
+	ids, err := a.deviceIDs(ctx)
+	if err != nil {
+		return err
+	}
+	address, err := a.bundled.Enable(ctx, ids)
+	if err != nil {
+		return err
+	}
+	if err := saveBroker(ctx, a.secrets, a.box, address); err != nil {
+		return err
+	}
+	return a.setBundled(ctx, true)
+}
+
+// Disable implements telegram.BrokerAdmin: the bot forgets the broker, and
+// the bundled one lets nobody in.
+func (a *brokerAdmin) Disable(ctx context.Context) error {
+	a.shut(ctx)
+	if err := saveBroker(ctx, a.secrets, a.box, ""); err != nil {
+		return err
+	}
+	return a.setBundled(ctx, false)
+}
+
+// shut keeps the bot and the devices out of the bundled broker when the
+// bot used it; a failure is logged, the change goes on.
+func (a *brokerAdmin) shut(ctx context.Context) {
+	if !a.active {
+		return
+	}
+	ids, err := a.deviceIDs(ctx)
+	if err == nil {
+		err = a.bundled.Disable(ctx, ids)
+	}
+	if err != nil {
+		a.log.Warn("app: shut the bundled broker", "err", err)
+	}
+}
+
+// SetOwn implements telegram.BrokerAdmin: a broker of the owner's.
+func (a *brokerAdmin) SetOwn(ctx context.Context, address string) error {
+	if address != "" {
+		if _, err := devices.ParseBroker(address); err != nil {
+			return err
+		}
+	}
+	a.shut(ctx)
+	if err := saveBroker(ctx, a.secrets, a.box, address); err != nil {
+		return err
+	}
+	return a.setBundled(ctx, false)
+}
+
+// DevicePassword implements telegram.BrokerAdmin: a new password of the
+// device's user in the bundled broker ("" with another broker).
+func (a *brokerAdmin) DevicePassword(ctx context.Context, deviceID string) (string, error) {
+	if !a.active {
+		return "", nil
+	}
+	return a.bundled.SetDevice(ctx, deviceID)
+}
+
+// RemoveDevice implements telegram.BrokerAdmin.
+func (a *brokerAdmin) RemoveDevice(ctx context.Context, deviceID string) error {
+	if !a.active {
+		return nil
+	}
+	return a.bundled.RemoveDevice(ctx, deviceID)
 }
 
 // homeState builds the state of the home the devices read: the inverters

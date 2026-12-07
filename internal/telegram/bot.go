@@ -139,9 +139,9 @@ type Deps struct {
 	// Devices is the channel of the devices (devices.Hub); nil hides 📡
 	// Devices.
 	Devices DeviceHub
-	// SaveBroker stores the address of the devices' MQTT broker (sealed);
-	// "" forgets it. The bot restarts with it.
-	SaveBroker func(ctx context.Context, address string) error
+	// Broker sets the devices' MQTT broker: the bundled one or the
+	// owner's; nil hides it. The bot restarts with a change.
+	Broker BrokerAdmin
 	// Schedules keeps the schedules of the devices (devices.Schedules);
 	// nil hides ⏰ Schedules.
 	Schedules DeviceSchedules

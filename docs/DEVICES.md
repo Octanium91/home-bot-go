@@ -31,29 +31,36 @@ off" as an action, and notifies "Heating on from the battery until 06:00".
 ## 1. Requirements
 
 * An MQTT 3.1.1 (or 5) broker on the home network. The bot's
-  `docker-compose.yml` has an optional Mosquitto service; any broker works.
+  `docker-compose.yml` has a Mosquitto broker the bot runs itself; any other
+  broker works too.
 * On the device: an MQTT client, JSON, HMAC-SHA256, and the time (SNTP) to
   check how old a command is. ESP32 and ESP8266 (Arduino or ESP-IDF) and
   Python on a Pi have all of these.
 
 ## 2. Setting it up
 
-1. **The broker.** Start the `mqtt` service of the compose file (see
-   [INSTALL.md](INSTALL.md#devices-mqtt)) or use your own. Create a user for
-   the bot and a user per device, named like the device
-   (`mosquitto_passwd`). The ACL (§10) lets a device write only its own topics.
-2. **The bot.** ⚙️ Settings → 🧰 More → 📡 Devices → 🔌 Broker → ✏️ Set the
-   address, one line with the bot's login:
-   `mqtt://homebot:password@192.168.1.10:1883` (`mqtts://` for TLS, port 8883
-   by default). The message is deleted at once, the address is stored sealed
-   like the Telegram token, and the bot restarts with it. Also `/devices`.
-3. **Add the device in the bot.** 📡 Devices → ➕ Add, send its **device id**,
+1. **Turn the devices on.** `/devices` (also ⚙️ Settings → 🧰 More → 📡
+   Devices) → ▶️ Turn on devices. With the compose file the broker is already
+   running; the bot makes its own login in it and restarts to connect. Off
+   (🔌 Broker → 🚫 Switch off) the broker lets nobody in.
+
+   **Your own broker** instead: 🔌 Broker → ✏️ Own broker, one line with the
+   bot's login: `mqtt://homebot:password@192.168.1.10:1883` (`mqtts://` for
+   TLS, port 8883 by default). The message is deleted at once, the address
+   is stored sealed like the Telegram token, and the bot restarts with it.
+   There, make a user for the bot and one per device named like the device,
+   with the rights of §10.
+2. **Add the device in the bot.** 📡 Devices → ➕ Add, send its **device id**,
    e.g. `gate-1` (small Latin letters, digits and dashes, 3–32 characters, not
-   starting or ending with a dash). The bot answers with the **device key**:
-   32 random bytes in base64, shown once.
-4. **Flash the device** with the broker address, its MQTT user and password,
+   starting or ending with a dash). The bot answers with the **device key**
+   (32 random bytes in base64) and, with the bundled broker, the device's
+   **MQTT login**: the user is the id, the password random. Both are shown
+   once; 🔑 New key gives new ones (the old stop working), removing the
+   device drops its login.
+3. **Flash the device** with the broker address (this server in the home
+   network, port `MQTT_PORT`, 1883 by default), its MQTT user and password,
    the device id and the device key.
-5. The device connects and publishes its manifest. The bot checks the
+4. The device connects and publishes its manifest. The bot checks the
    signature with the key: a message it cannot verify is ignored (and
    journaled at most once an hour), so a device nobody added cannot appear.
    Until then the device is ⏳ in the list.
@@ -292,7 +299,12 @@ retained) with the device as it sees it:
 The broker keeps strangers out, the signature keeps out anybody who got into
 the broker, and the bot decides who may press what.
 
-**The broker.** A user per device and an ACL, Mosquitto's `acl_file`:
+**The broker.** A user per device and what each may do. The bundled broker
+keeps them with Mosquitto's dynamic security plugin: the bot is the
+`homebot` user with the role `homebot-bot` (everything under `homebot/`), a
+device is its id with the role `homebot-device` (the rules below with `%u`,
+its user name, for the id). With your own broker, e.g. Mosquitto's
+`acl_file`:
 
 ```
 user homebot

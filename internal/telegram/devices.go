@@ -40,6 +40,25 @@ type DeviceHub interface {
 	Check(ctx context.Context, actor *domain.User, homeID, id int64) (devices.Result, time.Duration, error)
 }
 
+// BrokerAdmin sets the broker of the devices (app.brokerAdmin): the one
+// that comes with the bot, turned on and off from here, which keeps a login
+// per device, or one of the owner's. A change takes effect on a restart.
+type BrokerAdmin interface {
+	// Bundled: the bundled broker is there; Active: the bot uses it.
+	Bundled() bool
+	Active() bool
+	// Port is where devices reach the bundled broker on this machine.
+	Port() string
+	Enable(ctx context.Context) error
+	Disable(ctx context.Context) error
+	// SetOwn stores the address of the owner's broker ("" forgets it).
+	SetOwn(ctx context.Context, address string) error
+	// DevicePassword gives the device a new password in the bundled broker
+	// ("" with another one); RemoveDevice drops its login.
+	DevicePassword(ctx context.Context, deviceID string) (string, error)
+	RemoveDevice(ctx context.Context, deviceID string) error
+}
+
 const (
 	// cbDevices prefixes the buttons of the devices:
 	//   dev:list | dev:c:<id> (a card; domain.CBDevice)
@@ -47,7 +66,7 @@ const (
 	//   dev:y:<token> (send) | dev:x:<token> (cancel)
 	//   dev:m:<id> (manage) | dev:h:<id>:<action> (helpers may use it or not)
 	//   dev:k:<id> | dev:ky:<id> (a new key) | dev:rm:<id> | dev:rmy:<id> (remove)
-	//   dev:add | dev:broker | dev:bset | dev:boff | dev:boffy
+	//   dev:add | dev:broker | dev:on (the bundled broker) | dev:bset | dev:boff | dev:boffy
 	cbDevices = "dev:"
 	// devicesDoc is where the protocol is described.
 	devicesDoc = "https://github.com/Octanium91/home-bot-go/blob/main/docs/DEVICES.md"
@@ -155,16 +174,11 @@ func (b *Bot) devicesScreen(ctx context.Context, c *call) (string, *models.Inlin
 	list := hub.List(c.home.ID, lang)
 	lines := []string{b.t(lang, "devices.title")}
 	owner := c.may(permConfigure)
+	turnOn := false
 	if owner {
-		configured, name, connected := hub.Broker()
-		switch {
-		case !configured:
-			lines = append(lines, b.t(lang, "devices.broker_none"))
-		case connected:
-			lines = append(lines, b.t(lang, "devices.broker_on", map[string]any{"Broker": name}))
-		default:
-			lines = append(lines, b.t(lang, "devices.broker_off", map[string]any{"Broker": name}))
-		}
+		lines = append(lines, b.brokerLine(lang))
+		configured, _, _ := hub.Broker()
+		turnOn = !configured && b.deps.Broker != nil && b.deps.Broker.Bundled()
 	}
 	if len(list) == 0 {
 		lines = append(lines, "", b.t(lang, "devices.empty"))
@@ -180,10 +194,31 @@ func (b *Bot) devicesScreen(ctx context.Context, c *call) (string, *models.Inlin
 	if label := b.schedulesLine(ctx, c); label != "" {
 		rows = append(rows, row(btn(label, cbSchedules+"l")))
 	}
+	if turnOn {
+		rows = append(rows, row(btn(b.t(lang, "devices.btn_on"), cbDevices+"on")))
+	}
 	if owner {
 		rows = append(rows, row(btn(b.t(lang, "devices.btn_add"), cbDevices+"add"), btn(b.t(lang, "devices.btn_broker"), cbDevices+"broker")))
 	}
 	return strings.Join(lines, "\n"), keyboard(rows...)
+}
+
+// brokerLine tells the broker of the devices and whether the bot is
+// connected to it.
+func (b *Bot) brokerLine(lang domain.Language) string {
+	configured, name, connected := b.deps.Devices.Broker()
+	if b.deps.Broker != nil && b.deps.Broker.Active() {
+		name = b.t(lang, "devices.broker_bundled")
+	}
+	switch {
+	case !configured && b.deps.Broker != nil && b.deps.Broker.Bundled():
+		return b.t(lang, "devices.broker_none_bundled")
+	case !configured:
+		return b.t(lang, "devices.broker_none")
+	case connected:
+		return b.t(lang, "devices.broker_on", map[string]any{"Broker": name})
+	}
+	return b.t(lang, "devices.broker_off", map[string]any{"Broker": name})
 }
 
 // formatNumber renders a number without a needless fraction.
@@ -339,17 +374,19 @@ func (b *Bot) manageScreen(c *call, v *devices.View) (string, *models.InlineKeyb
 // brokerScreen tells the broker and offers to change it or switch it off.
 func (b *Bot) brokerScreen(c *call) (string, *models.InlineKeyboardMarkup) {
 	lang := c.lang
-	configured, name, connected := b.deps.Devices.Broker()
-	var state string
+	configured, _, _ := b.deps.Devices.Broker()
+	state := b.brokerLine(lang)
+	ba := b.deps.Broker
+	var rows [][]models.InlineKeyboardButton
 	switch {
-	case !configured:
-		state = b.t(lang, "devices.broker_none")
-	case connected:
-		state = b.t(lang, "devices.broker_on", map[string]any{"Broker": name})
-	default:
-		state = b.t(lang, "devices.broker_off", map[string]any{"Broker": name})
+	case ba != nil && ba.Active():
+		state += "\n" + b.t(lang, "devices.broker_bundled_hint", map[string]any{"Port": ba.Port()})
+	case ba != nil && ba.Bundled():
+		rows = append(rows, row(btn(b.t(lang, "devices.btn_on"), cbDevices+"on")))
 	}
-	rows := [][]models.InlineKeyboardButton{row(btn(b.t(lang, "devices.btn_broker_set"), cbDevices+"bset"))}
+	if ba != nil {
+		rows = append(rows, row(btn(b.t(lang, "devices.btn_broker_set"), cbDevices+"bset")))
+	}
 	if configured {
 		rows = append(rows, row(btn(b.t(lang, "devices.btn_broker_off"), cbDevices+"boff")))
 	}
@@ -382,7 +419,7 @@ func (b *Bot) cbDevice(ctx context.Context, c *call, arg string) {
 	}
 	owner := c.may(permConfigure)
 	ownerOnly := map[string]bool{"m": true, "h": true, "k": true, "ky": true, "rm": true, "rmy": true,
-		"add": true, "broker": true, "bset": true, "boff": true, "boffy": true}
+		"add": true, "broker": true, "on": true, "bset": true, "boff": true, "boffy": true}
 	if ownerOnly[parts[0]] && !owner {
 		b.deny(ctx, c)
 		return
@@ -504,8 +541,8 @@ func (b *Bot) cbDevice(ctx context.Context, c *call, arg string) {
 			b.reportError(ctx, c, err)
 			return
 		}
-		show("", b.t(lang, "devices.key_new", map[string]any{"Name": v.Name(lang), "ID": v.DeviceID, "Key": key}),
-			keyboard(b.backRow(lang, domain.CBDevice+part(parts, 1))))
+		show("", b.t(lang, "devices.key_new", map[string]any{"Name": v.Name(lang), "ID": v.DeviceID, "Key": key,
+			"Login": b.loginText(ctx, lang, v.DeviceID)}), keyboard(b.backRow(lang, domain.CBDevice+part(parts, 1))))
 	case "rm":
 		if v, ok := device(); ok {
 			show("", b.t(lang, "devices.remove_ask", map[string]any{"Name": v.Name(lang)}), keyboard(
@@ -525,6 +562,11 @@ func (b *Bot) cbDevice(ctx context.Context, c *call, arg string) {
 			b.reportError(ctx, c, err)
 			return
 		}
+		if b.deps.Broker != nil {
+			if err := b.deps.Broker.RemoveDevice(ctx, v.DeviceID); err != nil {
+				b.log.Warn("telegram: drop the broker login of a device", "device", v.DeviceID, "err", err)
+			}
+		}
 		text, kb := b.devicesScreen(ctx, c)
 		show(b.t(lang, "devices.removed", map[string]any{"Name": v.Name(lang)}), text, kb)
 	case "add":
@@ -533,8 +575,24 @@ func (b *Bot) cbDevice(ctx context.Context, c *call, arg string) {
 	case "broker":
 		text, kb := b.brokerScreen(c)
 		show("", text, kb)
+	case "on":
+		ba := b.deps.Broker
+		if ba == nil || !ba.Bundled() {
+			b.answer(ctx, c, b.t(lang, "core.invalid_choice"), false)
+			return
+		}
+		b.answer(ctx, c, "", false)
+		if err := ba.Enable(ctx); err != nil {
+			b.log.Warn("telegram: turn on the bundled broker", "err", err)
+			text, kb := b.brokerScreen(c)
+			b.edit(ctx, c, b.t(lang, "devices.on_failed")+"\n\n"+text, kb)
+			return
+		}
+		b.log.Info("telegram: the devices are on with the bundled broker", "by", c.actor.ID)
+		b.edit(ctx, c, b.t(lang, "devices.on_done"), nil)
+		b.restartWanted.Store(true)
 	case "bset":
-		if b.deps.SaveBroker == nil {
+		if b.deps.Broker == nil {
 			b.answer(ctx, c, b.t(lang, "core.invalid_choice"), false)
 			return
 		}
@@ -544,11 +602,16 @@ func (b *Bot) cbDevice(ctx context.Context, c *call, arg string) {
 		show("", b.t(lang, "devices.broker_off_ask"), keyboard(
 			row(btn(b.t(lang, "devices.btn_broker_off_yes"), cbDevices+"boffy")), b.backRow(lang, cbDevices+"broker")))
 	case "boffy":
-		if b.deps.SaveBroker == nil {
+		ba := b.deps.Broker
+		if ba == nil {
 			b.answer(ctx, c, b.t(lang, "core.invalid_choice"), false)
 			return
 		}
-		if err := b.deps.SaveBroker(ctx, ""); err != nil {
+		off := func() error { return ba.SetOwn(ctx, "") }
+		if ba.Active() {
+			off = func() error { return ba.Disable(ctx) }
+		}
+		if err := off(); err != nil {
 			b.reportError(ctx, c, err)
 			return
 		}
@@ -762,6 +825,25 @@ func (b *Bot) sendAction(ctx context.Context, c *call, token string, p *pendingA
 	}
 }
 
+// loginText gives the device a new login in the bundled broker and tells
+// it; with another broker it says to make one with the device's id; a
+// failure says to try 🔑 again.
+func (b *Bot) loginText(ctx context.Context, lang domain.Language, deviceID string) string {
+	ba := b.deps.Broker
+	if ba == nil || !ba.Active() {
+		return "\n\n" + b.t(lang, "devices.login_own", map[string]any{"ID": deviceID})
+	}
+	pw, err := ba.DevicePassword(ctx, deviceID)
+	if err != nil {
+		b.log.Warn("telegram: a broker login for a device", "device", deviceID, "err", err)
+		return "\n\n" + b.t(lang, "devices.login_failed")
+	}
+	if pw == "" {
+		return ""
+	}
+	return "\n\n" + b.t(lang, "devices.login", map[string]any{"ID": deviceID, "Password": pw, "Port": ba.Port()})
+}
+
 // registerDeviceStates registers the text inputs of the devices.
 func (b *Bot) registerDeviceStates() {
 	b.registerTextInput(stDevAdd, textInput{
@@ -790,7 +872,8 @@ func (b *Bot) registerDeviceStates() {
 				return
 			}
 			key, _ := s.Data["key"].(string)
-			b.reply(ctx, c, b.t(c.lang, "devices.added", map[string]any{"ID": v.DeviceID, "Key": key, "Doc": devicesDoc}),
+			b.reply(ctx, c, b.t(c.lang, "devices.added", map[string]any{"ID": v.DeviceID, "Key": key, "Doc": devicesDoc,
+				"Login": b.loginText(ctx, c.lang, v.DeviceID)}),
 				keyboard(row(btn(b.t(c.lang, "devices.btn_open"), domain.CBDevice+strconv.FormatInt(id, 10)))))
 		},
 	})
@@ -821,10 +904,10 @@ func (b *Bot) stDeviceBroker(ctx context.Context, c *call, s *fsm.Session, ev fs
 		b.reply(ctx, c, b.t(lang, "bot.validation."+reasonBroker), keyboard(b.cancelRow(lang, cbDevices+"broker")))
 		return s.State, nil
 	}
-	if b.deps.SaveBroker == nil {
+	if b.deps.Broker == nil {
 		return s.State, domain.ErrFeatureDisabled
 	}
-	if err := b.deps.SaveBroker(ctx, address); err != nil {
+	if err := b.deps.Broker.SetOwn(ctx, address); err != nil {
 		return s.State, err
 	}
 	b.log.Info("telegram: the broker of the devices is changed", "by", c.actor.ID)
