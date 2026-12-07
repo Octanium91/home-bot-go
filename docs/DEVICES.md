@@ -18,6 +18,10 @@ Raspberry Pi, anything that speaks MQTT) through one small protocol:
 * the bot publishes the **state of the home** (power, battery, solar, the
   weather tomorrow) for devices that want to decide something by it.
 
+Stock Wi-Fi devices (Tuya, Xiaomi, Shelly, Tasmota, Yeelight, Sonoff) need
+none of this: the bot speaks their maker's protocol, see
+[WIFI_DEVICES.md](WIFI_DEVICES.md).
+
 The bot knows nothing about what a device does: a gate, a heater, a pump or
 a weather station look the same to it. What a device does lives on the
 device.

@@ -27,6 +27,9 @@ const (
 	// inputVoice is a voice message: it becomes text (voice.go) before it
 	// is routed.
 	inputVoice
+	// inputDocument is a file that is not an image (a devices.json of
+	// tinytuya); fileID is its file, docName its name.
+	inputDocument
 )
 
 // input is the transport-independent view of one update.
@@ -57,6 +60,9 @@ type input struct {
 	// file is fileID).
 	voiceSeconds int
 	voiceMime    string
+	// docName and docSize describe a document (inputDocument).
+	docName string
+	docSize int64
 }
 
 // readableImages are the image files the readers take besides photos.
@@ -109,6 +115,13 @@ func parseUpdate(upd *models.Update) (in input, ok bool) {
 			in.fileID, in.fileUniqueID = d.FileID, d.FileUniqueID
 			in.text, in.groupID = strings.TrimSpace(m.Caption), m.MediaGroupID
 			in.badImage = !readableImages[strings.ToLower(d.MimeType)]
+			return in, true
+		}
+		if d := m.Document; d != nil {
+			in.kind = inputDocument
+			in.fileID, in.fileUniqueID = d.FileID, d.FileUniqueID
+			in.docName, in.docSize = d.FileName, d.FileSize
+			in.text = strings.TrimSpace(m.Caption)
 			return in, true
 		}
 		if v := m.Voice; v != nil {
@@ -225,6 +238,9 @@ func (c *call) event() fsm.Event {
 	case inputCommand:
 		ev.Kind = fsm.EventCommand
 		ev.Text = "/" + c.in.command
+	case inputDocument:
+		ev.Kind = fsm.EventDocument
+		ev.FileID, ev.Text = c.in.fileID, c.in.docName
 	default:
 		ev.Kind = fsm.EventText
 	}
@@ -435,6 +451,8 @@ func (b *Bot) route(ctx context.Context, c *call) {
 		b.answer(ctx, c, b.t(c.lang, "bot.callback_expired"), false)
 	case inputPhoto:
 		b.handlePhoto(ctx, c)
+	case inputDocument:
+		// A file outside a dialogue that takes one is not a request.
 	default:
 		b.fallback(ctx, c)
 	}

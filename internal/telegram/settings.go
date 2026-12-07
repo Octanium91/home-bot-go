@@ -629,6 +629,7 @@ func (b *Bot) registerSettingsStates() {
 	b.registerAssistantStates()
 	b.registerListStates()
 	b.registerDeviceStates()
+	b.registerWiFiStates()
 	b.registerScheduleStates()
 	b.registerBotSettingsStates()
 }

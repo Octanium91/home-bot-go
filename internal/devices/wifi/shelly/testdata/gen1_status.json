@@ -1,0 +1,14 @@
+{
+  "wifi_sta": {"connected": true, "ssid": "example", "ip": "192.0.2.20", "rssi": -66},
+  "relays": [
+    {"ison": true, "has_timer": false, "timer_started": 0, "timer_duration": 0, "timer_remaining": 0, "overpower": false, "source": "http"},
+    {"ison": false, "has_timer": false, "timer_started": 0, "timer_duration": 0, "timer_remaining": 0, "overpower": false, "source": "http"}
+  ],
+  "meters": [
+    {"power": 42.5, "overpower": 0, "is_valid": true, "timestamp": 0, "counters": [1, 2, 3], "total": 60000},
+    {"power": 0, "overpower": 0, "is_valid": true, "timestamp": 0, "counters": [0, 0, 0], "total": 0}
+  ],
+  "inputs": [{"input": 1, "event": "", "event_cnt": 0}, {"input": 0, "event": "", "event_cnt": 0}],
+  "tmp": {"tC": 50.3, "tF": 122.54, "is_valid": true},
+  "overtemperature": false
+}

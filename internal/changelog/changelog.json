@@ -1,5 +1,20 @@
 [
   {
+    "id": 26,
+    "date": "2026-12-07",
+    "lines": {
+      "en": [
+        "📶 Wi-Fi devices: smart plugs, switches, lamps and sensors of Tuya (Smart Life), Xiaomi (Mi Home), Shelly, Tasmota, Yeelight and Sonoff are controlled right from the bot, with their states, actions and schedules. ➕ Add → 🔍 Find on the network: the bot tells which device is which and what each needs, with instructions for the Tuya key and the Xiaomi token. Tuya devices can be added all at once with tinytuya's devices.json. Matter devices are found and named; their control comes later."
+      ],
+      "uk": [
+        "📶 Wi-Fi пристрої: розумні розетки, вимикачі, лампи й датчики Tuya (Smart Life), Xiaomi (Mi Home), Shelly, Tasmota, Yeelight і Sonoff керуються прямо з бота, з їхнім станом, діями й розкладом. ➕ Додати → 🔍 Знайти в мережі: бот каже, що є що і що потрібно кожному, з інструкціями для ключа Tuya і токена Xiaomi. Пристрої Tuya можна додати всі одразу через devices.json від tinytuya. Пристрої Matter бот знаходить і називає; керування ними буде пізніше."
+      ],
+      "ru": [
+        "📶 Wi-Fi устройства: умные розетки, выключатели, лампы и датчики Tuya (Smart Life), Xiaomi (Mi Home), Shelly, Tasmota, Yeelight и Sonoff управляются прямо из бота, с их состоянием, действиями и расписанием. ➕ Добавить → 🔍 Найти в сети: бот говорит, что есть что и что нужно каждому, с инструкциями для ключа Tuya и токена Xiaomi. Устройства Tuya можно добавить все сразу через devices.json от tinytuya. Устройства Matter бот находит и называет; управление ими будет позже."
+      ]
+    }
+  },
+  {
     "id": 25,
     "date": "2026-12-07",
     "lines": {

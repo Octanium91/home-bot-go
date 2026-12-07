@@ -64,7 +64,7 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 | `users` | Telegram user, chat id, language, time zone, `onboarded` flag; the people of the home (§13): `role` (`superuser`, `admin`, `observer`), `home_id` (the superuser whose home a member belongs to, NULL for the superuser), Telegram `name` / `username`, `blocked`, `removed_at` (the row of a removed member stays), `invited_by`; the inverter alerts the person wants (`alerts`: `all`, `important`, `none`) and `quiet_night` (migration 00011) ; the morning digest (`digest_enabled`, `digest_hour` 0..23, default 10, `digest_parts` TEXT[], migration 00016, §5.1) ; the evening digest (`evening_enabled`, `evening_hour` default 21, `evening_parts`, migration 00018) ; `news_off`: not told what a new build brought (migration 00019, §14) |
 | `invites` | invitations to a home: the SHA-256 of a one-time token, the role, `expires_at`, `used_at` / `used_by`, `revoked_at` |
 | `bot_secrets` | the secrets of the bot itself, sealed (`internal/secret`): `telegram_token` (migration 00013), `mqtt_broker` (the address of the devices' broker with the bot's login, §18), `mqtt_bundled` (`1` while that broker is the bundled one; not sealed) |
-| `devices` | the devices of a home over MQTT (§18): `device_id` (unique, the MQTT id), `key` (sealed), the last `manifest` and `state` (JSONB, with their times), `online` / `status_at`, `helpers` (the actions helpers may use), `created_by` (migration 00020) |
+| `devices` | the devices of a home over MQTT (§18): `device_id` (unique, the MQTT id), `key` (sealed), the last `manifest` and `state` (JSONB, with their times), `online` / `status_at`, `helpers` (the actions helpers may use), `created_by` (migration 00020); `kind` (`mqtt` or the brand of a Wi-Fi device) and `config` (JSONB, what its driver keeps; migration 00022) |
 | `device_schedules` | the schedules of the devices (§18): `device_id` (cascade), `action`, `params` (JSONB), `kind` (`weekly`, `interval`, `monthly`, `sun`, `once`) and `spec` (JSONB, `domain.ScheduleSpec`: `days` a bit per weekday, `times` minutes of the home's day, `date`, `every` / `from` / `to`, `month_days` with -1 the last, `sun` / `offset`), `conditions` (JSONB, `domain.ScheduleCondition`: `grid`, `battery_min` / `battery_max`, `state`), `enabled` / `paused_why`, `report` (`all` / `failures`), `created_by` (whose rights it runs with), `updated_at` (Telegram's time of the last save: occurrences before it are not run, and the runner stops a schedule only if it was not saved since it read it) (migration 00021) |
 | `device_schedule_runs` | an occurrence of a schedule, `(schedule_id, due_at)` unique: claimed (`started`, `missed` or `skipped`) before the command goes out, then `ok` / `failed` / `no_answer` / `unknown` with the device's text (for `missed`, why; for `skipped`, the condition and its value then as JSON); pruned daily after 90 days |
 | `home_items` | the lists of a home (§17): `kind` `plan` (with `due_date` and maybe `due_time`: a plan; without: a note) or `shopping`, `text`, `owner_id` (NULL: the home's, the default; else one person's own), `done` / `done_at`, `created_by`; bought entries go a week after the tick, past plans with the journal (migration 00017) |
@@ -1234,6 +1234,9 @@ items and changed them; 2 to 4 s and 5,000 to 9,000 tokens a question.
 
 ## 18. Devices (`internal/devices`, `internal/telegram/devices.go`)
 
+Two kinds of devices share the hub: those of the bot's own MQTT protocol
+(below) and stock Wi-Fi devices of their maker's protocol (§18.1).
+
 The channel to the devices of the home (an ESP, a Raspberry Pi) over MQTT;
 the protocol is [DEVICES.md](DEVICES.md). The bot knows nothing of what a
 device does: it keeps what the device says it is (the manifest), shows its
@@ -1346,3 +1349,39 @@ for once a day before the time via `service.ParseWhen`), and the conditions
 offered from what is known (the grid and the battery when the home state
 has them, the yes/no and choice states of the device). Changing a
 schedule whose values the device no longer takes asks them again.
+
+### 18.1 Wi-Fi devices (`internal/devices/driver.go`, `wifihub.go`, `internal/devices/wifi`)
+
+Stock Wi-Fi devices (Tuya, Xiaomi, Shelly, Tasmota, Yeelight, Sonoff DIY;
+Matter only found) are kept by the same hub, so their states, actions,
+schedules, helpers and journal work like an MQTT device's; the user guide
+is [WIFI_DEVICES.md](WIFI_DEVICES.md).
+
+**Drivers.** `devices.Driver` is one brand: `Discover` (finds its devices
+in a scan, from its own broadcasts and the scan's shared mDNS browse and
+port-80 sweep, `devices.ScanEnv`), `Probe` (recognises one at an address),
+`Read` (connects with the secret and returns a manifest and the state) and
+`Act` (one action, never repeated). Every call stands alone: the driver
+connects, does it and lets go, so the device stays free for its app. The
+drivers are `internal/devices/wifi/{tuya,miio,shelly,tasmota,yeelight,sonoff,matter}`
+(standard library only); `internal/devices/wifi` is their vocabulary of
+states and actions with titles in English, Ukrainian and Russian;
+`internal/devices/wifi/scan` runs every driver's `Discover` at once over the
+private networks of the host's real interfaces (Docker, VPN and other
+virtual interfaces left out) and merges what they found.
+
+**In the hub.** A Wi-Fi device is a `devices` row with `kind` = its brand,
+`config` = `devices.Config` (address, protocol version, model, the Tuya data
+points of devices.json, the cached MIoT spec) and `key` = its secret (a Tuya
+local key, a Xiaomi token, a password; sealed). `AddWiFi` reads the device
+with the secret before it stores anything; `runPolls` reads each device
+every 30 s (2 min after three misses or a refused key), stores a changed
+manifest, state and config, and journals online / offline and a refused key
+(`device_rejected`). `Act` and `Check` of a Wi-Fi device go through its
+driver instead of the broker. `Seen` takes a scan's addresses: a device the
+router moved is read at its new address.
+
+**In the chat** (`internal/telegram/wifidevices.go`, `wf:` callbacks, owner
+only): ➕ Add offers the search, tinytuya's devices.json (a file: the
+`EventDocument` input), an address with its brand, or an MQTT device. A
+secret typed is deleted from the chat at once and checked with the device.

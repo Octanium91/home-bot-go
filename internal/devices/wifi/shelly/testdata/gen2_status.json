@@ -1,0 +1,18 @@
+{
+  "sys": {"mac": "A8032ABE54DC", "restart_required": false, "uptime": 2271},
+  "wifi": {"sta_ip": "192.0.2.10", "status": "got ip", "ssid": "example", "rssi": -58},
+  "input:0": {"id": 0, "state": false},
+  "switch:0": {
+    "id": 0, "source": "WS_in", "output": false, "apower": 0, "voltage": 225.9, "current": 0, "freq": 50,
+    "aenergy": {"total": 11679, "by_minute": [0, 0, 0], "minute_ts": 1654511972},
+    "temperature": {"tC": 53.3, "tF": 127.9}
+  },
+  "switch:1": {
+    "id": 1, "source": "init", "output": true, "apower": 12.5, "voltage": 226.1, "current": 0.11,
+    "aenergy": {"total": 500.6, "by_minute": [0, 0, 0], "minute_ts": 1654511972},
+    "temperature": {"tC": 53.3, "tF": 127.9}
+  },
+  "temperature:100": {"id": 100, "tC": 21.5, "tF": 70.7},
+  "humidity:100": {"id": 100, "rh": 45.2},
+  "cloud": {"connected": false}
+}

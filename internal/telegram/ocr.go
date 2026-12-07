@@ -53,18 +53,24 @@ var errPhotoTooLarge = errors.New("telegram: photo exceeds the OCR size limit")
 // downloadPhoto fetches a Telegram file within ocrDownloadTimeout and the
 // maxOCRPhotoBytes cap.
 func (b *Bot) downloadPhoto(ctx context.Context, fileID string) ([]byte, error) {
+	return b.downloadFile(ctx, fileID, maxOCRPhotoBytes, errPhotoTooLarge)
+}
+
+// downloadFile fetches a Telegram file within ocrDownloadTimeout; a file
+// over limit bytes is tooLarge.
+func (b *Bot) downloadFile(ctx context.Context, fileID string, limit int, tooLarge error) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, ocrDownloadTimeout)
 	defer cancel()
 	f, err := b.api.GetFile(ctx, &bot.GetFileParams{FileID: fileID})
 	if err != nil {
 		// Files over the 20 MB of the Bot API are refused by getFile itself.
 		if strings.Contains(strings.ToLower(err.Error()), "file is too big") {
-			return nil, errPhotoTooLarge
+			return nil, tooLarge
 		}
 		return nil, fmt.Errorf("telegram: getFile: %w", err)
 	}
-	if f.FileSize > maxOCRPhotoBytes {
-		return nil, errPhotoTooLarge
+	if int(f.FileSize) > limit {
+		return nil, tooLarge
 	}
 	link := b.api.FileDownloadLink(f)
 	if link == "" {
@@ -89,12 +95,12 @@ func (b *Bot) downloadPhoto(ctx context.Context, fileID string) ([]byte, error) 
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("telegram: download file: HTTP %d", resp.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxOCRPhotoBytes+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 	if err != nil {
 		return nil, fmt.Errorf("telegram: read file: %w", err)
 	}
-	if len(data) > maxOCRPhotoBytes {
-		return nil, errPhotoTooLarge
+	if len(data) > limit {
+		return nil, tooLarge
 	}
 	if len(data) == 0 {
 		return nil, errors.New("telegram: downloaded file is empty")
