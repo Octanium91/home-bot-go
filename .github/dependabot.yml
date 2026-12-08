@@ -1,0 +1,46 @@
+# Weekly version updates, one pull request per ecosystem. Security updates
+# are on in the repository settings and come at once, outside this schedule.
+# Merging a pull request is a push to main and so a release: add the changelog
+# entry (internal/changelog/changelog.json) before or with the merge.
+version: 2
+
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      go-modules:
+        patterns: ["*"]
+
+  # golang (build stage) and alpine (runtime image).
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      docker-images:
+        patterns: ["*"]
+
+  # postgres and eclipse-mosquitto. A new PostgreSQL major cannot read the
+  # existing pgdata volume, so majors are left to a manual dump and restore.
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
+      - dependency-name: eclipse-mosquitto
+        update-types: ["version-update:semver-major"]
+    groups:
+      compose-images:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
