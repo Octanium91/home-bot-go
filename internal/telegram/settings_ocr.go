@@ -14,7 +14,7 @@ import (
 	"github.com/Octanium91/home-bot-go/internal/service"
 )
 
-// settings_ocr.go is the "Photo recognition" submenu of /settings
+// settings_ocr.go is the "📷 Photos" submenu of /settings → 🧰 More
 // ("set:ocr:<arg>"): who reads the photos of meters and receipts. Ollama
 // (the local server, the primary reader) and Gemini (the fallback) are
 // switched on and off independently; the Ollama address and model default

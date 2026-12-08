@@ -123,13 +123,13 @@ type Deps struct {
 	// learns nothing.
 	ServerTime *domain.ServerTime
 	// Settings are the settings of the whole bot (config.Store): changed in
-	// /settings → 🛠 Bot, which then asks for a Restart; nil hides them.
+	// /settings → 🧰 More → 🛠 For technicians, which then asks for a Restart; nil hides them.
 	Settings Settings
 	// CheckDatabase tries a connection string before it is stored
 	// (postgres.Check).
 	CheckDatabase func(ctx context.Context, dsn string) error
 	// SaveToken checks a new Telegram token with Telegram and stores it
-	// (/settings → 🛠 Bot); it returns the username of the bot, an error
+	// (/settings → 🧰 More → 🛠 For technicians); it returns the username of the bot, an error
 	// wrapping web.ErrTokenUnknown when Telegram does not know the token.
 	// nil: the token is not changed here.
 	SaveToken func(ctx context.Context, token string) (string, error)

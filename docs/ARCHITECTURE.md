@@ -1176,7 +1176,8 @@ the model. On an integrated GPU an answer takes from seconds to tens of
 seconds.
 
 **Gemini.** The free tier of the Gemini API allows a handful of requests a
-minute, and a question takes two or three; Google's
+minute and a limited number a day (the settings screen says "a few
+questions a day"), and a question takes two or three; Google's
 models are also busy at times (503 "high demand"). A request to the model
 that gets a 429 is sent again after the wait the API names
 (`google.rpc.RetryInfo`, `llm.RetryAfter`, up to 45 s), one that gets a 503

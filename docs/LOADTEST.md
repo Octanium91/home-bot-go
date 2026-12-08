@@ -1,4 +1,4 @@
-# Load test: 20 inverters, 30 MQTT devices, 450 Wi-Fi devices
+# Load test: 22 inverters, 30 MQTT devices, about 450 Wi-Fi devices
 
 > Sections 1 to 8 are the method; section 9 holds the results of the runs
 > and section 10 the fixes they led to. What section 3 says about the bot's

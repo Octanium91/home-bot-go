@@ -18,7 +18,7 @@ import (
 	"github.com/Octanium91/home-bot-go/internal/web"
 )
 
-// settings_bot.go is the "🛠 Bot" submenu of /settings ("set:bot:<arg>"):
+// settings_bot.go is the "🛠 For technicians" submenu of /settings → 🧰 More ("set:bot:<arg>"):
 // the settings of the whole bot (Deps.Settings, the file config.Store
 // keeps), which once were environment variables. The database comes
 // first: another connection string is tried before it is stored (the

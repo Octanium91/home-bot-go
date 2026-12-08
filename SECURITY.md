@@ -14,7 +14,15 @@ which build (`/about` in the bot, or `homebot -version`).
   private addresses only.
 * Keep `.env` and the settings file out of version control; they hold the
   database connection string with its password.
-* Change `POSTGRES_PASSWORD` from the example value and do not publish the
-  database port.
-* The bundled MQTT broker requires a password; give each device its own key
-  (the bot does this when a device is added).
+* Change `POSTGRES_PASSWORD` from the example value before the first start
+  (later changes in `.env` do not reach an existing database) and do not
+  publish the database port beyond `127.0.0.1`.
+* The bundled MQTT broker is published on `MQTT_PORT` (1883) of every
+  interface, for the devices of the home: it requires a login, and the bot
+  gives each device its own; keep the port off the internet too.
+* The web panel has no login of its own: until the token is saved anybody
+  in the home network can give one, and the first person to write to the
+  bot becomes its owner. Save the token and send `/start` right after the
+  first start.
+* `GET /api/token?token=…` puts the token in the URL: use it from a shell
+  whose history you clear, or use the page.
