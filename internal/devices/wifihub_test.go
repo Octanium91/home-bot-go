@@ -146,9 +146,12 @@ func TestWiFiActAndPoll(t *testing.T) {
 			return !r.hub.devs[v.DeviceID].wifi.polling
 		})
 	}
-	if got, _ := r.hub.Get(homeID, v.ID); got.Online {
-		t.Fatal("still online after the reads failed")
-	}
+	// The offline status is recorded right after the last poll clears
+	// polling, outside the lock.
+	waitFor(t, "offline after the reads failed", func() bool {
+		got, _ := r.hub.Get(homeID, v.ID)
+		return !got.Online
+	})
 	if _, _, err := r.hub.Check(context.Background(), r.owner, homeID, v.ID); !errors.Is(err, ErrNoAnswer) {
 		t.Fatalf("check of a device down: %v", err)
 	}
@@ -250,9 +253,12 @@ func TestWiFiSilent(t *testing.T) {
 	for i := 1; i < offlineAfter; i++ {
 		poll()
 	}
-	if got, _ := r.hub.Get(homeID, v.ID); got.Online || !slices.Contains(r.journal.types(), domain.EntryDeviceRejected) {
-		t.Fatalf("silent %d times: online %v, journal %v", offlineAfter, got.Online, r.journal.types())
-	}
+	// The poll is done once polling is cleared; the rejection and the
+	// offline status are recorded right after it, outside the lock.
+	waitFor(t, "the device rejected and offline", func() bool {
+		got, _ := r.hub.Get(homeID, v.ID)
+		return !got.Online && slices.Contains(r.journal.types(), domain.EntryDeviceRejected)
+	})
 }
 
 func TestWiFiDeviceID(t *testing.T) {
