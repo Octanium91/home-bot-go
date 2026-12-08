@@ -51,7 +51,7 @@ LABEL org.opencontainers.image.title="home-bot-go" \
       org.opencontainers.image.created="$BUILD_DATE"
 
 # The settings of the bot (settings.json: the database it uses, and what
-# /settings -> Bot changes). A new volume takes the owner of this directory.
+# /settings -> More -> For technicians changes). A new volume takes the owner of this directory.
 VOLUME /data
 
 USER homebot

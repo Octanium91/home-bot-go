@@ -6,7 +6,7 @@
   "excludeFolders": ["internal", "cmd", "migrations", "e2e", "scripts", ".github"],
   "excludeFiles": [],
   "rules": [
-    "Install from the docker compose archive of the latest release, or build with docker compose up -d --build in a checkout; the binary needs your own PostgreSQL and MQTT broker.",
+    "Install from the docker compose archive of the latest release, or build with docker compose up -d --build in a checkout; the binary needs your own PostgreSQL (and an MQTT broker of your own for MQTT devices).",
     "Choose POSTGRES_USER, POSTGRES_PASSWORD and POSTGRES_DB in .env before the first start; later changes do not reach an existing database.",
     "The Telegram token is given once in the web panel on port 8080 (home network only); the first person to send /start becomes the owner.",
     "Broadcast discovery of Solarman loggers and Wi-Fi devices needs host networking through a docker-compose.override.yml with network_mode: host and ports: !reset []; never edit docker-compose.yml for it.",

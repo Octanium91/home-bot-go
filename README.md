@@ -247,13 +247,13 @@ released as `build-<N>` on the
 
 The image on ghcr.io has the tags `build-N` and `latest` and is public.
 `/about` in the bot shows the build that runs; a build made anywhere else
-(`go run`, a local `docker compose build`) says it is a local build and
-shows the commit and the date of the checkout.
+(`go run`, a local `docker compose build`) says it is a local build;
+`make build` also stamps the commit and the date.
 
 ## Development
 
 ```bash
-go build ./...          # Go 1.27.4 (go.mod pins the toolchain)
+go build ./...          # Go 1.27.4 or newer (go.mod)
 make lint               # gofmt and go vet
 go test ./...
 go run ./cmd/bot -settings data/settings.json   # then the web panel on :8080 asks for the database and the token
@@ -282,7 +282,7 @@ TEST_DATABASE_URL='postgres://homebot:homebot@127.0.0.1:5432/homebot?sslmode=dis
 ```
 
 The port must match `POSTGRES_HOST_PORT` from `.env`; `make test-db` builds
-the same DSN from it.
+the same DSN when `POSTGRES_HOST_PORT` is exported.
 
 The end-to-end test (`e2e/`, `make e2e`, needs Docker, a few minutes)
 starts the docker-compose stack from scratch with a stand-in for

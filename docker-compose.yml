@@ -92,7 +92,7 @@ services:
     # e.g. 192.168.1.0/24). The UDP discovery of Solarman loggers and the
     # search for Wi-Fi devices need host networking (Linux): do not edit this
     # file for it, put a docker-compose.override.yml next to it, as
-    # docs/INSTALL.md ("Host networking") shows. Then the panel asks for the
+    # INSTALL.md ("Host networking"; docs/INSTALL.md in the repository) shows. Then the panel asks for the
     # database at 127.0.0.1:POSTGRES_HOST_PORT, and Ollama is
     # http://127.0.0.1:11434 (/settings -> More -> Photos -> For specialists).
 
