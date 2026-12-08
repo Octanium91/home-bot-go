@@ -1,0 +1,36 @@
+# home-bot-go
+
+> A self-hosted Telegram bot for one household, written in Go with
+> PostgreSQL. It runs on an always-on Linux machine at home (Docker Compose
+> or a static binary) and handles rent and utility reminders, meter readings
+> read from photos (Ollama or Gemini), bills and reports, a Deye solar
+> inverter on the local network, lists, morning and evening digests, an
+> optional assistant, own MQTT devices and stock Wi-Fi devices (Tuya,
+> Xiaomi, Shelly, Tasmota, Yeelight, Sonoff) with schedules. UI in English,
+> Ukrainian and Russian. MIT license.
+
+Setup in short: download the docker compose archive of the latest release,
+`cp .env.example .env` (choose POSTGRES_PASSWORD before the first start),
+`docker compose up -d`, open the web panel on port 8080 from the home
+network, paste the bot token from @BotFather, send /start in Telegram (the
+first person becomes the owner). Broadcast discovery of inverters and Wi-Fi
+devices needs host networking through a docker-compose.override.yml.
+
+## Docs
+
+- [README](https://github.com/Octanium91/home-bot-go/blob/main/README.md): features, quick start, commands, roles, what leaves the home
+- [Install guide](https://github.com/Octanium91/home-bot-go/blob/main/docs/INSTALL.md): Docker Compose and the binary, first steps, host networking, Ollama and Gemini, devices, update, backup and restore, troubleshooting
+- [Wi-Fi devices](https://github.com/Octanium91/home-bot-go/blob/main/docs/WIFI_DEVICES.md): adding Tuya, Xiaomi, Shelly, Tasmota, Yeelight and Sonoff devices
+- [Device protocol](https://github.com/Octanium91/home-bot-go/blob/main/docs/DEVICES.md): the MQTT protocol for own firmware
+- [Security](https://github.com/Octanium91/home-bot-go/blob/main/SECURITY.md): reporting vulnerabilities, running the bot safely
+
+## Development
+
+- [Architecture](https://github.com/Octanium91/home-bot-go/blob/main/docs/ARCHITECTURE.md): packages, database schema, dialogues, every subsystem
+- [Rules for AI agents](https://github.com/Octanium91/home-bot-go/blob/main/AGENTS.md): layout, checks, conventions
+- [ESP32 example](https://github.com/Octanium91/home-bot-go/blob/main/examples/esp32-gate/esp32-gate.ino): a complete device sketch
+
+## Optional
+
+- [Load test](https://github.com/Octanium91/home-bot-go/blob/main/docs/LOADTEST.md): method and results with 22 inverters and about 480 devices
+- [Changelog](https://github.com/Octanium91/home-bot-go/blob/main/internal/changelog/changelog.json): what each build brought
