@@ -418,8 +418,8 @@ func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *p
 
 	// --- Telegram ----------------------------------------------------------
 	// Telegram's time, which the wall clock is checked against before the
-	// history is dated or pruned by it (the host's time sync has run 17
-	// months ahead for hours).
+	// history is dated or pruned by it (a host's time sync can run months
+	// ahead for hours).
 	mon.SetServerTime(serverTime)
 	restart := make(chan struct{}, 1)
 	// The lists, and the assistant that reads and changes them.

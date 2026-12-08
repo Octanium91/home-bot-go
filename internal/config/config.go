@@ -1,6 +1,6 @@
 // Package config holds the settings of the bot: a file the bot keeps itself
 // (Store) with the connection to the database, the web panel and the
-// settings of the whole bot, changed in /settings → 🛠 Bot. The Telegram
+// settings of the whole bot, changed in /settings → 🧰 More → 🛠 For technicians. The Telegram
 // token is not among them: it is given in the web panel (internal/web) and
 // kept in the database, sealed (internal/secret); TELEGRAM_BOT_TOKEN in the
 // environment is taken over into the database once.

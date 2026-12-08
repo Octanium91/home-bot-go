@@ -14,23 +14,27 @@ bills, reports) and monitors solar/hybrid inverters on the local network.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
-│ cmd/bot                       entry point, signals                    │
-│ internal/app                  dependency wiring, errgroup             │
+│ cmd/bot                       entry point, flags, signals            │
+│ internal/app                  dependency wiring, restarts, errgroup  │
 ├──────────────────────────────────────────────────────────────────────┤
 │ HANDLERS                                                             │
 │  internal/telegram            update routing, commands, callbacks,   │
 │                               onboarding wizard (fsm), Notifier impl │
-│  internal/scheduler           cron-driven reminder jobs              │
+│  internal/scheduler           cron-driven reminder jobs, the digests │
 │  internal/setup               the database step over Telegram        │
+│  internal/web                 web panel: set-up steps, status page   │
 │  internal/inverter/monitor    telemetry pollers + event FSM          │
 ├──────────────────────────────────────────────────────────────────────┤
 │ SERVICES                                                             │
 │  internal/service             Home, Rent, Meters, Bills, Reports,    │
-│                               Inverters, Photos (business rules)     │
+│                               Inverters, Photos, Items (the rules)   │
+│  internal/assistant           questions answered by a model + tools  │
+│  internal/devices             device hub (MQTT, Wi-Fi), schedules    │
+│  internal/devices/wifi/*      Wi-Fi drivers by brand, LAN search     │
 │  internal/ocr                 photo reading: prompt, parsing, chain  │
 │  internal/ollama, gemini      the photo readers (ocr.Reader) and     │
 │                               the assistant's models (llm.Chatter)   │
-│  internal/weather             today's weather (Open-Meteo)           │
+│  internal/weather             a city's weather (Open-Meteo)          │
 │  internal/inverter/discovery  LAN scanner (domain.Scanner)           │
 │  internal/inverter/driver     driver factory (domain.DriverFactory)  │
 │  internal/inverter/deye       Deye register profiles → Telemetry     │
@@ -44,16 +48,27 @@ bills, reports) and monitors solar/hybrid inverters on the local network.
 │                    interfaces, sentinel errors, callback prefixes    │
 │  internal/i18n     go-i18n wrapper + embedded JSON catalogues        │
 │  internal/fsm      persisted per-user dialogue state machine         │
-│  internal/config   the token (env) + the settings file (Store)       │
+│  internal/config   the settings file (Store); the token is in the DB │
+│  internal/secret   the key file, secrets sealed with AES-256-GCM     │
 │  internal/journal  journal.Record, the history pruner (Pruner)       │
 │  internal/llm      chat types: messages, tools, llm.Chatter          │
+│  internal/buildinfo the build that runs (stamped with -ldflags)      │
+│  internal/changelog what each build brought (changelog.json)         │
 │  migrations        embedded SQL (goose)                              │
+├──────────────────────────────────────────────────────────────────────┤
+│ LOAD TEST ONLY (build tag loadtest)                                  │
+│  internal/loadtest/*          simulated Telegram, inverters, devices │
+│                               and networks (docs/LOADTEST.md)        │
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
 Dependency rule: arrows only point downwards. `domain` imports nothing from
 the project; every other package may import `domain`, `i18n`, `fsm`, `config`,
-`journal` (which imports only `domain`) and `llm` (which imports nothing).
+`journal` (which imports only `domain`), `llm`, `secret` and `buildinfo`
+(which import nothing) and `changelog` (only `domain`). The Wi-Fi drivers
+(`devices/wifi/*`) import `devices`, never the other way round; the hub
+gets them from `app`. The `loadtest` packages are built only with the
+`loadtest` tag.
 
 ## 2. Database schema (PostgreSQL 18.7)
 
@@ -129,8 +144,9 @@ with a sealed copy in the volume (`/data/telegram.token`), and the bot
 proper starts: `/start` goes on with `onb_language`, the first visitor
 becoming the superuser.
 
-The token is taken once. `/settings` → 🛠 Bot → 🔑 changes it later (the
-message carrying it is deleted at once, Telegram must know it); the panel
+The token is taken once. ⚙️ Settings → 🧰 More → 🛠 For technicians → 🔑
+changes it later (the message carrying it is deleted at once, Telegram must
+know it); the panel
 takes another only while Telegram refuses the one stored (`401` at `getMe`
 or polling: `telegram.ErrTokenRefused` ends the run, `web.PhaseTokenRefused`),
 or while it cannot be decrypted (the key file replaced). A database without
@@ -228,13 +244,14 @@ energy counters (`Telemetry.Energy`, kWh: grid import and export, load, sun,
 battery charge and discharge; `Mapping.Energy`). A 32-bit field may keep its
 high word apart from the low one (`Field.HiAddr`): the single-phase total
 grid import is regs 78 (low) and 80 (high) around the frequency in 79. The
-single-phase active energy (reg 60, regs 63-64) is signed: an AI-W5.1 without
-panels charging from the grid gives out less than it takes (it read -0.8
-and -585.2 kWh).
+single-phase active energy (reg 60, regs 63-64) is signed: an inverter
+without panels charging from the grid gives out less than it takes, so it
+reads negative.
 
 ### 4.3 Discovery (`internal/inverter/discovery`)
 
-1. Determine target subnets: the networks of `/settings` → 🛠 Bot or the container's own IPv4
+1. Determine target subnets: the networks of ⚙️ Settings → 🧰 More → 🛠 For
+   technicians → 🌐 Networks or the container's own IPv4
    networks (private ranges, capped to /24).
 2. UDP broadcast Solarman discovery on 48899 (best effort).
 3. Bounded-concurrency TCP connect sweep over every host × the ports to probe.
@@ -253,7 +270,7 @@ One poller goroutine per enabled inverter. Each sample goes through a pure
 | `grid_lost` / `grid_restored` | edge on `GridPresent` |
 | `on_battery` | edge: grid absent **and** battery discharging (< −50 W) |
 | `battery_low` | SOC < threshold; re-arms above threshold + hysteresis |
-| `battery_drain` | grid absent ≥ `DrainWindow` (30 min) and the average battery discharge over that window above `DrainMinWatts` (1000 W) for `DrainSettle` (5 min, `DrainOverSince`), with the house still above the limit over the last 2 minutes; tells the average of the last 5 minutes, the house's pace (told the moment the rolling average crossed, it always read 1000-1011 W: 65 alerts by 2026-12-05; replayed over the same history the rule gives 44, a kettle long switched off no longer warns, at 900-6100 W, median 1560); projects the time to empty from the SOC fall over the window. Once per discharge, repeated once with fresh figures when SOC < `DrainLowSOC` (50%) whatever the drain is by then (not repeated if the first one already showed it below); both re-arm only with the grid back and SOC ≥ `DrainRearmSOC` (90%) |
+| `battery_drain` | grid absent ≥ `DrainWindow` (30 min) and the average battery discharge over that window above `DrainMinWatts` (1000 W) for `DrainSettle` (5 min, `DrainOverSince`), with the house still above the limit over the last 2 minutes; tells the average of the last 5 minutes, the house's pace (told the moment the rolling average crossed, it always read just above 1000 W; with the settle and the last 2 minutes a kettle long switched off no longer warns); projects the time to empty from the SOC fall over the window. Once per discharge, repeated once with fresh figures when SOC < `DrainLowSOC` (50%) whatever the drain is by then (not repeated if the first one already showed it below); both re-arm only with the grid back and SOC ≥ `DrainRearmSOC` (90%) |
 | `charging_started` | within a battery cycle only (`InverterState.Cycle`): the battery charges (> +50 W) below 100% after it gave power (< −50 W: the house ran on it, with the grid or without); once per discharge. The inverter topping up a full battery (a few hundred watts at 100% for some minutes, every few hours) is no news |
 | `battery_full` | SOC reaches 100% at the end of that charge, with how long it took (`charge_minutes`, from `InverterState.ChargingSince`, set when the charge began; a discharge on the way starts it anew); a full reading ends the cycle silently otherwise (an outage too short to move the SOC, a charge that went by while the inverter was not read) |
 | `generator_started` | edge: gen power > 100 W |
@@ -317,9 +334,8 @@ Nothing is stored for it: it lives as long as the journal and the history
 (`history_months`).
 
 **A wrong clock.** The host cannot tell a wrong wall clock by itself: its
-time sync took the time of a broken pool server and ran 17 months ahead,
-"synchronized", for 24 minutes on 2026-10-03 and for hours on 2026-10-07.
-The bot learns Telegram's time from the Date header of its answers
+time sync can take the time of a broken time server and jump months or
+years ahead, "synchronized", for minutes or hours. The bot learns Telegram's time from the Date header of its answers
 (`domain.ServerTime`, filled in by the HTTP transport of the bot; a clock
 far enough off makes TLS refuse Telegram's certificate, so no answer, no
 time). A poller dates a history row or rolls up a day only with a wall
@@ -415,7 +431,7 @@ which is what makes the at-or-after rule and the repeated passes safe.
 Optional and off by default, each person's own: ⚙️ Settings (the owner's
 menu or a member's) → 🌅 Morning digest: on or off, the hour (6 to 12, local
 to the home) and the parts (`domain.DigestPart`), ticked by default the
-first four:
+first six (`domain.DefaultDigestParts`):
 
 | Part | What it tells |
 |------|---------------|
@@ -453,9 +469,7 @@ without tools, in their language, as labelled lines (`TIP:`, `HOLIDAYS:`,
 `FUN:`; `-` for nothing sure), with the facts in English (`digestFacts.brief`:
 the hours of the rest of the day). The request is logged in
 `assistant_requests` (question `[digest] tip,holidays`). Without the model,
-or when it fails, the digest goes without those lines. A live run
-(2026-12-05, Gemini): about 1,100 tokens and 5 s, the holidays of the day
-right.
+or when it fails, the digest goes without those lines.
 
 **The evening digest** is the same machinery about tomorrow
 (`digestKind`: `morningDigest`, offset 0, and `eveningDigest`, offset 1,
@@ -627,35 +641,52 @@ models are in "🛠 For specialists" (`set:ocr:adv`).
 | Package | Signature |
 |---------|-----------|
 | `buildinfo` | `Get() Info` (`Release`, `Commit`, `Number`, `Date`, `BuiltBy`, `CommitURL()`; see §14) |
-| `config` | `Token() (string, error)` (the environment); `Open(path) (*Store, error)`; `Store.Get() Config`; `Store.Update(func(*Config)) error` |
+| `config` | `EnvToken() string` (`TELEGRAM_BOT_TOKEN` of an earlier version, "" without one); `Open(path) (*Store, error)`; `Store.Get() Config`; `Store.Update(func(*Config)) error`; `ParseWebAddr(s) (string, error)` |
+| `secret` | `Open(path) (*Box, error)` (the key file `secret.key` beside the settings, made when missing); `Box.Seal(name, plain)`, `Box.Unseal(name, sealed)` |
+| `web` | `New(*i18n.Translator, *slog.Logger, Hooks{Database, Token}, started time.Time, zone *time.Location) *Panel`; `Set(Phase, live)`; `Listen(addr) error`; `Close()` |
 | `setup` | `Run(ctx, token, last int64, Params{Store, Translator, Logger, Check, Failure, Retry}) (last int64, error)` |
-| `postgres` | `Connect(ctx, dsn) (*pgxpool.Pool, error)`; `Check(ctx, dsn) error`; `Migrate(ctx, pool) error`; `NewRepositories(pool) *domain.Repositories` |
-| `service` | `NewHome(repos, defaultTZ) *Home`; `NewRent(repos) *Rent`; `NewMeters(repos) *Meters`; `NewBills(repos) *Bills`; `NewReports(repos) *Reports`; `NewInverters(repos, domain.Scanner, domain.DriverFactory) *Inverters`; `NewPhotos(repos, *Meters, *Bills) *Photos` |
+| `postgres` | `Connect(ctx, dsn) (*pgxpool.Pool, error)`; `Check(ctx, dsn) error`; `Migrate(ctx, pool) error`; `NewRepositories(pool, WithSecrets(box)) *domain.Repositories`; `NewSecrets(pool) *Secrets` (`bot_secrets`); `SealSecrets(ctx, pool, box) (int, error)` |
+| `service` | `NewHome(repos, defaultTZ) *Home`; `NewRent(repos) *Rent`; `NewMeters(repos) *Meters`; `NewBills(repos) *Bills`; `NewReports(repos) *Reports`; `NewInverters(repos, domain.Scanner, domain.DriverFactory) *Inverters`; `NewPhotos(repos, *Meters, *Bills) *Photos`; `NewItems(repos) *Items` |
+| `assistant` | `New(repos, BatteryEstimator, *slog.Logger) *Assistant` (the monitor estimates the battery); `SetLists(ListKeeper)`; `SetChanges(*changelog.Book, func() buildinfo.Info)` |
+| `changelog` | `Stamp(noted map[int]string, current string) (map[int]string, bool)`; `Load(noted) Book` |
+| `weather` | `New() *Client` |
+| `devices` | `New(repos, *i18n.Translator, *Broker, Dialer, HomeSource, *slog.Logger) *Hub` (`Dial` is the `Dialer`; a nil broker: none set); `SetDrivers(...Driver)`; `SetNotifier(domain.Notifier)`; `Load(ctx) error`; `Run(ctx) error`. `NewSchedules(repos, *Hub, *i18n.Translator, *domain.ServerTime, *slog.Logger) *Schedules`; `SetPlace(func)`; `SetNotifier`; `Run(ctx) error`. `NewBundled(passwordFile, addrs) *Bundled` |
 | `discovery` | `New(Config{Subnets, Ports, Timeout, Concurrency, Logger}) *Scanner` (implements `domain.Scanner`) |
 | `driver` | `Open(ctx, *domain.Inverter) (domain.Driver, error)` |
 | `monitor` | `New(repos, *i18n.Translator, domain.DriverFactory, domain.MonitorConfig, *slog.Logger) *Monitor`; `SetNotifier(domain.Notifier)`; `SetServerTime(*domain.ServerTime)`; `Run(ctx) error`; `Reload(ctx) error`; `State(inverterID) (*domain.InverterState, bool)`; `Refresh(ctx, inverterID) (*domain.Telemetry, error)`; `FormatStatus(tr, lang, inv, state) string` |
 | `ollama` | `New(baseURL, model, timeout) *Client` (an `ocr.Reader`: `Read(ctx, ocr.Request) (*ocr.Extraction, error)`, `Check(ctx) error`) |
 | `gemini` | `New(apiKey, model, timeout) *Client` (an `ocr.Reader`) |
-| `scheduler` | `New(repos, *i18n.Translator, domain.Notifier, *slog.Logger) *Scheduler`; `Run(ctx) error`; `RunOnce(ctx, now time.Time) error` |
-| `telegram` | `New(*config.Config, Deps) (*Bot, error)`; `RecordStartup(ctx)`; `Run(ctx) error`; `*Bot` implements `domain.Notifier`. `Deps.Monitor` is satisfied by `*monitor.Monitor`; `Deps.Readers` (`ReaderFactory`: `Ollama(url, model)`, `Gemini(key, model)`) creates the photo readers of a user; `Deps.ServerTime` learns Telegram's time; `Deps.Settings` (`*config.Store`), `Deps.CheckDatabase`, `Deps.Restart` serve `/settings` → 🛠 Bot; `Deps.LastUpdate` / `LastUpdate() int64` hand the Telegram offset from run to run |
+| `scheduler` | `New(repos, *i18n.Translator, domain.Notifier, *slog.Logger) *Scheduler`; `SetWeather(Weather)`; `SetAdvisor(Advisor)`; `Run(ctx) error`; `RunOnce(ctx, now time.Time) error` |
+| `telegram` | `New(*config.Config, Deps) (*Bot, error)`; `RecordStartup(ctx)`; `Run(ctx) error`; `*Bot` implements `domain.Notifier`. `Deps.Monitor` is satisfied by `*monitor.Monitor`; `Deps.Readers` (`ReaderFactory`: `Ollama(url, model)`, `Gemini(key, model)`) creates the photo readers of a user; `Deps.ServerTime` learns Telegram's time; `Deps.Settings` (`*config.Store`), `Deps.CheckDatabase`, `Deps.SaveToken`, `Deps.Restart` serve ⚙️ Settings → 🧰 More → 🛠 For technicians; `Deps.Assistant`, `Deps.Items`, `Deps.Chats` (`ChatFactory`: the assistant's models) and `Deps.Changes` serve the assistant, the lists and the changelog; `Deps.Devices` (`*devices.Hub`), `Deps.WiFi`, `Deps.Schedules` and `Deps.Broker` (`BrokerAdmin`, the bundled broker's admin of `app`) serve 📡 Devices; `Deps.LastUpdate` / `LastUpdate() int64` hand the Telegram offset from run to run |
 | `journal` | `Record(ctx, domain.JournalRepository, domain.JournalEntry)`; `NewPruner(domain.JournalRepository, *domain.ServerTime, *slog.Logger) *Pruner`; `Run(ctx) error` |
 
-`main` reads the token (`config.Token`) and the settings file
-(`config.Open`, `-settings`, `/data/settings.json` by default) and calls
-`app.Run(ctx, token, store)`, a loop: without a database that answers it
-runs `setup.Run` (§3), then `serve` until ctx ends or the settings change
+`main` reads the settings file (`config.Open`, `-settings`,
+`/data/settings.json` by default) and calls
+`app.Run(ctx, store, config.EnvToken(), *webAddr)` (`-web-addr`). `Run`
+opens the key file (`secret.Open`) and the web panel (`web.New`), then
+loops: without a database that answers it waits for the panel and, with a
+token known, runs `setup.Run` too (§3); without a token it waits for the
+panel; then `serve` runs until ctx ends, Telegram refuses the token or the settings change
 (`errRestart`, asked for by `Deps.Restart` once the update that changed them
 is handled), and around again with the settings as they are then; the
 translator and the server time (`domain.ServerTime`) last across the runs,
 the last Telegram update handled is passed on. Wiring order in `serve`:
-repositories (the owner noted in the settings) → scanner, driver factory,
-monitor → services → Telegram bot (receives the monitor, the photo service,
-the reader factory, the server time and the settings) →
-`monitor.SetNotifier(bot)` → scheduler (with the bot as notifier) →
-`bot.RecordStartup` (before any worker, see §10) → `errgroup` running
-`bot.Run` (which also runs the photo worker), `monitor.Run`,
-`scheduler.Run`, the journal pruner's `Run` (with the server time) and the
-wait for a restart; each returns nil on context cancellation.
+repositories (with the box; the owner noted in the settings) and the
+secrets → scanner, driver factory, monitor → services → the server time
+for the monitor → lists (`service.NewItems`), `assistant.New` with the
+lists and the changelog (`changelog.Stamp`, `Load`) → `weather.New`, the
+device hub (`devices.New` with the broker of `bot_secrets`, the Wi-Fi
+drivers, `Hub.Load`) → the schedules runner (`devices.NewSchedules`, the
+home's place) → Telegram bot (receives the monitor, the services, the
+reader and chat factories, the assistant, the changelog, the server time,
+the settings, the hub, the schedules and the broker admin,
+`newBrokerAdmin`) → `SetNotifier(bot)` of the monitor, the hub and the
+schedules → the panel shown running → scheduler (with the bot as notifier,
+the weather and the bot as advisor) → `bot.RecordStartup` (before any
+worker, see §10) → `errgroup` running `bot.Run` (which also runs the photo
+worker), `monitor.Run`, `scheduler.Run`, `hub.Run`, `schedules.Run`, the
+journal pruner's `Run` (with the server time) and the wait for a restart;
+each returns nil on context cancellation.
 
 ## 8. i18n
 
@@ -668,6 +699,11 @@ wait for a restart; each returns nil on context cancellation.
 | `finance.*` | Telegram finance dialogues: rent, bills, meters, reports, photos |
 | `notify.*` | scheduler reminders (also month names / date format reused by the bot) |
 | `inverter.*` | monitor alert messages, status output |
+| `assistant.*` | the assistant in the chat: its settings screen, thinking, failures, feedback, undo |
+| `lists.*` | 📝 Lists: plans, notes, shopping, their cards |
+| `voice.*` | voice messages: what was heard, why it could not be |
+| `devices.*` | 📡 Devices: the list and cards, the broker, the schedules, the conditions, the Wi-Fi devices |
+| `web.*` | the web panel (§15) |
 
 `go test ./internal/i18n` fails if any id is missing in any language;
 `internal/telegram` additionally checks that every `bot.*` / `finance.*`
@@ -675,12 +711,15 @@ id referenced from Go exists and renders without `<no value>`.
 
 ## 9. Configuration
 
-The environment holds nothing the bot needs (see
+The environment holds little the bot needs (see
 [`.env.example`](../.env.example): the `POSTGRES_*` there are for the
 database container, `HOMEBOT_WEB_PORT` the port of the panel, given to the
 bot as `-web-addr` and published by docker compose;
 `TELEGRAM_BOT_TOKEN` of an earlier version is taken over into the
-database). Everything else is the bot's own settings file (`config.Store`,
+database). The bot reads two variables of the bundled MQTT broker (§18):
+`MQTT_PORT`, the port devices reach it on with host networking (default
+1883), and `MQTT_ADMIN_FILE`, the file with its admin password (default
+`/mqtt/password`, the `mqttadmin` volume). Everything else is the bot's own settings file (`config.Store`,
 JSON, mode 0600: it holds the database password, written through a
 temporary file renamed over it), `/data/settings.json` in the container
 (the `botdata` volume; `-settings` elsewhere), with two files beside it:
@@ -693,25 +732,28 @@ the token again (the panel asks) and the Gemini key (`/settings` → 📷).
 Gemini keys an earlier version kept as they were are sealed at start-up
 (`postgres.SealSecrets`).
 
+In the table, 🛠 is ⚙️ Settings → 🧰 More → 🛠 For technicians.
+
 | Setting | Default | Set in |
 |---------|---------|--------|
-| `database_url` | none: the one of docker compose when it answers, else the panel asks (§3) | step 0 (§3); `/settings` → 🛠 Bot → 🗄 |
-| `web_disabled`, `web_addr` | on, `:8080` | the box of the token step; 🛠 Bot → 🖥 (§15); the address by hand, or the `-web-addr` flag over it (`host:port`, `:port` or a port) |
+| `database_url` | none: the one of docker compose when it answers, else the panel asks (§3) | step 0 (§3); ⚙️ Settings → 🧰 More → 🛠 For technicians → 🗄 |
+| `web_disabled`, `web_addr` | on, `:8080` | the box of the token step; 🛠 → 🖥 (§15); the address by hand, or the `-web-addr` flag over it (`host:port`, `:port` or a port) |
 | `owner_telegram_id`, `owner_language` | noted by the bot | — (the set-up while the database is down) |
-| `ollama_timeout` | `2m` | 🛠 Bot → 📷 |
-| `scan_subnets` | empty: the container's own networks | 🛠 Bot → 🌐 |
-| `scan_ports` | `502, 8899` | 🛠 Bot → 🔌 |
-| `scan_timeout`, `scan_concurrency` | `500ms`, `64` | 🛠 Bot → ⏳, 🧵 |
-| `inverter_poll_interval` | `10s` | 🛠 Bot → 🔁 |
-| `inverter_prolonged_duration` | `2m` | 🛠 Bot → 🌡 |
-| `default_timezone` | `Europe/Kyiv` | 🛠 Bot → 🕐 |
-| `log_level` | `info` | 🛠 Bot → 📝 |
+| `ollama_timeout` | `2m` | 🛠 → 📷 |
+| `scan_subnets` | empty: the container's own networks | 🛠 → 🌐 |
+| `scan_ports` | `502, 8899` | 🛠 → 🔌 |
+| `scan_timeout`, `scan_concurrency` | `500ms`, `64` | 🛠 → ⏳, 🧵 |
+| `inverter_poll_interval` | `10s` | 🛠 → 🔁 |
+| `inverter_prolonged_duration` | `2m` | 🛠 → 🌡 |
+| `default_timezone` | `Europe/Kyiv` | 🛠 → 🕐 |
+| `log_level` | `info` | 🛠 → 📝 |
 | `menu_sent`, `menu_labels` | noted by the bot | — (the main menu sent last: a build whose menu differs sends every active person the new reply keyboard once, naming the new buttons; Telegram keeps a keyboard until the bot sends another) |
+| `changes_seen`, `change_builds` | noted by the bot | — (the newest changelog entry the people were told about, and the release build each entry first ran in: §14) |
 
 A missing file is a bot nobody has set up; a file that does not parse or
 holds a wrong value (a duration without a unit, a port out of range, an
 unknown zone) stops the bot with the reason instead of a guess. `Update`
-validates before it writes. A change in 🛠 Bot (superuser only, like all of
+validates before it writes. A change in 🛠 For technicians (superuser only, like all of
 `/settings`) restarts the bot in place: the dialogue state is saved, the
 update is confirmed, the pollers and the photo worker start again. Another
 database is tried before it is stored (the message with the string is
@@ -779,7 +821,7 @@ repository is a no-op, a failure is logged).
 
 | Category | Type | Written by | Details |
 |----------|------|------------|---------|
-| `inverter` | every `domain.EventType` (`grid_lost`, `grid_restored`, `on_battery`, `battery_low`, `battery_drain`, `charging_started`, `battery_full`, `generator_started`, `full_load`, `pv_started`, `pv_stopped`, `overheat`, `offline`, `online`) | monitor (`InverterEventRepository` is backed by the journal) | the event's values; `grid_restored` carries `off_minutes`, how long the grid was gone; `notified` column: whether the alert went out |
+| `inverter` | every `domain.EventType` (`grid_lost`, `grid_restored`, `on_battery`, `battery_low`, `battery_drain`, `charging_started`, `battery_full`, `generator_started`, `full_load`, `pv_started`, `pv_stopped`, `solar_found`, `overheat`, `device_changed`, `offline`, `online`) | monitor (`InverterEventRepository` is backed by the journal) | the event's values; `grid_restored` carries `off_minutes`, how long the grid was gone; `notified` column: whether the alert went out |
 | `connectivity` | `telegram_offline` / `telegram_online` | telegram link watcher | `error` / `since`, `minutes` |
 | `connectivity` | `bot_down` (at the time the bot stopped) | telegram `RecordStartup` | `until`, `minutes` |
 | `reminder` | `reminder_sent` | scheduler | `kind`, `period`, `stage` |
@@ -813,7 +855,8 @@ time that lasts for hours for the time). Without Telegram's time the round
 waits for the next one. A checked round also deletes what is dated more
 than a day after now, journal entries, telemetry samples, the days of the
 inverters, outages and the assistant's questions: what a wrong clock dated goes once it is right
-(migration 00010 deleted what the jump of 2026-10-03 left). Payments and
+(migration 00010 deleted, once, what was stamped more than a day ahead).
+Payments and
 meter readings are
 records, not history, and are never pruned. An entry outlives its inverter
 (`inverter_id` becomes NULL); deleting the user (`/reset`) deletes their
@@ -922,9 +965,13 @@ reminders only to those who still record.
 
 | Role | Can | Cannot |
 |------|-----|--------|
-| `superuser` | everything: the settings, the inverters, `/users`, `/reset` | — (one, the first user; no role leads to it) |
-| `admin` | see the money (`/pay`, reports, rent and utilities in the status), record payments, meter readings, photos and receipts, get the rent and meter reminders | change the settings, the inverters or the people |
-| `observer` | read the home status without the money, get the inverter alerts | see money, record anything, send photos |
+| `superuser` | everything: the settings, the inverters, the devices and their broker, `/users`, `/reset` | — (one, the first user; no role leads to it) |
+| `admin` | see the money (`/pay`, reports, rent and utilities in the status), record payments, meter readings, photos and receipts, get the rent and meter reminders; use the device actions the owner allows helpers, and schedule them | change the settings, the inverters, the devices or the people |
+| `observer` | read the home status without the money, get the inverter alerts, see the devices and their schedules | see money, record anything, send photos, use a device action |
+
+Every role keeps 📝 Lists (§17), asks the assistant while it is on (§16)
+and has its own alerts, digests and update news; the digest's rent and
+meter line goes only to whoever records.
 
 `access.go` checks every command (`commandPerms`), every callback prefix
 (the `perm` of its registration) and every photo; the main menu, `/help` and
@@ -975,11 +1022,13 @@ home who wants them (§4.4, "Who hears what").
 **Settings.** `/settings` is the owner's tree, each button showing what it
 is set to: the rent, the meters, the hour of the reminders and the time
 zone (buttons, or typed), the inverters, the person's own alerts, the
-people, the language, and 🧰 More (the address, the utilities line, photo
-recognition, the history, About, 🛠 For technicians, the reset). A change
-typed comes back to the screen it was opened from; the time zone of the home
-is the people's too. A member's `/settings` is their own: their alerts and
-the language (`me:`).
+morning and evening digests (§5.1) and the update news (§14), the people,
+the language, and 🧰 More (the address, the utilities line, photo
+recognition, 🤖 Assistant (§16), 📡 Devices (§18), the history, About,
+🛠 For technicians, the reset). A change typed comes back to the screen it
+was opened from; the time zone of the home is the people's too. A member's
+`/settings` is their own: their alerts, the morning and evening digests,
+the update news and the language (`me:`).
 
 **The inverter menu.** What it is for, the battery threshold, the alerts and
 the name; its technical data (the model, the address, the rated power, the
@@ -1086,9 +1135,8 @@ Markdown table whose summary lines carry the totals, averages and extremes
 of the whole range, and say when rows were left out ("Shown 15 of 47
 rows"); the rows of the days, weeks and months are named "yesterday", "last
 week", "the week before last", "last month" where they are, so the model
-need not match dates. A probe on the live data (2026-11-13) showed why: given a week of
-the raw journal, gemma4:12b miscounted the outages; with the tools it got
-the numbers right. The tools:
+need not match dates: given a week of the raw journal, a small local model
+miscounted the outages; with the tools it got the numbers right. The tools:
 
 | Tool | What it answers from |
 |------|----------------------|
@@ -1121,14 +1169,14 @@ its arguments, result, rows and time; the rounds, the tokens, the status
 which every change to the prompt or the tools bumps.
 
 **Size.** A question takes about 3,500 to 4,500 tokens over two rounds
-(the prompt with the tools is about 1,600), which fits the 8k context the
-home's Ollama runs with (`OLLAMA_CONTEXT_LENGTH`): the assistant sends no
+(the prompt with the tools is about 1,600), which fits a local model with
+an 8k context (Ollama's `OLLAMA_CONTEXT_LENGTH`): the assistant sends no
 `num_ctx`, since another size than the photo reader's makes Ollama reload
-the model. On the Radeon 890M with gemma4:12b an answer takes 6 to 45 s,
-about 20 s on average.
+the model. On an integrated GPU an answer takes from seconds to tens of
+seconds.
 
 **Gemini.** The free tier of the Gemini API allows a handful of requests a
-minute (5 on 2026-11-13), and a question takes two or three; Google's
+minute, and a question takes two or three; Google's
 models are also busy at times (503 "high demand"). A request to the model
 that gets a 429 is sent again after the wait the API names
 (`google.rpc.RetryInfo`, `llm.RetryAfter`, up to 45 s), one that gets a 503
@@ -1181,9 +1229,7 @@ first, then Ukrainian or Russian): without it a short message came back in
 another language (a Russian phrase heard as Polish). The bot quotes what it
 heard ("🎤 «…»") as a reply to the voice, then goes on with those words; the
 transcription is logged (`[voice] N s`) and counts against the person's
-questions an hour. A live check with synthesized speech (espeak-ng, a very
-robotic voice) gave 1.3 to 1.8 s and about 150 tokens a message, the words
-only approximately: real voices are the test.
+questions an hour.
 
 ## 17. Lists (`internal/service/items.go`, `internal/telegram/lists.go`)
 
@@ -1210,9 +1256,10 @@ memory).
 button: tapped, it is ticked (✅) and stays until "🧹 Remove the bought";
 the ticked ones go anyway a week later (the pruner).
 
-**In the digests.** The morning digest tells the plans of the day and what
-is still to buy (`plans`, `shopping`, ticked by default; a person's own
-items only to them), and the tip for the day sees the plans.
+**In the digests.** Both digests (§5.1) tell the plans and what is still
+to buy (`plans`, `shopping`, ticked by default in both; a person's own
+items only to them): the morning one the plans of the day, the evening
+one tomorrow's (`domain.EveningParts`); the tip sees the plans.
 
 **By text and by voice.** The assistant reads and changes the lists
 (`assistant.ListKeeper`, `service.Items`, `SetLists`; prompt version 2):
@@ -1224,11 +1271,10 @@ them, only what was asked. Every change is kept in `Result.Changes` (the
 item before and after), and the answer gets "↩️ Undo" (`ask:undo:<token>`,
 `changesBox`, an hour), which takes them back, the last first: an added
 item is deleted, a deleted one restored, a changed one put back. With a
-voice message this is the voice control of the lists. A live run with
-Gemini (2026-12-05): "add milk, bread and cheese, and guests on Saturday at
-18:00" made three entries and the plan (Saturday being today, the answer
-said so), "the milk is bought, move the guests to Sunday at 17:00" found the
-items and changed them; 2 to 4 s and 5,000 to 9,000 tokens a question.
+voice message this is the voice control of the lists: "add milk, bread
+and cheese, and guests on Saturday at 18:00" makes three entries and the
+plan, "the milk is bought, move the guests to Sunday at 17:00" finds the
+items and changes them.
 
 ## 18. Devices (`internal/devices`, `internal/telegram/devices.go`)
 

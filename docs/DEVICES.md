@@ -54,7 +54,7 @@ off" as an action, and notifies "Heating on from the battery until 06:00".
    is stored sealed like the Telegram token, and the bot restarts with it.
    There, make a user for the bot and one per device named like the device,
    with the rights of §10.
-2. **Add the device in the bot.** 📡 Devices → ➕ Add, send its **device id**,
+2. **Add the device in the bot.** 📡 Devices → ➕ Add → 🛠 Own device (MQTT), send its **device id**,
    e.g. `gate-1` (small Latin letters, digits and dashes, 3–32 characters, not
    starting or ending with a dash). The bot answers with the **device key**
    (32 random bytes in base64) and, with the bundled broker, the device's
@@ -143,7 +143,9 @@ the device publishes its manifest and state again.
   everything that moves, opens or heats.
 * `level` of a notification: `info` or `important`, matched with each
   person's alert level (all / the important ones / none) and quiet nights.
-* Limits: 32 states, 32 actions, 32 notifications, 16 KB per manifest.
+* Limits: 32 states, 32 actions, 32 notifications, 24 values per `enum`,
+  16 KB per manifest and 4 KB for every other message (a larger state or
+  result is refused).
 
 A new manifest (after a firmware update) replaces the old one; the owner's
 choices stay for the ids that remain.

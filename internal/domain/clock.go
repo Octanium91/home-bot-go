@@ -5,9 +5,9 @@ import (
 	"time"
 )
 
-// The host cannot tell a wrong wall clock by itself: its time sync took the
-// time of a broken server and ran 17 months ahead on 2026-10-03, for 24
-// minutes, and again on 2026-10-07, for hours, "synchronized" all along.
+// The host cannot tell a wrong wall clock by itself: a time sync that takes
+// the time of a broken server can run the clock months or years ahead, for
+// minutes or for hours, "synchronized" all along.
 // The wall clock dates what is stored (history rows, the days of the home)
 // and the cutoffs of pruning, so it is checked first: against the time of
 // Telegram's servers (ServerTime) and, while that is not known, against
