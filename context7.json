@@ -1,0 +1,16 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "home-bot-go",
+  "description": "Self-hosted Telegram bot for one household: reminders, meter photos, bills, a Deye solar inverter, lists, digests, an assistant, MQTT and Wi-Fi devices (Go, PostgreSQL, Docker).",
+  "folders": [],
+  "excludeFolders": ["internal", "cmd", "migrations", "e2e", "scripts", ".github"],
+  "excludeFiles": [],
+  "rules": [
+    "Install from the docker compose archive of the latest release, or build with docker compose up -d --build in a checkout; the binary needs your own PostgreSQL and MQTT broker.",
+    "Choose POSTGRES_USER, POSTGRES_PASSWORD and POSTGRES_DB in .env before the first start; later changes do not reach an existing database.",
+    "The Telegram token is given once in the web panel on port 8080 (home network only); the first person to send /start becomes the owner.",
+    "Broadcast discovery of Solarman loggers and Wi-Fi devices needs host networking through a docker-compose.override.yml with network_mode: host and ports: !reset []; never edit docker-compose.yml for it.",
+    "Settings are changed in the bot (/settings, /devices), not in files; the settings of the whole bot are under /settings -> More -> For technicians.",
+    "Back up the database together with the botdata volume: secret.key there decrypts the token and the keys stored in the database."
+  ]
+}

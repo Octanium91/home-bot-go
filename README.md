@@ -144,6 +144,7 @@ devices, updates, backups, and what to do when something does not work.
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | developers: packages, the database schema, the dialogues, every subsystem |
 | [docs/LOADTEST.md](docs/LOADTEST.md) | developers: the load test (22 inverters, about 480 devices) and its results |
 | [SECURITY.md](SECURITY.md) | reporting a vulnerability, running the bot safely |
+| [AGENTS.md](AGENTS.md), [llms.txt](llms.txt) | AI coding agents and assistants: the layout, the checks and the rules of the project |
 | [internal/changelog/changelog.json](internal/changelog/changelog.json) | what each build brought (also `/changes` in the bot) |
 
 ## Commands
