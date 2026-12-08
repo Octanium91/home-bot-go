@@ -125,7 +125,9 @@ The wizard asks only what the reminders need. Afterwards, as the owner:
   events, and no schedules at sunrise or sunset.
 * **The inverter**, if the wizard did not find it: set the network to
   search, 🛠 For technicians → 🌐 Networks (for example `192.168.1.0/24`),
-  then `/rescan`; or see host networking below.
+  then `/rescan`; or see host networking below. A Solarman Wi-Fi logger
+  also asks for its serial number when added by address: the 10 digits on
+  the sticker of the logger.
 * **Photos** (📷 Photos) and **the assistant** (🧰 More → 🤖 Assistant), if
   wanted: see Ollama below.
 * **The digests** are each person's own: /settings → 🌅 Morning digest and
@@ -182,11 +184,14 @@ ollama pull qwen2.5vl
 The address and the model are changed in 📷 Photos → 🛠 For specialists.
 
 * On Linux, Ollama listens on `127.0.0.1` only, while the container comes
-  through the Docker bridge. Start Ollama with `OLLAMA_HOST=0.0.0.0`
-  (systemd: `sudo systemctl edit ollama` and add
-  `Environment="OLLAMA_HOST=0.0.0.0"`), or give the bot the LAN IP of the
-  host.
-* With host networking, give `http://127.0.0.1:11434`.
+  through the Docker bridge. Either run the bot with host networking (above)
+  and give it `http://127.0.0.1:11434`, or start Ollama with
+  `OLLAMA_HOST=0.0.0.0` (systemd: `sudo systemctl edit ollama` and add
+  `Environment="OLLAMA_HOST=0.0.0.0"`). The latter opens Ollama, which has
+  no login, to the whole home network: block port 11434 for other machines
+  in the host's firewall if that matters.
+* Ollama on another machine: give the bot that machine's address, with
+  Ollama listening on its network there.
 * Instead of, or after, Ollama: a Gemini API key
   ([aistudio.google.com/apikey](https://aistudio.google.com/apikey)), in
   the same menu.
@@ -316,7 +321,9 @@ Telegram (the `ca-certificates` package, present on most systems).
 ### The database
 
 PostgreSQL on the same machine or another one; the bot is tested with
-PostgreSQL 18. Create a user and a database:
+PostgreSQL 18. Create a user and a database it owns (the bot creates its
+tables at the first start, so the user needs to own the database or have
+`CREATE` on it):
 
 ```bash
 sudo -u postgres createuser --pwprompt homebot

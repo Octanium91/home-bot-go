@@ -86,20 +86,15 @@ services:
       # IP in /settings -> More -> Photos; otherwise every photo fails with
       # "connection refused".
       - "host.docker.internal:host-gateway"
-    # --- LAN access for inverter discovery ---------------------------------
+    # --- LAN access for inverter and device discovery ----------------------
     # In the default bridge network the bot can TCP-scan your LAN once its
-    # networks are set (/settings -> More -> For technicians -> Networks, e.g. 192.168.1.0/24).
-    # UDP broadcast discovery of Solarman loggers only works with host
-    # networking. On Linux you can enable it by uncommenting the next line;
-    # then give the bot (in the web panel, port 8080 of the host itself: the
-    # ports mapping above is not needed then)
-    #   postgres://homebot:homebot@127.0.0.1:5432/homebot?sslmode=disable
-    #     as the database (the POSTGRES_HOST_PORT value instead of 5432 if you
-    #     changed it: with host networking the bot reaches the db through that
-    #     published port, and the db:5432 of the set-up does not resolve)
-    #   http://127.0.0.1:11434 as the Ollama address in /settings -> Photo
-    #     recognition (host.docker.internal is the bridge IP, not loopback)
-    # network_mode: host
+    # networks are set (/settings -> More -> For technicians -> Networks,
+    # e.g. 192.168.1.0/24). The UDP discovery of Solarman loggers and the
+    # search for Wi-Fi devices need host networking (Linux): do not edit this
+    # file for it, put a docker-compose.override.yml next to it, as
+    # docs/INSTALL.md ("Host networking") shows. Then the panel asks for the
+    # database at 127.0.0.1:POSTGRES_HOST_PORT, and Ollama is
+    # http://127.0.0.1:11434 (/settings -> More -> Photos -> For specialists).
 
   # --- Devices ----------------------------------------------------------------
   # The MQTT broker the devices of the home (an ESP, a Raspberry Pi) and the
