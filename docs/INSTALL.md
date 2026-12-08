@@ -52,8 +52,11 @@ cp .env.example .env
 `home-bot/` holds `docker-compose.yml`, `.env.example` and this guide. The
 compose file runs the image `ghcr.io/octanium91/home-bot-go:build-N`.
 
-From the sources instead: in a checkout of the repository the same
-`docker-compose.yml` builds the image, `docker compose up -d --build`.
+Use the compose file of the archive. The `docker-compose.yml` in the
+repository is for development: instead of pulling the released image it
+builds one from the sources (the release swaps its `build:` block for the
+`image:` line). From the sources instead: in a checkout of the repository,
+`docker compose up -d --build`.
 
 `.env` sets:
 
@@ -204,8 +207,9 @@ The address and the model are changed in 📷 Photos → 🛠 For specialists.
   the same menu.
 
 **The assistant** (🧰 More → 🤖 Assistant) uses the photo reader's
-Ollama or Google key. It starts set to **Google**: switch it to the home
-server to keep the questions at home. A local model must support tool
+Ollama or Google key. It starts set to **Google**, but without a Google key
+it does not answer and nothing goes to Google; switch it to the home server
+to keep the questions at home. A local model must support tool
 calling and fit an 8k context (`OLLAMA_CONTEXT_LENGTH=8192`); with no model
 chosen it takes the photo model. **Voice messages** are always heard by
 Gemini, so they need the Google key whichever model answers. A free Google
@@ -230,6 +234,14 @@ are yours to make ([DEVICES.md](https://github.com/Octanium91/home-bot-go/blob/m
 
 ### Update
 
+Back up first ([Back up](#back-up)): a newer build may change the
+database, and the backup is the way back. Keep the compose file you run
+too:
+
+```bash
+cp docker-compose.yml docker-compose.yml.before-update
+```
+
 The compose file of a release names its own build (`build-N`), so
 `docker compose pull` alone finds nothing new: first unpack the archive of
 a newer build over the folder. Your `.env`, `docker-compose.override.yml`
@@ -242,13 +254,41 @@ docker compose up -d
 
 From the sources: `git pull`, then `docker compose up -d --build`.
 
-The database is migrated by the bot at start; `/changes` tells what is
-new. You need not watch the releases page: once a day the bot asks GitHub
+The bot migrates the database at start, each migration in a transaction:
+the log says `postgres: migration applied` for each one and then
+`postgres: schema up to date`. A migration that fails changes nothing and
+the bot does not use the database (the log says `migrate database: ...`):
+go back to the build you ran (below) and open an issue with the log.
+`/changes` tells what is new. You need not watch the releases page: once a day the bot asks GitHub
 for the latest release and tells the owner what a newer build brings (turn
 it off in ℹ️ About → 🔕 Stop looking for new versions).
 
 An install of an early build had `TELEGRAM_BOT_TOKEN` in `.env`: the bot
 takes it over into the database at the first start, then the line can go.
+
+### Go back to an earlier build
+
+Put the compose file of the earlier build back and start it:
+
+```bash
+cp docker-compose.yml.before-update docker-compose.yml
+docker compose up -d
+```
+
+A newer build that applied no migration leaves the database as the earlier
+one knows it, and the earlier build simply runs on it. If it changed the
+database (its first start logged `postgres: migration applied`), the
+earlier build was not written for the new tables: go back to the backup
+made before the update. A restore needs empty volumes, so this drops what
+the bot recorded since the update:
+
+```bash
+docker compose down -v      # removes the containers and the volumes of the stack
+```
+
+then, with the earlier compose file in place, follow [Restore](#restore).
+An override that keeps the data in folders instead of volumes (`./pgdata`,
+`./botdata`) is not emptied by `-v`: move those folders aside yourself.
 
 ### Back up
 
@@ -400,8 +440,13 @@ Outside Docker there is no `host.docker.internal`. Give the bot the Ollama
 address `http://127.0.0.1:11434` in /settings → 🧰 More → 📷 Photos.
 Inverter discovery works directly: there is no Docker bridge in the way.
 
-To update, replace `/usr/local/bin/homebot` with the newer file and run
-`sudo systemctl restart homebot`.
+To update, back up (above), keep the file you run
+(`sudo cp /usr/local/bin/homebot /usr/local/bin/homebot.before-update`),
+replace `/usr/local/bin/homebot` with the newer file and run
+`sudo systemctl restart homebot`. Going back is the same as with Docker
+Compose: put the kept file back, and restore the backup first if the newer
+build applied a migration (`journalctl -u homebot` shows
+`postgres: migration applied`).
 
 ## When something does not work
 
