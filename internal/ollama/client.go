@@ -124,7 +124,7 @@ type Client struct {
 }
 
 // New creates a Client for the Ollama instance at baseURL
-// ("http://ollama:11434"). An empty baseURL disables the integration (see
+// (DefaultURL, or "http://192.168.1.20:11434"). An empty baseURL disables the integration (see
 // Enabled). An empty model falls back to DefaultModel and a non-positive
 // timeout to DefaultTimeout. The timeout bounds every single request
 // (including reading the reply); the caller's context may end sooner.
