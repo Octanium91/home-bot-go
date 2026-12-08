@@ -30,6 +30,8 @@ const (
 	// JournalPeople: the people of the home (invitations, members joining,
 	// their roles, blocks and removals).
 	JournalPeople JournalCategory = "people"
+	// JournalBot: the bot itself (a newer release found).
+	JournalBot JournalCategory = "bot"
 )
 
 // Journal entry types outside JournalInverter.
@@ -80,6 +82,10 @@ const (
 	EntryScheduleSkipped  = "device_schedule_skipped"
 	EntryDeviceNotified   = "device_notified"
 	EntryDeviceRejected   = "device_rejected"
+
+	// A newer release of the bot with news, told to the owner (JournalBot;
+	// internal/telegram/updates.go).
+	EntryUpdateAvailable = "update_available"
 )
 
 // JournalEntry is one entry of the house event journal.

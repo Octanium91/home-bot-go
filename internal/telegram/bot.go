@@ -118,6 +118,9 @@ type Deps struct {
 	// Changes is the changelog of the bot with the build numbers noted
 	// (changes.go); nil hides it.
 	Changes *changelog.Book
+	// Updates finds the latest release of the bot (updates.go); nil never
+	// looks.
+	Updates UpdateChecker
 	// ServerTime learns Telegram's time from its answers (the Date header),
 	// for the pruner and the monitor to check the wall clock against; nil
 	// learns nothing.
@@ -228,6 +231,10 @@ type Bot struct {
 	inputs map[fsm.State]textInput
 	// photoWake wakes the photo worker up when a photo was queued.
 	photoWake chan struct{}
+	// release is what the last look for a newer release found, updateNow
+	// asks for a look at once (updates.go).
+	release   releaseState
+	updateNow chan struct{}
 	// refused is set once Telegram refused the token; stopRun ends Run.
 	refused atomic.Bool
 	stopMu  sync.Mutex
@@ -356,6 +363,7 @@ func newBot(cfg *config.Config, deps Deps, a api) *Bot {
 		scans:     newScanRegistry(),
 		link:      &link{},
 		photoWake: make(chan struct{}, 1),
+		updateNow: make(chan struct{}, 1),
 		now:       time.Now,
 		askTurn:   make(chan struct{}, 1),
 		askRate:   newRateLimit(askPerHour, time.Hour),
@@ -418,6 +426,13 @@ func (b *Bot) Run(ctx context.Context) error {
 		go func() {
 			defer watcher.Done()
 			b.runPhotos(ctx)
+		}()
+	}
+	if b.lookingForUpdates() {
+		watcher.Add(1)
+		go func() {
+			defer watcher.Done()
+			b.runUpdates(ctx)
 		}()
 	}
 	b.log.Info("telegram: polling started")

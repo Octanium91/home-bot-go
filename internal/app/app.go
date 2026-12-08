@@ -37,6 +37,7 @@ import (
 	"github.com/Octanium91/home-bot-go/internal/service"
 	"github.com/Octanium91/home-bot-go/internal/setup"
 	"github.com/Octanium91/home-bot-go/internal/telegram"
+	"github.com/Octanium91/home-bot-go/internal/update"
 	"github.com/Octanium91/home-bot-go/internal/weather"
 	"github.com/Octanium91/home-bot-go/internal/web"
 )
@@ -459,6 +460,7 @@ func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *p
 		Items:         items,
 		Chats:         readerFactory{ollamaTimeout: cfg.OllamaTimeout},
 		Changes:       changes,
+		Updates:       updateChecker(logger),
 		ServerTime:    serverTime,
 		Settings:      store,
 		CheckDatabase: postgres.Check,
@@ -541,9 +543,6 @@ func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *p
 	return bot.LastUpdate(), err
 }
 
-// noteOwner keeps the superuser's Telegram id and language with the
-// settings, for the set-up to know whom to ask while the database cannot be
-// reached (the bot notes it again whenever they write).
 // loadChanges reads the changelog of this build; a release build notes
 // itself for the entries no build brought before (changelog.Stamp).
 func loadChanges(store *config.Store, logger *slog.Logger) *changelog.Book {
@@ -561,6 +560,20 @@ func loadChanges(store *config.Store, logger *slog.Logger) *changelog.Book {
 	return &book
 }
 
+// updateChecker looks for the releases of the repository this build came
+// from; nil when it is not on github.com.
+func updateChecker(logger *slog.Logger) telegram.UpdateChecker {
+	c, err := update.New(buildinfo.Get().Repository)
+	if err != nil {
+		logger.Info("app: no look for new releases", "err", err)
+		return nil
+	}
+	return c
+}
+
+// noteOwner keeps the superuser's Telegram id and language with the
+// settings, for the set-up to know whom to ask while the database cannot be
+// reached (the bot notes it again whenever they write).
 func noteOwner(ctx context.Context, repos *domain.Repositories, store *config.Store, logger *slog.Logger) {
 	homes, err := repos.Users.ListHomes(ctx)
 	if err != nil {

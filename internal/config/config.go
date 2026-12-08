@@ -95,6 +95,13 @@ type Config struct {
 	// (changelog.Stamp).
 	ChangesSeen  int
 	ChangeBuilds map[int]string
+
+	// UpdateCheck: the bot looks for a newer release on GitHub once a day
+	// and tells the owner what it brings (internal/update; ℹ️ About; off by
+	// default). UpdateToldEntry is the newest changelog entry of a release
+	// the owner was told about, so each is told once.
+	UpdateCheck     bool
+	UpdateToldEntry int
 }
 
 // Defaults returns the configuration of a bot nobody has set up yet (no
@@ -336,6 +343,9 @@ type file struct {
 
 	ChangesSeen  int            `json:"changes_seen,omitempty"`
 	ChangeBuilds map[int]string `json:"change_builds,omitempty"`
+
+	UpdateCheck     bool `json:"update_check,omitempty"`
+	UpdateToldEntry int  `json:"update_told_entry,omitempty"`
 }
 
 func toFile(c Config) file {
@@ -348,6 +358,7 @@ func toFile(c Config) file {
 		DefaultTimezone: c.DefaultTimezone, LogLevel: c.LogLevel,
 		MenuSent: c.MenuSent, MenuLabels: c.MenuLabels,
 		ChangesSeen: c.ChangesSeen, ChangeBuilds: c.ChangeBuilds,
+		UpdateCheck: c.UpdateCheck, UpdateToldEntry: c.UpdateToldEntry,
 	}
 }
 
@@ -389,6 +400,7 @@ func fromFile(f file) (Config, error) {
 	}
 	c.MenuSent, c.MenuLabels = f.MenuSent, f.MenuLabels
 	c.ChangesSeen, c.ChangeBuilds = f.ChangesSeen, f.ChangeBuilds
+	c.UpdateCheck, c.UpdateToldEntry = f.UpdateCheck, f.UpdateToldEntry
 	if err := errors.Join(errs...); err != nil {
 		return c, err
 	}

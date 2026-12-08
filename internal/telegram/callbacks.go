@@ -106,6 +106,7 @@ func (b *Bot) registerCallbacks() {
 	b.callbacks.add(cbWiFi, b.cbWiFiDevice, permConfigure, false)
 	b.callbacks.add(cbSchedules, b.cbSchedule, permAll, false)
 	b.callbacks.add(cbChanges, b.cbChangesButton, permAll, false)
+	b.callbacks.add(cbUpdates, b.cbUpdatesButton, permConfigure, false)
 
 	// Registration point for the finance handlers (pay:, mtr:, ocr:, ...).
 	b.registerFinanceCallbacks()
