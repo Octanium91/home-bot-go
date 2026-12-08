@@ -39,7 +39,8 @@ end-to-end test is `make e2e` (Docker). New behaviour comes with tests.
   in **all three** languages, `en`, `uk` and `ru`, in the same change.
 * A user-visible change adds an entry at the top of
   `internal/changelog/changelog.json`: the next `id`, the date, and `lines`
-  in `en`, `uk` and `ru` (no build field; CI stamps it).
+  in `en`, `uk` and `ru` (no build field: the first release build that runs with the entry
+  notes its number).
 * A schema change is a new migration, `NNNNN_what_it_does.sql`; never edit
   an existing one.
 * A new kind of event is recorded in the event journal (`internal/journal`)

@@ -12,8 +12,8 @@ which build (`/about` in the bot, or `homebot -version`).
 * The web panel (port 8080) has no internet-grade hardening: keep it on the
   LAN or behind a VPN, never forward the port to the internet. It answers
   private addresses only.
-* Keep `.env` and the settings file out of version control; they hold the
-  database connection string with its password.
+* Keep `.env` and the settings file out of version control; `.env` holds
+  the database password, the settings file the connection string with it.
 * Change `POSTGRES_PASSWORD` from the example value before the first start
   (later changes in `.env` do not reach an existing database) and do not
   publish the database port beyond `127.0.0.1`.

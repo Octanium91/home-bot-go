@@ -4,8 +4,9 @@ There are two ways to run the bot:
 
 * **Docker Compose (recommended).** PostgreSQL comes with it, the bot takes
   that database by itself, and an update is two commands. The same
-  `docker-compose.yml` works on x86, x64 and arm64: Docker pulls the variant
-  of the machine.
+  `docker-compose.yml` works on x64 (amd64) and arm64: Docker pulls the
+  variant of the machine. On 32-bit x86 Docker itself is hard to get, so
+  use the binary there.
 * **The binary.** One static file for Linux (386, amd64, arm64). You bring
   PostgreSQL and a service manager (systemd) yourself.
 
@@ -18,8 +19,9 @@ and the rest of the set-up happens in Telegram.
   and keep the token it gives (`123456789:AAE…`).
 * A machine in the home network that is always on: Linux on x86 (386), x64
   (amd64) or arm64 (e.g. a Raspberry Pi 4/5 with a 64-bit system). The bot
-  needs little: about 20 MB of memory for itself and about 100 MB for
-  PostgreSQL, and well under 1 GB of disk.
+  needs little: about 20 MB of memory for itself, about 50 MB for
+  PostgreSQL and 3 MB for the MQTT broker in a home with one inverter, and
+  well under 1 GB of disk.
 * Linux. The images and binaries are for linux/386, amd64 and arm64; there
   is no 32-bit ARM build (a Raspberry Pi needs a 64-bit system). Docker
   Desktop on Windows or macOS runs the bot, but without host networking,
@@ -128,7 +130,7 @@ The wizard asks only what the reminders need. Afterwards, as the owner:
   then `/rescan`; or see host networking below. A Solarman Wi-Fi logger
   also asks for its serial number when added by address: the 10 digits on
   the sticker of the logger.
-* **Photos** (📷 Photos) and **the assistant** (🧰 More → 🤖 Assistant), if
+* **Photos** (🧰 More → 📷 Photos) and **the assistant** (🧰 More → 🤖 Assistant), if
   wanted: see Ollama below.
 * **The digests** are each person's own: /settings → 🌅 Morning digest and
   🌙 Evening digest.
@@ -161,15 +163,20 @@ services:
 
 `ports: !reset []` drops the published port: the panel listens on port 8080
 of the host itself. With host networking the name `db` does not resolve, so
-at the first start the panel asks for the database. Give it
+the bot needs another connection string. On a fresh install the panel
+asks for it at the first start; on an install that already ran, the bot
+tells the owner in Telegram that the database does not answer: send it
+there. Give it
 `postgres://<POSTGRES_USER>:<POSTGRES_PASSWORD>@127.0.0.1:<POSTGRES_HOST_PORT>/<POSTGRES_DB>?sslmode=disable`
 with the values of `.env` (by default
 `postgres://homebot:homebot@127.0.0.1:5432/homebot?sslmode=disable`).
 
-A firewall on the host must let in what the searches answer with: UDP
-48899 (Solarman), 6666, 6667 and 7000 (Tuya), 54321 (Xiaomi), 1982
-(Yeelight) and 5353 (mDNS: Shelly, Sonoff, Matter), and TCP 1883 (MQTT)
-for devices of your own.
+A firewall on the host must let in UDP from the home network: Tuya devices
+announce themselves to ports 6666 and 6667, and the answers to the bot's
+searches come back from ports 48899 (Solarman), 7000 (Tuya), 54321
+(Xiaomi), 1982 (Yeelight) and 5353 (mDNS: Shelly, Sonoff, Matter) to a port
+of its own, so allowing UDP from the LAN subnet is simplest. Devices of
+your own need TCP 1883 (MQTT).
 
 ### Reading photos: Ollama
 
@@ -262,9 +269,10 @@ Gemini key again (📷 Photos), and the devices new keys and the broker again
 Run in the folder of `docker-compose.yml`, with the bot running:
 
 ```bash
-set -a; . ./.env; set +a
+U=$(sed -n 's/^POSTGRES_USER=//p' .env); U=${U:-homebot}
+B=$(sed -n 's/^POSTGRES_DB=//p' .env); B=${B:-homebot}
 P=$(docker compose config | sed -n 's/^name: //p')   # the project name
-docker compose exec -T db pg_dump -U "${POSTGRES_USER:-homebot}" "${POSTGRES_DB:-homebot}" \
+docker compose exec -T db pg_dump -U "$U" "$B" \
   | gzip > homebot-$(date +%F).sql.gz
 for v in botdata mqttdata mqttadmin; do
   docker run --rm -v "${P}_$v":/data:ro -v "$PWD":/backup alpine:3.25 \
@@ -278,14 +286,14 @@ Into a fresh install (the same `.env`, nothing started yet), with the
 backup files in the folder; `D` is the date in their names:
 
 ```bash
-set -a; . ./.env; set +a
+U=$(sed -n 's/^POSTGRES_USER=//p' .env); U=${U:-homebot}
+B=$(sed -n 's/^POSTGRES_DB=//p' .env); B=${B:-homebot}
 D=2026-01-31
 docker compose create                   # the containers and the volumes, nothing started
-docker compose start db
+docker compose up -d --wait db          # the database, once it is ready
 P=$(docker compose config | sed -n 's/^name: //p')
-sleep 10                                # the database starts
 gunzip -c homebot-$D.sql.gz \
-  | docker compose exec -T db psql -q -U "${POSTGRES_USER:-homebot}" "${POSTGRES_DB:-homebot}" >/dev/null
+  | docker compose exec -T db psql -q -U "$U" "$B" >/dev/null
 for v in botdata mqttdata mqttadmin; do
   docker run --rm -v "${P}_$v":/data -v "$PWD":/backup alpine:3.25 \
     tar xzf /backup/$v-$D.tgz -C /data
@@ -373,6 +381,14 @@ Flags:
 The bundled MQTT broker comes with Docker Compose only. For devices, run a
 broker of your own (Mosquitto) and set it in /devices → 🔌 Broker → ✏️ Own
 broker ([DEVICES.md](https://github.com/Octanium91/home-bot-go/blob/main/docs/DEVICES.md) §10).
+
+To back up, dump the database and copy the settings folder, which holds
+`secret.key`:
+
+```bash
+pg_dump -h 127.0.0.1 -U homebot homebot | gzip > homebot-$(date +%F).sql.gz
+sudo tar czf homebot-data-$(date +%F).tgz -C /var/lib/homebot .
+```
 
 To restore, create the user and an empty database as above, load the dump
 with `gunzip -c homebot-<date>.sql.gz | psql -h 127.0.0.1 -U homebot homebot`, put the
