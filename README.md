@@ -20,7 +20,8 @@ questions in plain words.
 
 * Go 1.27.4 · PostgreSQL 18.7 · Docker images for linux/386, amd64 and arm64
 * Languages: English (default), Ukrainian, Russian
-* Your data stays at home: see [What leaves the home](#what-leaves-the-home)
+* Your data stays at home, except what you choose to send to Google: see
+  [What leaves the home](#what-leaves-the-home)
 
 ## Contents
 
@@ -216,8 +217,10 @@ talks to:
   address.
 * **Google Gemini**, only if you give it an API key: the photos it is asked
   to read, the assistant's questions with the data each needs, voice
-  messages, and the city for its events. With Ollama on your own machine
-  nothing goes to Google.
+  messages, and the city for its events. The assistant starts set to
+  Google: switch it to the home server (🧰 More → 🤖 Assistant) to keep the
+  questions at home. With Ollama on your own machine and no key, nothing
+  goes to Google.
 * **Devices** on the home network over their local protocols; no vendor
   cloud controls them. Only when a Xiaomi device is added, the bot fetches
   the description of its model from miot-spec.org (the model name, nothing
