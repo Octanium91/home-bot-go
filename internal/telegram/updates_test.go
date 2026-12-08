@@ -12,7 +12,6 @@ import (
 	"github.com/go-telegram/bot/models"
 
 	"github.com/Octanium91/home-bot-go/internal/changelog"
-	"github.com/Octanium91/home-bot-go/internal/config"
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/update"
 )
@@ -67,11 +66,11 @@ func buttonURLs(m sentMessage) []string {
 	return out
 }
 
-// TestUpdateCheck: off by default, nothing asked; turned on in ℹ️ About
-// by the superuser; a newer release with news is told once, in their
-// language, with the release and the guide, and journaled; a release of
-// documents only and an older one tell nothing; ℹ️ About names the newer
-// build.
+// TestUpdateCheck: on by default; a newer release with news is told to
+// the superuser once, in their language, with the release and the guide,
+// and journaled; a release of documents only and an older one tell
+// nothing; ℹ️ About names the newer build; the superuser turns it off and
+// on again there.
 func TestUpdateCheck(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
@@ -83,36 +82,17 @@ func TestUpdateCheck(t *testing.T) {
 	tb.deps.Repos.Journal = journal
 	ctx := context.Background()
 
-	// Off by default: no question to GitHub.
-	releases.set(releaseAfter(book, "33", 1), nil)
-	before := len(tb.api.msgs)
-	tb.checkUpdate(ctx)
-	if releases.asked != 0 || len(tb.api.msgs) != before {
-		t.Fatalf("looked while off: asked %d, sent %d", releases.asked, len(tb.api.msgs)-before)
-	}
-
-	// ℹ️ About shows the switch to the superuser.
+	// On by default: ℹ️ About shows the superuser that it looks and the
+	// switch that stops it.
 	tb.text(t, "/about")
 	about := tb.expectLast(t, "ℹ️ About the bot")
-	if !strings.Contains(about.text, "🔎 Looking for new versions: off") || !about.hasButton(cbUpdates+"on") {
+	if !strings.Contains(about.text, "🔎 Looking for new versions: on; the first look") || !about.hasButton(cbUpdates+"off") {
 		t.Fatalf("about = %q %v", about.text, about.inlineData())
-	}
-	tb.press(t, about.messageID, cbUpdates+"on")
-	if !store.Get().UpdateCheck {
-		t.Fatal("not turned on")
-	}
-	if m := tb.api.last(); !m.edit || !m.hasButton(cbUpdates+"off") || !strings.Contains(m.text, "on; the first look") {
-		t.Errorf("after on = %q %v", m.text, m.inlineData())
-	}
-	select {
-	case <-tb.updateNow:
-	default:
-		t.Error("turning it on did not ask for a look")
 	}
 
 	// A newer release with two entries: told once, both with their days.
 	releases.set(releaseAfter(book, "33", 2), nil)
-	before = len(tb.api.msgs)
+	before := len(tb.api.msgs)
 	tb.checkUpdate(ctx)
 	if len(tb.api.msgs) != before+1 {
 		t.Fatalf("sent %d messages, want 1", len(tb.api.msgs)-before)
@@ -173,15 +153,30 @@ func TestUpdateCheck(t *testing.T) {
 		t.Errorf("same build = %q", text)
 	}
 
-	// Off again: nothing asked.
+	// Off: nothing asked, ℹ️ About offers to turn it back on.
 	tb.press(t, about.messageID, cbUpdates+"off")
-	if store.Get().UpdateCheck {
+	if !store.Get().UpdateCheckOff {
 		t.Fatal("still on")
+	}
+	if m := tb.api.last(); !m.edit || !strings.Contains(m.text, "🔎 Looking for new versions: off") || !m.hasButton(cbUpdates+"on") ||
+		strings.Contains(m.text, "🆕") {
+		t.Errorf("after off = %q %v", m.text, m.inlineData())
 	}
 	asked := releases.asked
 	tb.checkUpdate(ctx)
 	if releases.asked != asked {
 		t.Error("looked while off")
+	}
+
+	// On again: a look at once.
+	tb.press(t, about.messageID, cbUpdates+"on")
+	if store.Get().UpdateCheckOff {
+		t.Fatal("not turned on")
+	}
+	select {
+	case <-tb.updateNow:
+	default:
+		t.Error("turning it on did not ask for a look")
 	}
 }
 
@@ -190,12 +185,9 @@ func TestUpdateCheck(t *testing.T) {
 func TestUpdateCheckLocal(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
-	store, _ := withBotSettings(t, tb)
+	withBotSettings(t, tb)
 	releases := &fakeReleases{}
 	tb.Bot.deps.Updates = releases
-	if err := store.Update(func(c *config.Config) { c.UpdateCheck = true }); err != nil {
-		t.Fatal(err)
-	}
 	tb.checkUpdate(context.Background())
 	if releases.asked != 0 {
 		t.Error("a local build looked")

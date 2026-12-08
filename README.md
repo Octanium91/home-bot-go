@@ -226,9 +226,9 @@ talks to:
   cloud controls them. Only when a Xiaomi device is added, the bot fetches
   the description of its model from miot-spec.org (the model name, nothing
   of the home).
-* **GitHub**, only if the owner turns on 🔎 Look for new versions in
-  ℹ️ About: once a day, the latest release and its changelog (nothing of
-  the home).
+* **GitHub**, once a day: the latest release of the bot and its
+  changelog, to tell the owner about a new version (nothing of the home).
+  The owner turns it off in ℹ️ About → 🔕 Stop looking for new versions.
 
 The web panel answers private addresses only; keep it, and the database
 port, off the internet ([SECURITY.md](SECURITY.md)).

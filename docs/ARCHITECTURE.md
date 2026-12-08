@@ -751,7 +751,7 @@ In the table, 🛠 is ⚙️ Settings → 🧰 More → 🛠 For technicians.
 | `log_level` | `info` | 🛠 → 📝 |
 | `menu_sent`, `menu_labels` | noted by the bot | — (the main menu sent last: a build whose menu differs sends every active person the new reply keyboard once, naming the new buttons; Telegram keeps a keyboard until the bot sends another) |
 | `changes_seen`, `change_builds` | noted by the bot | — (the newest changelog entry the people were told about, and the release build each entry first ran in: §14) |
-| `update_check` | `false` | ℹ️ About → 🔎 (the superuser; no restart) |
+| `update_check_off` | `false` (the bot looks) | ℹ️ About → 🔕 / 🔎 (the superuser; no restart) |
 | `update_told_entry` | noted by the bot | — (the newest changelog entry of a newer release the owner was told about: §14) |
 
 A missing file is a bot nobody has set up; a file that does not parse or
@@ -1089,10 +1089,10 @@ the same book: the build that runs and the entries in the language of the
 question.
 
 **New releases** (`internal/update`, `internal/telegram/updates.go`) are
-looked for only when the superuser turns it on in ℹ️ About (🔎 Look for new
-versions; `config.Config.UpdateCheck`, off by default, no restart), and only
-by a release build: a local one has no number to compare. Two minutes after
-a start, then once a day, and at once when turned on, the bot asks
+looked for by default; the superuser can turn it off in ℹ️ About (🔕 Stop
+looking for new versions; `config.Config.UpdateCheckOff`, no restart). Only
+a release build looks: a local one has no number to compare. Two minutes
+after a start, then once a day, and at once when turned back on, the bot asks
 `api.github.com` for the latest release of the repository the build came
 from (`buildinfo.Repository`, stamped by CI; a fork looks at its own) and
 reads the `changelog.json` of that tag from `raw.githubusercontent.com`:

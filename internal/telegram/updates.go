@@ -15,9 +15,9 @@ import (
 	"github.com/Octanium91/home-bot-go/internal/update"
 )
 
-// updates.go looks for a newer release of the bot (internal/update), when
-// the owner turned it on in ℹ️ About (config.UpdateCheck, off by default):
-// once a day, and at once when turned on. A newer release whose changelog
+// updates.go looks for a newer release of the bot (internal/update) once a
+// day, and at once when turned back on, unless the owner turned it off in
+// ℹ️ About (config.UpdateCheckOff). A newer release whose changelog
 // has entries this build does not know is told to the superuser once, with
 // those entries in their language and the way to update; ℹ️ About names it
 // to everybody. Only a release build looks: a local one has no number to
@@ -86,7 +86,7 @@ func (b *Bot) wakeUpdates() {
 // checkUpdate looks once, when turned on, and tells the superuser about a
 // newer release with entries they were not told about.
 func (b *Bot) checkUpdate(ctx context.Context) {
-	if !b.lookingForUpdates() || !b.deps.Settings.Get().UpdateCheck {
+	if !b.lookingForUpdates() || b.deps.Settings.Get().UpdateCheckOff {
 		return
 	}
 	rel, err := b.deps.Updates.Latest(ctx)
@@ -195,7 +195,7 @@ func (b *Bot) writeUpdateStatus(sb *strings.Builder, lang domain.Language, loc *
 	if !b.lookingForUpdates() {
 		return
 	}
-	on := b.deps.Settings.Get().UpdateCheck
+	on := !b.deps.Settings.Get().UpdateCheckOff
 	b.release.mu.Lock()
 	latest, checked, failed := b.release.latest, b.release.checked, b.release.failed
 	b.release.mu.Unlock()
@@ -234,7 +234,7 @@ func (b *Bot) updateButtons(lang domain.Language, owner bool) [][]models.InlineK
 		return nil
 	}
 	var rows [][]models.InlineKeyboardButton
-	on := b.deps.Settings.Get().UpdateCheck
+	on := !b.deps.Settings.Get().UpdateCheckOff
 	b.release.mu.Lock()
 	latest := b.release.latest
 	b.release.mu.Unlock()
@@ -259,7 +259,7 @@ func (b *Bot) cbUpdatesButton(ctx context.Context, c *call, arg string) {
 		return
 	}
 	on := arg == "on"
-	if err := b.deps.Settings.Update(func(s *config.Config) { s.UpdateCheck = on }); err != nil {
+	if err := b.deps.Settings.Update(func(s *config.Config) { s.UpdateCheckOff = !on }); err != nil {
 		b.answer(ctx, c, b.errorMessage(lang, err), true)
 		return
 	}
