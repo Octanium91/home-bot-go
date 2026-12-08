@@ -19,13 +19,14 @@ import (
 
 // cmdAbout handles /about.
 func (b *Bot) cmdAbout(ctx context.Context, c *call) {
-	text, kb := b.aboutText(c.lang, c.home.Location(), b.buildInfo())
+	text, kb := b.aboutText(c.lang, c.home.Location(), b.buildInfo(), c.may(permConfigure))
 	b.reply(ctx, c, text, kb)
 }
 
 // aboutText renders the build i, its times in loc, with a link to the
-// commit when the repository is known.
-func (b *Bot) aboutText(lang domain.Language, loc *time.Location, i buildinfo.Info) (string, *models.InlineKeyboardMarkup) {
+// commit when the repository is known, and a newer release (updates.go);
+// owner adds the switch that looks for them.
+func (b *Bot) aboutText(lang domain.Language, loc *time.Location, i buildinfo.Info, owner bool) (string, *models.InlineKeyboardMarkup) {
 	if loc == nil {
 		loc = time.UTC
 	}
@@ -65,6 +66,7 @@ func (b *Bot) aboutText(lang domain.Language, loc *time.Location, i buildinfo.In
 		sb.WriteString("\n")
 		sb.WriteString(line)
 	}
+	b.writeUpdateStatus(&sb, lang, loc, owner)
 	var rows [][]models.InlineKeyboardButton
 	if url := i.CommitURL(); url != "" {
 		rows = append(rows, row(models.InlineKeyboardButton{Text: b.t(lang, "bot.about.btn_commit"), URL: url}))
@@ -72,6 +74,7 @@ func (b *Bot) aboutText(lang domain.Language, loc *time.Location, i buildinfo.In
 	if b.deps.Changes != nil {
 		rows = append(rows, row(btn(b.t(lang, "bot.about.btn_changes"), cbChanges+"open")))
 	}
+	rows = append(rows, b.updateButtons(lang, owner)...)
 	if len(rows) == 0 {
 		return sb.String(), nil
 	}

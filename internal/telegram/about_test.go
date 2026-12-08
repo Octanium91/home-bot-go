@@ -20,7 +20,7 @@ func TestAbout(t *testing.T) {
 		Date:       time.Date(2026, 10, 8, 10, 15, 0, 0, time.UTC),
 		GoVersion:  "go1.27.1", Platform: "linux/arm64", Started: time.Date(2026, 10, 8, 11, 0, 0, 0, time.UTC),
 	}
-	text, kb := tb.aboutText("en", kyiv, release)
+	text, kb := tb.aboutText("en", kyiv, release, true)
 	for _, want := range []string{"ℹ️ About the bot", "📦 Build 42", "Commit: 7301401", "Built: Oct 8, 2026 13:15",
 		"Built by: octanium91", "go1.27.1, linux/arm64; running since Oct 8, 2026 14:00"} {
 		if !strings.Contains(text, want) {
@@ -32,7 +32,7 @@ func TestAbout(t *testing.T) {
 	}
 
 	local := buildinfo.Info{Commit: "abcdef0123", Modified: true, GoVersion: "go1.27.1", Platform: "windows/amd64"}
-	text, kb = tb.aboutText("ru", kyiv, local)
+	text, kb = tb.aboutText("ru", kyiv, local, true)
 	for _, want := range []string{"🧪 Локальная или тестовая сборка", "Коммит: abcdef0 (с незакоммиченными изменениями)",
 		"Собрано: неизвестно", "Кто собрал: неизвестно"} {
 		if !strings.Contains(text, want) {

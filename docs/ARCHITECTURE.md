@@ -54,6 +54,7 @@ bills, reports) and monitors solar/hybrid inverters on the local network.
 │  internal/llm      chat types: messages, tools, llm.Chatter          │
 │  internal/buildinfo the build that runs (stamped with -ldflags)      │
 │  internal/changelog what each build brought (changelog.json)         │
+│  internal/update   the latest release on GitHub (opt-in)             │
 │  migrations        embedded SQL (goose)                              │
 ├──────────────────────────────────────────────────────────────────────┤
 │ LOAD TEST ONLY (build tag loadtest)                                  │
@@ -649,6 +650,7 @@ models are in "🛠 For specialists" (`set:ocr:adv`).
 | `service` | `NewHome(repos, defaultTZ) *Home`; `NewRent(repos) *Rent`; `NewMeters(repos) *Meters`; `NewBills(repos) *Bills`; `NewReports(repos) *Reports`; `NewInverters(repos, domain.Scanner, domain.DriverFactory) *Inverters`; `NewPhotos(repos, *Meters, *Bills) *Photos`; `NewItems(repos) *Items` |
 | `assistant` | `New(repos, BatteryEstimator, *slog.Logger) *Assistant` (the monitor estimates the battery); `SetLists(ListKeeper)`; `SetChanges(*changelog.Book, func() buildinfo.Info)` |
 | `changelog` | `Stamp(noted map[int]string, current string) (map[int]string, bool)`; `Load(noted) Book` |
+| `update` | `New(repository string) (*Checker, error)` (`ErrNotGitHub` for a repository elsewhere); `Checker.Latest(ctx) (Release, error)`, the `telegram.UpdateChecker` of `Deps.Updates` |
 | `weather` | `New() *Client` |
 | `devices` | `New(repos, *i18n.Translator, *Broker, Dialer, HomeSource, *slog.Logger) *Hub` (`Dial` is the `Dialer`; a nil broker: none set); `SetDrivers(...Driver)`; `SetNotifier(domain.Notifier)`; `Load(ctx) error`; `Run(ctx) error`. `NewSchedules(repos, *Hub, *i18n.Translator, *domain.ServerTime, *slog.Logger) *Schedules`; `SetPlace(func)`; `SetNotifier`; `Run(ctx) error`. `NewBundled(passwordFile, addrs) *Bundled` |
 | `discovery` | `New(Config{Subnets, Ports, Timeout, Concurrency, Logger}) *Scanner` (implements `domain.Scanner`) |
@@ -657,7 +659,7 @@ models are in "🛠 For specialists" (`set:ocr:adv`).
 | `ollama` | `New(baseURL, model, timeout) *Client` (an `ocr.Reader`: `Read(ctx, ocr.Request) (*ocr.Extraction, error)`, `Check(ctx) error`) |
 | `gemini` | `New(apiKey, model, timeout) *Client` (an `ocr.Reader`) |
 | `scheduler` | `New(repos, *i18n.Translator, domain.Notifier, *slog.Logger) *Scheduler`; `SetWeather(Weather)`; `SetAdvisor(Advisor)`; `Run(ctx) error`; `RunOnce(ctx, now time.Time) error` |
-| `telegram` | `New(*config.Config, Deps) (*Bot, error)`; `RecordStartup(ctx)`; `Run(ctx) error`; `*Bot` implements `domain.Notifier`. `Deps.Monitor` is satisfied by `*monitor.Monitor`; `Deps.Readers` (`ReaderFactory`: `Ollama(url, model)`, `Gemini(key, model)`) creates the photo readers of a user; `Deps.ServerTime` learns Telegram's time; `Deps.Settings` (`*config.Store`), `Deps.CheckDatabase`, `Deps.SaveToken`, `Deps.Restart` serve ⚙️ Settings → 🧰 More → 🛠 For technicians; `Deps.Assistant`, `Deps.Items`, `Deps.Chats` (`ChatFactory`: the assistant's models) and `Deps.Changes` serve the assistant, the lists and the changelog; `Deps.Devices` (`*devices.Hub`), `Deps.WiFi`, `Deps.Schedules` and `Deps.Broker` (`BrokerAdmin`, the bundled broker's admin of `app`) serve 📡 Devices; `Deps.LastUpdate` / `LastUpdate() int64` hand the Telegram offset from run to run |
+| `telegram` | `New(*config.Config, Deps) (*Bot, error)`; `RecordStartup(ctx)`; `Run(ctx) error`; `*Bot` implements `domain.Notifier`. `Deps.Monitor` is satisfied by `*monitor.Monitor`; `Deps.Readers` (`ReaderFactory`: `Ollama(url, model)`, `Gemini(key, model)`) creates the photo readers of a user; `Deps.ServerTime` learns Telegram's time; `Deps.Settings` (`*config.Store`), `Deps.CheckDatabase`, `Deps.SaveToken`, `Deps.Restart` serve ⚙️ Settings → 🧰 More → 🛠 For technicians; `Deps.Assistant`, `Deps.Items`, `Deps.Chats` (`ChatFactory`: the assistant's models) and `Deps.Changes` serve the assistant, the lists and the changelog; `Deps.Updates` (`UpdateChecker`: `*update.Checker`) finds the latest release (ℹ️ About); `Deps.Devices` (`*devices.Hub`), `Deps.WiFi`, `Deps.Schedules` and `Deps.Broker` (`BrokerAdmin`, the bundled broker's admin of `app`) serve 📡 Devices; `Deps.LastUpdate` / `LastUpdate() int64` hand the Telegram offset from run to run |
 | `journal` | `Record(ctx, domain.JournalRepository, domain.JournalEntry)`; `NewPruner(domain.JournalRepository, *domain.ServerTime, *slog.Logger) *Pruner`; `Run(ctx) error` |
 
 `main` reads the settings file (`config.Open`, `-settings`,
@@ -749,6 +751,8 @@ In the table, 🛠 is ⚙️ Settings → 🧰 More → 🛠 For technicians.
 | `log_level` | `info` | 🛠 → 📝 |
 | `menu_sent`, `menu_labels` | noted by the bot | — (the main menu sent last: a build whose menu differs sends every active person the new reply keyboard once, naming the new buttons; Telegram keeps a keyboard until the bot sends another) |
 | `changes_seen`, `change_builds` | noted by the bot | — (the newest changelog entry the people were told about, and the release build each entry first ran in: §14) |
+| `update_check` | `false` | ℹ️ About → 🔎 (the superuser; no restart) |
+| `update_told_entry` | noted by the bot | — (the newest changelog entry of a newer release the owner was told about: §14) |
 
 A missing file is a bot nobody has set up; a file that does not parse or
 holds a wrong value (a duration without a unit, a port out of range, an
@@ -831,6 +835,7 @@ repository is a no-op, a failure is logged).
 | `device` | `inverter_added`, `inverter_removed`, `inverter_enabled`, `inverter_disabled`, `inverter_moved` | service Inverters | name, address, protocol, rated power; `from` / `to` of a moved one |
 | `device` | `device_added`, `device_removed`, `device_key_renewed`, `device_registered`, `device_online`, `device_offline`, `device_action`, `device_checked`, `device_notified`, `device_rejected` | `devices.Hub` (§18) | `device` (its id) always; a manifest's `name`, `fw` and counts; an action's `action`, `params`, `req` and `ok` / `text` / `ms` or `error`; a check's `req`, `ok` / `text` / `ms` or `error`; a notification's `id`, `text`; a refused message's `kind`, `why` (at most once an hour per device and kind); `schedule` on an action a schedule sent |
 | `device` | `device_schedule_added`, `device_schedule_changed`, `device_schedule_removed`, `device_schedule_paused`, `device_schedule_resumed`, `device_schedule_missed`, `device_schedule_skipped` | `devices.Schedules` (§18) | `schedule` (its id), `device`, `action`; when: `kind`, `spec`, `params`, `conditions`; a pause's `why`; a skip's `due`, `condition` and `now` (its value then, "" not known); a miss's `due` and `why` (`bot_down`, `offline`, `broker`, `clock`, `unknown`, or why a command checked a moment before was refused: `not_allowed`, `action_gone`, `params`, `error`) |
+| `bot` | `update_available` | telegram (updates.go) | `build` (the newer release), `current`, `entries` (how many new), `url`, `told` (how many people) |
 | `people` | `invite_created`, `invite_revoked`, `member_joined`, `member_role`, `member_blocked`, `member_unblocked`, `member_removed` | service Home (members.go) | `invite_id`, `role` and `expires_at`; the `member_id`, `name`, `role` (`from` / `to`), `again` for a member who came back |
 
 Every entry names who caused it (`actor_id`, from the context of the request:
@@ -1082,6 +1087,24 @@ build tells nothing, and a send that fails for want of a connection leaves
 the news to the next start. The assistant's `about_bot` tool (§16) reads
 the same book: the build that runs and the entries in the language of the
 question.
+
+**New releases** (`internal/update`, `internal/telegram/updates.go`) are
+looked for only when the superuser turns it on in ℹ️ About (🔎 Look for new
+versions; `config.Config.UpdateCheck`, off by default, no restart), and only
+by a release build: a local one has no number to compare. Two minutes after
+a start, then once a day, and at once when turned on, the bot asks
+`api.github.com` for the latest release of the repository the build came
+from (`buildinfo.Repository`, stamped by CI; a fork looks at its own) and
+reads the `changelog.json` of that tag from `raw.githubusercontent.com`:
+nothing about the home goes with either. A release with a higher number
+whose changelog has entries newer than this build's (and than
+`config.Config.UpdateToldEntry`) is told to the superuser once, those
+entries in their language, with links to the release and to the Update
+section of `docs/INSTALL.md`, and journaled (`bot` / `update_available`).
+A newer release without such entries (documents only) is not told; ℹ️ About
+names any newer build to everybody, and to the superuser when the bot last
+looked and what it found. A send that fails for want of a connection leaves
+it to the next look.
 
 **Writing an entry.** A change people notice gets one: the next id, the
 day, one to three short points in English, Ukrainian and Russian, no build
