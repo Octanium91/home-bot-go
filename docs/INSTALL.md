@@ -20,8 +20,14 @@ and the rest of the set-up happens in Telegram.
   (amd64) or arm64 (e.g. a Raspberry Pi 4/5 with a 64-bit system). The bot
   needs little: about 20 MB of memory for itself and about 100 MB for
   PostgreSQL, and well under 1 GB of disk.
-* For Docker Compose: Docker Engine with the Compose plugin
-  (`docker compose version` prints a version).
+* Linux. The images and binaries are for linux/386, amd64 and arm64; there
+  is no 32-bit ARM build (a Raspberry Pi needs a 64-bit system). Docker
+  Desktop on Windows or macOS runs the bot, but without host networking,
+  so it cannot search the network for inverters and Wi-Fi devices by
+  broadcast.
+* For Docker Compose: Docker Engine with the Compose plugin **2.24 or
+  newer** (`docker compose version`); the compose file and the override
+  below use features of that version.
 * Optional:
   * an inverter in the same network: Deye through its Solarman Wi-Fi logger,
     or Modbus TCP;
@@ -53,6 +59,12 @@ From the sources instead: in a checkout of the repository the same
   container. With the defaults the bot finds the database by itself. With
   others, the web panel asks once for the connection string:
   `postgres://<user>:<password>@db:5432/<db>?sslmode=disable`.
+  Choose them **before the first start**: PostgreSQL creates the user and
+  the database once, in an empty `pgdata` volume, and a later change in
+  `.env` does not reach it (change the password inside the database with
+  `ALTER USER`, then give the bot the new connection string in 🛠 For
+  technicians → 🗄 Database). The default password is safe only because
+  the database port is published on `127.0.0.1`; change it anyway.
 * `HOMEBOT_WEB_PORT`: the port of the web panel, 8080 by default.
 * `MQTT_PORT`: the port devices reach the MQTT broker on, 1883 by default.
 * `POSTGRES_HOST_PORT`: the port the database is published on, on
@@ -84,7 +96,8 @@ panel asks for it`.
    curl "http://<the machine's IP>:8080/api/token?token=<the token>"
    ```
 
-   Add `&web=off` to switch the panel off afterwards. The answer names your
+   The token then stays in the shell's history: clear it (`history -d`),
+   or prefer the page. Add `&web=off` to switch the panel off afterwards. The answer names your
    bot: `{"ok": true, "bot": "my_home_bot", …}`.
 3. In Telegram, send `/start` to your bot. The first person to write becomes
    the owner of the home. Four short steps follow, mostly buttons:
@@ -93,21 +106,49 @@ panel asks for it`.
 4. Invite the people of the home: 👥 People in the menu. Everybody else
    needs such an invitation; the bot is private.
 
+Do steps 2 and 3 **right away**, one after the other: until the token is
+saved anybody in the home network can give the panel one, and the first
+person to write to the bot owns the home. If somebody else got there first
+on a fresh install, start over: `docker compose down -v` (it deletes the
+volumes, the database included), `docker compose up -d`.
+
+### First steps in the bot
+
+The wizard asks only what the reminders need. Afterwards, as the owner:
+
+* **The time zone of the home**: /settings → 🕒 (the button shows the
+  zone, next to the language). A new home starts in
+  `Europe/Kyiv`; the zone new homes start in is 🛠 For technicians → 🕐.
+  Reminders, digests, quiet nights and schedules follow the home's zone.
+* **The city**: /settings → 🧰 More → 🏠 Change the address. The wizard does
+  not ask; without a city there is no weather in the digests, no city
+  events, and no schedules at sunrise or sunset.
+* **The inverter**, if the wizard did not find it: set the network to
+  search, 🛠 For technicians → 🌐 Networks (for example `192.168.1.0/24`),
+  then `/rescan`; or see host networking below.
+* **Photos** (📷 Photos) and **the assistant** (🧰 More → 🤖 Assistant), if
+  wanted: see Ollama below.
+* **The digests** are each person's own: /settings → 🌅 Morning digest and
+  🌙 Evening digest.
+
 The token is given **once**. Later it is changed in the bot: /settings → 🧰
 More → 🛠 For technicians → 🔑 Bot token. The panel takes another token
 only while Telegram refuses the stored one, for example after `/revoke` in
 @BotFather. Then it opens even if it was switched off, or the bot could
 never come back.
 
-### Inverter discovery: host networking (Linux)
+### Host networking (Linux): inverter and device discovery
 
 The bot finds inverters on the network by itself. Over TCP that works in
 Docker's usual network once the bot knows which network to search: /settings
 → 🧰 More → 🛠 For technicians → 🌐 Networks, for example `192.168.1.0/24`.
 
-A Solarman Wi-Fi logger also answers a UDP broadcast, which does not cross
-Docker's bridge. To use it, run the bot in the host's network. Put a
-`docker-compose.override.yml` next to `docker-compose.yml`:
+Broadcasts do not cross Docker's bridge, and two searches need them: a
+Solarman Wi-Fi logger answering a UDP broadcast, and **the search for Wi-Fi
+devices** (Tuya, Xiaomi, Shelly, Tasmota, Yeelight, Sonoff, Matter; without
+host networking only ✏️ By address works). To use them, run the bot in the
+host's network. Put a `docker-compose.override.yml` next to
+`docker-compose.yml`:
 
 ```yaml
 services:
@@ -119,14 +160,26 @@ services:
 `ports: !reset []` drops the published port: the panel listens on port 8080
 of the host itself. With host networking the name `db` does not resolve, so
 at the first start the panel asks for the database. Give it
-`postgres://homebot:homebot@127.0.0.1:5432/homebot?sslmode=disable`, with
-the `POSTGRES_HOST_PORT` of `.env` instead of 5432 if you changed it.
+`postgres://<POSTGRES_USER>:<POSTGRES_PASSWORD>@127.0.0.1:<POSTGRES_HOST_PORT>/<POSTGRES_DB>?sslmode=disable`
+with the values of `.env` (by default
+`postgres://homebot:homebot@127.0.0.1:5432/homebot?sslmode=disable`).
+
+A firewall on the host must let in what the searches answer with: UDP
+48899 (Solarman), 6666, 6667 and 7000 (Tuya), 54321 (Xiaomi), 1982
+(Yeelight) and 5353 (mDNS: Shelly, Sonoff, Matter), and TCP 1883 (MQTT)
+for devices of your own.
 
 ### Reading photos: Ollama
 
 In the bot: /settings → 🧰 More → 📷 Photos. By default the bot asks the
 Ollama of the Docker host, `http://host.docker.internal:11434`, for the
-model `qwen2.5vl`.
+model `qwen2.5vl`. Download it once on the Ollama machine:
+
+```bash
+ollama pull qwen2.5vl
+```
+
+The address and the model are changed in 📷 Photos → 🛠 For specialists.
 
 * On Linux, Ollama listens on `127.0.0.1` only, while the container comes
   through the Docker bridge. Start Ollama with `OLLAMA_HOST=0.0.0.0`
@@ -134,7 +187,17 @@ model `qwen2.5vl`.
   `Environment="OLLAMA_HOST=0.0.0.0"`), or give the bot the LAN IP of the
   host.
 * With host networking, give `http://127.0.0.1:11434`.
-* Instead of, or after, Ollama: a Gemini API key, in the same menu.
+* Instead of, or after, Ollama: a Gemini API key
+  ([aistudio.google.com/apikey](https://aistudio.google.com/apikey)), in
+  the same menu.
+
+**The assistant** (🧰 More → 🤖 Assistant) uses the photo reader's
+Ollama or Google key. It starts set to **Google**: switch it to the home
+server to keep the questions at home. A local model must support tool
+calling and fit an 8k context (`OLLAMA_CONTEXT_LENGTH=8192`); with no model
+chosen it takes the photo model. **Voice messages** are always heard by
+Gemini, so they need the Google key whichever model answers. A free Google
+key allows a few requests a minute and a limited number a day.
 
 ### Devices: MQTT
 
@@ -155,26 +218,33 @@ are yours to make ([DEVICES.md](https://github.com/Octanium91/home-bot-go/blob/m
 
 ### Update
 
-Unpack the archive of a newer build over the folder. Your `.env` and the
-volumes stay. Then:
+The compose file of a release names its own build (`build-N`), so
+`docker compose pull` alone finds nothing new: first unpack the archive of
+a newer build over the folder. Your `.env`, `docker-compose.override.yml`
+and the volumes stay. Then:
 
 ```bash
 docker compose pull
 docker compose up -d
 ```
 
-The database is migrated by the bot at start.
+From the sources: `git pull`, then `docker compose up -d --build`.
+
+The database is migrated by the bot at start; `/changes` tells what is
+new.
 
 An install of an early build had `TELEGRAM_BOT_TOKEN` in `.env`: the bot
 takes it over into the database at the first start, then the line can go.
 
 ### Back up
 
-The bot keeps everything in volumes named after the folder (`home-bot`):
+The bot keeps everything in volumes named after the project, which is the
+folder's name (`home-bot` for the release archive, `home-bot-go` for a
+checkout of the repository):
 
-* `home-bot_pgdata`: the database;
-* `home-bot_botdata`: `settings.json`, `secret.key` and `telegram.token`.
-* `home-bot_mqttdata` and `home-bot_mqttadmin`: the logins of the MQTT
+* `<project>_pgdata`: the database;
+* `<project>_botdata`: `settings.json`, `secret.key` and `telegram.token`;
+* `<project>_mqttdata` and `<project>_mqttadmin`: the logins of the MQTT
   broker and its admin's password (without them, turn the devices on again
   and give every device 🔑 New key).
 
@@ -184,24 +254,57 @@ that file works, but needs the token again (the panel asks for it), the
 Gemini key again (📷 Photos), and the devices new keys and the broker again
 (📡 Devices).
 
+Run in the folder of `docker-compose.yml`, with the bot running:
+
 ```bash
-docker compose exec -T db pg_dump -U homebot homebot | gzip > homebot-$(date +%F).sql.gz
-docker run --rm -v home-bot_botdata:/data:ro -v "$PWD":/backup alpine:3.25 \
-  tar czf /backup/botdata-$(date +%F).tgz -C /data .
-for v in mqttdata mqttadmin; do
-  docker run --rm -v home-bot_$v:/data:ro -v "$PWD":/backup alpine:3.25 \
+set -a; . ./.env; set +a
+P=$(docker compose config | sed -n 's/^name: //p')   # the project name
+docker compose exec -T db pg_dump -U "${POSTGRES_USER:-homebot}" "${POSTGRES_DB:-homebot}" \
+  | gzip > homebot-$(date +%F).sql.gz
+for v in botdata mqttdata mqttadmin; do
+  docker run --rm -v "${P}_$v":/data:ro -v "$PWD":/backup alpine:3.25 \
     tar czf /backup/$v-$(date +%F).tgz -C /data .
 done
 ```
+
+### Restore
+
+Into a fresh install (the same `.env`, nothing started yet), with the
+backup files in the folder; `D` is the date in their names:
+
+```bash
+set -a; . ./.env; set +a
+D=2026-01-31
+docker compose create                   # the containers and the volumes, nothing started
+docker compose start db
+P=$(docker compose config | sed -n 's/^name: //p')
+sleep 10                                # the database starts
+gunzip -c homebot-$D.sql.gz \
+  | docker compose exec -T db psql -q -U "${POSTGRES_USER:-homebot}" "${POSTGRES_DB:-homebot}" >/dev/null
+for v in botdata mqttdata mqttadmin; do
+  docker run --rm -v "${P}_$v":/data -v "$PWD":/backup alpine:3.25 \
+    tar xzf /backup/$v-$D.tgz -C /data
+done
+docker compose up -d
+```
+
+Restore into an empty database only: the bot migrates the database at its
+first start, and a dump restored over that fails. To move the bot to
+another machine, back up on the old one and restore on the new one.
 
 ## 2. The binary
 
 ### Install
 
 Download the file of your machine from the release (`uname -m`: `x86_64`
-is amd64, `aarch64` is arm64, `i686` is 386):
+is amd64, `aarch64` is arm64, `i686` is 386) with `SHA256SUMS`, and check
+it:
 
 ```bash
+TAG=$(curl -fsS https://api.github.com/repos/Octanium91/home-bot-go/releases/latest | grep -o '"tag_name": *"[^"]*"' | cut -d'"' -f4)
+curl -fLO "https://github.com/Octanium91/home-bot-go/releases/download/$TAG/homebot-linux-amd64"
+curl -fLO "https://github.com/Octanium91/home-bot-go/releases/download/$TAG/SHA256SUMS"
+sha256sum --ignore-missing -c SHA256SUMS
 sudo install -m 755 homebot-linux-amd64 /usr/local/bin/homebot
 homebot -version
 sudo useradd --system --create-home --home-dir /var/lib/homebot homebot
@@ -263,6 +366,10 @@ Flags:
 The bundled MQTT broker comes with Docker Compose only. For devices, run a
 broker of your own (Mosquitto) and set it in /devices → 🔌 Broker → ✏️ Own
 broker ([DEVICES.md](https://github.com/Octanium91/home-bot-go/blob/main/docs/DEVICES.md) §10).
+
+To restore, create the user and an empty database as above, load the dump
+with `gunzip -c homebot-<date>.sql.gz | psql -h 127.0.0.1 -U homebot homebot`, put the
+settings folder back, then start the service.
 
 Outside Docker there is no `host.docker.internal`. Give the bot the Ollama
 address `http://127.0.0.1:11434` in /settings → 🧰 More → 📷 Photos.

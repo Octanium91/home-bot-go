@@ -100,9 +100,9 @@ questions in plain words.
 
 ## Quick start
 
-You need a Linux machine in the home network with Docker and the Compose
-plugin, and a bot token from [@BotFather](https://t.me/BotFather)
-(`/newbot`).
+You need a Linux machine in the home network (x86, x64 or 64-bit ARM) with
+Docker and the Compose plugin 2.24 or newer, and a bot token from
+[@BotFather](https://t.me/BotFather) (`/newbot`).
 
 ```bash
 # the docker compose archive of the latest release (homebot-build-N-docker-compose.zip)
@@ -122,6 +122,12 @@ docker compose up -d
    home (the currency, rent or not), the meters, the inverter.
 3. Invite the rest of the household: 👥 People.
 
+Do steps 1 and 2 right after the start: the first person to write to the
+bot owns the home. Then set the home's time zone (/settings → 🕒, it starts
+in `Europe/Kyiv`) and the city (/settings → 🧰 More → 🏠, for the weather
+and sunrise schedules); [docs/INSTALL.md](docs/INSTALL.md#first-steps-in-the-bot)
+lists the rest.
+
 [docs/INSTALL.md](docs/INSTALL.md) is the whole guide: Docker Compose or the
 bare binary with systemd, host networking for inverter discovery, Ollama,
 devices, updates, backups, and what to do when something does not work.
@@ -135,7 +141,7 @@ devices, updates, backups, and what to do when something does not work.
 | [docs/DEVICES.md](docs/DEVICES.md) | firmware authors: the MQTT protocol, with a Raspberry Pi example and notes for ESP8266 and Arduino boards |
 | [examples/esp32-gate](examples/esp32-gate) | a complete ESP32 sketch (a gate opener) |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | developers: packages, the database schema, the dialogues, every subsystem |
-| [docs/LOADTEST.md](docs/LOADTEST.md) | developers: the load test (22 inverters, ~500 devices) and its results |
+| [docs/LOADTEST.md](docs/LOADTEST.md) | developers: the load test (22 inverters, about 480 devices) and its results |
 | [SECURITY.md](SECURITY.md) | reporting a vulnerability, running the bot safely |
 | [internal/changelog/changelog.json](internal/changelog/changelog.json) | what each build brought (also `/changes` in the bot) |
 
