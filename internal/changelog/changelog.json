@@ -1,5 +1,20 @@
 [
   {
+    "id": 30,
+    "date": "2026-12-08",
+    "lines": {
+      "en": [
+        "🔧 Under the hood: the network library golang.org/x/net 0.63 (HTTP/2 fixes)."
+      ],
+      "uk": [
+        "🔧 Під капотом: мережева бібліотека golang.org/x/net 0.63 (виправлення HTTP/2)."
+      ],
+      "ru": [
+        "🔧 Под капотом: сетевая библиотека golang.org/x/net 0.63 (исправления HTTP/2)."
+      ]
+    }
+  },
+  {
     "id": 29,
     "date": "2026-12-08",
     "lines": {
