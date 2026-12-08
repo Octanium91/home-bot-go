@@ -54,6 +54,7 @@ From the sources instead: in a checkout of the repository the same
   others, the web panel asks once for the connection string:
   `postgres://<user>:<password>@db:5432/<db>?sslmode=disable`.
 * `HOMEBOT_WEB_PORT`: the port of the web panel, 8080 by default.
+* `MQTT_PORT`: the port devices reach the MQTT broker on, 1883 by default.
 * `POSTGRES_HOST_PORT`: the port the database is published on, on
   `127.0.0.1` of the host only. Change it if a PostgreSQL of the host already
   uses 5432.
@@ -138,7 +139,8 @@ model `qwen2.5vl`.
 ### Devices: MQTT
 
 The bot talks to devices of the home (an ESP board, a Raspberry Pi) through
-an MQTT broker; the protocol is in [DEVICES.md](DEVICES.md). The compose
+an MQTT broker; the protocol is in [DEVICES.md](https://github.com/Octanium91/home-bot-go/blob/main/docs/DEVICES.md); stock
+Wi-Fi plugs, switches and lamps are in [WIFI_DEVICES.md](https://github.com/Octanium91/home-bot-go/blob/main/docs/WIFI_DEVICES.md). The compose
 file runs a Mosquitto broker (the `mqtt` service) that lets nobody in until
 the owner turns the devices on in the bot: `/devices` → ▶️ Turn on devices.
 Nothing to do on the server: at its first start the broker makes the
@@ -149,7 +151,7 @@ this machine (`MQTT_PORT` in `.env`). With host networking the bot finds the
 broker on `127.0.0.1:MQTT_PORT` by itself.
 
 A broker of your own works too: 🔌 Broker → ✏️ Own broker, then the logins
-are yours to make (DEVICES.md §10).
+are yours to make ([DEVICES.md](https://github.com/Octanium91/home-bot-go/blob/main/docs/DEVICES.md) §10).
 
 ### Update
 
@@ -163,9 +165,12 @@ docker compose up -d
 
 The database is migrated by the bot at start.
 
+An install of an early build had `TELEGRAM_BOT_TOKEN` in `.env`: the bot
+takes it over into the database at the first start, then the line can go.
+
 ### Back up
 
-The bot keeps everything in two volumes, named after the folder (`home-bot`):
+The bot keeps everything in volumes named after the folder (`home-bot`):
 
 * `home-bot_pgdata`: the database;
 * `home-bot_botdata`: `settings.json`, `secret.key` and `telegram.token`.
@@ -173,7 +178,7 @@ The bot keeps everything in two volumes, named after the folder (`home-bot`):
   broker and its admin's password (without them, turn the devices on again
   and give every device 🔑 New key).
 
-Back up **both, together**. The Telegram token and the Gemini key are
+Back up the database and `botdata` **together**. The Telegram token and the Gemini key are
 encrypted in the database with `secret.key`. A database restored without
 that file works, but needs the token again (the panel asks for it), the
 Gemini key again (📷 Photos), and the devices new keys and the broker again
@@ -183,6 +188,10 @@ Gemini key again (📷 Photos), and the devices new keys and the broker again
 docker compose exec -T db pg_dump -U homebot homebot | gzip > homebot-$(date +%F).sql.gz
 docker run --rm -v home-bot_botdata:/data:ro -v "$PWD":/backup alpine:3.25 \
   tar czf /backup/botdata-$(date +%F).tgz -C /data .
+for v in mqttdata mqttadmin; do
+  docker run --rm -v home-bot_$v:/data:ro -v "$PWD":/backup alpine:3.25 \
+    tar czf /backup/$v-$(date +%F).tgz -C /data .
+done
 ```
 
 ## 2. The binary
@@ -250,6 +259,10 @@ Flags:
 * `-web-addr <address>`: where the web panel listens: `:8080`, `9090` or
   `127.0.0.1:8080`. The default is `:8080`.
 * `-version`: print the build and exit.
+
+The bundled MQTT broker comes with Docker Compose only. For devices, run a
+broker of your own (Mosquitto) and set it in /devices → 🔌 Broker → ✏️ Own
+broker ([DEVICES.md](https://github.com/Octanium91/home-bot-go/blob/main/docs/DEVICES.md) §10).
 
 Outside Docker there is no `host.docker.internal`. Give the bot the Ollama
 address `http://127.0.0.1:11434` in /settings → 🧰 More → 📷 Photos.

@@ -10,9 +10,10 @@
 // ArduinoJson by Benoit Blanchon (7.x). HMAC-SHA256 (the Hash library) and
 // base64 (mbedtls) come with the ESP32 core.
 //
-// In the bot: /devices -> Add, send the id (DEVICE_ID below). It answers
+// In the bot: /devices -> Add -> Own device (MQTT), send the id (DEVICE_ID below). It answers
 // with the device key and, with the bundled broker, the MQTT password: put
-// both below. The broker is the server of the bot, port 1883.
+// both below. The broker is the server of the bot, port 1883
+// (MQTT_PORT in its .env if changed).
 
 #include <WiFi.h>
 #include <PubSubClient.h>

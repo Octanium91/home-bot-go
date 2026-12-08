@@ -2,7 +2,7 @@
 #
 # Policy: every image in this file MUST be an Alpine image.
 #   - postgres:18.7-alpine   (database)
-#   - golang:1.27.1-alpine   (build stage, see Dockerfile)
+#   - golang:1.27.4-alpine   (build stage, see Dockerfile)
 #   - alpine:3.25            (runtime stage, see Dockerfile)
 #   - eclipse-mosquitto:2.1.4-alpine (the MQTT broker of the devices)
 #
@@ -65,7 +65,7 @@ services:
     # The web panel: the set-up (the Telegram token) and how the bot is
     # doing, also when there is no internet. The bot answers the home network
     # only (private addresses); it can be switched off in the bot (/settings
-    # -> Bot -> Web panel), or the ports mapping removed. HOMEBOT_WEB_PORT in
+    # -> More -> For technicians -> Web panel), or the ports mapping removed. HOMEBOT_WEB_PORT in
     # .env is its port, in the container and on the host alike, so it holds
     # with network_mode: host too.
     command: ["-web-addr", ":${HOMEBOT_WEB_PORT:-8080}"]
@@ -83,12 +83,12 @@ services:
       # default), and Ollama binds 127.0.0.1 only by default, so on Linux
       # start it with OLLAMA_HOST=0.0.0.0 (systemd: `systemctl edit ollama`
       # -> Environment="OLLAMA_HOST=0.0.0.0") or give the bot the host's LAN
-      # IP in /settings -> Photo recognition; otherwise every photo fails with
+      # IP in /settings -> More -> Photos; otherwise every photo fails with
       # "connection refused".
       - "host.docker.internal:host-gateway"
     # --- LAN access for inverter discovery ---------------------------------
     # In the default bridge network the bot can TCP-scan your LAN once its
-    # networks are set (/settings -> Bot -> Networks, e.g. 192.168.1.0/24).
+    # networks are set (/settings -> More -> For technicians -> Networks, e.g. 192.168.1.0/24).
     # UDP broadcast discovery of Solarman loggers only works with host
     # networking. On Linux you can enable it by uncommenting the next line;
     # then give the bot (in the web panel, port 8080 of the host itself: the

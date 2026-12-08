@@ -91,9 +91,9 @@ func (p *Pruner) Run(ctx context.Context) error {
 
 // prune runs one round, only with a wall clock that agrees with Telegram's
 // time: pruning deletes by the clock, and one that ran ahead would take the
-// whole history with it (it did 17 months ahead, for hours, on 2026-10-07;
-// a guard of the clock against itself takes such a step for the time once
-// it holds). Without Telegram's time (no answer lately) the round waits for
+// whole history with it (a clock months ahead for hours would; a guard
+// of the clock against itself takes such a step for the time once it
+// holds). Without Telegram's time (no answer lately) the round waits for
 // the next one. A checked clock also deletes what a jump dated in the future
 // (domain.JournalRepository.Prune).
 func (p *Pruner) prune(ctx context.Context) {
