@@ -534,7 +534,7 @@
   "bot.me.digest_no_city": "🌤 The weather needs the city of the home: the owner sets it in ⚙️ Settings → 🧰 More → 🏠 Change the address.",
   "bot.me.part.holidays": "🎉 Holidays today (AI)",
   "bot.cmd.lists": "Plans, notes and shopping",
-  "bot.cmd.devices": "Devices of the home (MQTT)",
+  "bot.cmd.devices": "Devices of the home: MQTT and Wi-Fi",
   "bot.menu.lists": "📝 Lists",
   "bot.help.line.lists": "📝 Lists — plans with a date (guests, birthdays), notes and the shopping list; the digest reminds of them",
   "bot.me.part.plans": "📅 Plans of the day",

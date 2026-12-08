@@ -123,7 +123,7 @@
   "devices.sch_why_not_allowed": "its author may no longer use this action",
   "devices.sch_btn_all": "⏰ Schedules ({{.Count}})",
   "devices.sch_title_all": "⏰ Schedules of the home",
-  "devices.sch_one_day": "At least one day stays on; for a single run press 📅 Once.",
+  "devices.sch_one_day": "At least one day stays on; for a single run press 1️⃣ Once.",
   "devices.sch_now_yours": "Saved: it runs on your behalf now",
   "devices.sch_prompt_once": "Type the day and the time, e.g. 12.12 07:30 or tomorrow 7:30 (just 7:30: today, or tomorrow if it has passed).",
   "devices.sch_why_clock": "the bot's clock was not confirmed",

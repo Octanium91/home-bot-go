@@ -1,5 +1,20 @@
 [
   {
+    "id": 29,
+    "date": "2026-12-08",
+    "lines": {
+      "en": [
+        "📡 /devices in the command menu now says it covers Wi-Fi devices too, and the hint of a schedule's days names the 1️⃣ Once button as it is."
+      ],
+      "uk": [
+        "📡 /devices у меню команд тепер каже, що там і Wi-Fi пристрої, а підказка про дні розкладу називає кнопку 1️⃣ Один раз так, як вона виглядає."
+      ],
+      "ru": [
+        "📡 /devices в меню команд теперь говорит, что там и Wi-Fi устройства, а подсказка о днях расписания называет кнопку 1️⃣ Один раз так, как она выглядит."
+      ]
+    }
+  },
+  {
     "id": 28,
     "date": "2026-12-07",
     "lines": {
