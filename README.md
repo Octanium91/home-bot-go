@@ -129,6 +129,10 @@ in `Europe/Kyiv`) and the city (/settings → 🧰 More → 🏠, for the weathe
 and sunrise schedules); [docs/INSTALL.md](docs/INSTALL.md#first-steps-in-the-bot)
 lists the rest.
 
+The compose file of the archive pulls the released image. The
+`docker-compose.yml` in the repository builds the image from the sources
+instead: it is for development.
+
 [docs/INSTALL.md](docs/INSTALL.md) is the whole guide: Docker Compose or the
 bare binary with systemd, host networking for inverter discovery, Ollama,
 devices, updates, backups, and what to do when something does not work.
@@ -214,13 +218,16 @@ The database, the photos and the settings stay on your machine. The bot
 talks to:
 
 * **Telegram** (api.telegram.org): the chats, as any Telegram bot.
-* **Open-Meteo**, for the digests' weather: only the city's name, never the
-  address.
+* **Open-Meteo**, only once the home has a city: its name, never the
+  address, for the weather of the digests and the weather and sunrise or
+  sunset that device schedules check (the weather at most once an hour).
+  Without a city nothing goes there. The bot cannot clear a city once set
+  yet, so leave it unset if you want none of this.
 * **Google Gemini**, only if you give it an API key: the photos it is asked
   to read, the assistant's questions with the data each needs, voice
   messages, and the city for its events. The assistant starts set to
-  Google: switch it to the home server (🧰 More → 🤖 Assistant) to keep the
-  questions at home. With Ollama on your own machine and no key, nothing
+  Google, but without a key it does not answer and sends nothing: switch it
+  to the home server (🧰 More → 🤖 Assistant) to keep the questions at home. With Ollama on your own machine and no key, nothing
   goes to Google.
 * **Devices** on the home network over their local protocols; no vendor
   cloud controls them. Only when a Xiaomi device is added, the bot fetches
