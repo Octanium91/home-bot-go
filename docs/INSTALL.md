@@ -243,9 +243,9 @@ docker compose up -d
 From the sources: `git pull`, then `docker compose up -d --build`.
 
 The database is migrated by the bot at start; `/changes` tells what is
-new. To hear of a new release without watching the releases page, turn on
-ℹ️ About → 🔎 Look for new versions (the owner): once a day the bot asks
-GitHub and tells you what a newer build brings.
+new. You need not watch the releases page: once a day the bot asks GitHub
+for the latest release and tells the owner what a newer build brings (turn
+it off in ℹ️ About → 🔕 Stop looking for new versions).
 
 An install of an early build had `TELEGRAM_BOT_TOKEN` in `.env`: the bot
 takes it over into the database at the first start, then the line can go.

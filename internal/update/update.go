@@ -2,7 +2,7 @@
 // release of the repository the running build came from (a fork's release
 // pipeline stamps its own, buildinfo.Repository) and the changelog of that
 // release, so the owner can be told what a new build brings in their
-// language. It asks only when the owner turned it on (internal/telegram,
+// language. It asks unless the owner turned it off (internal/telegram,
 // ℹ️ About): two requests, to api.github.com and raw.githubusercontent.com,
 // with nothing about the home in them.
 package update
