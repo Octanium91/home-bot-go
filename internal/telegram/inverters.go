@@ -75,6 +75,7 @@ var alertGroups = []struct {
 	{"overload", []domain.EventType{domain.EventOverheat, domain.EventFullLoad}},
 	{"link", []domain.EventType{domain.EventOffline, domain.EventOnline}},
 	{"generator", []domain.EventType{domain.EventGeneratorStarted}},
+	{"voltage", []domain.EventType{domain.EventGridVoltage, domain.EventGridVoltageNormal}},
 }
 
 // inverterMenu renders what a household sets of one inverter: what it is
@@ -93,7 +94,7 @@ func (b *Bot) inverterMenu(ctx context.Context, c *call, inv *domain.Inverter) (
 	on, all := 0, len(domain.AllEvents)
 	if alerts, err := b.deps.Inverters.Alerts(ctx, c.home.ID, inv.ID); err == nil {
 		for _, e := range domain.AllEvents {
-			if v, ok := alerts[e]; !ok || v {
+			if v, ok := alerts[e]; (!ok && e.OnByDefault()) || v {
 				on++
 			}
 		}
@@ -400,7 +401,7 @@ func (b *Bot) alertGroupRows(lang domain.Language, alerts map[domain.EventType]b
 	for _, g := range alertGroups {
 		on := 0
 		for _, e := range g.events {
-			if v, ok := alerts[e]; !ok || v {
+			if v, ok := alerts[e]; (!ok && e.OnByDefault()) || v {
 				on++
 			}
 		}

@@ -53,8 +53,8 @@ func TestInvertersAddDiscovered(t *testing.T) {
 			t.Fatalf("Alerts: %v", err)
 		}
 		for _, e := range domain.AllEvents {
-			if !alerts[e] {
-				t.Errorf("alert %s must default to enabled", e)
+			if alerts[e] != e.OnByDefault() {
+				t.Errorf("alert %s = %v, want its default %v", e, alerts[e], e.OnByDefault())
 			}
 		}
 	})

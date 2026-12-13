@@ -218,3 +218,24 @@ func TestLivelyYieldsToTipAndJoke(t *testing.T) {
 		t.Errorf("lively evening with nothing:\n%s", text)
 	}
 }
+
+func TestDigestVoltageLine(t *testing.T) {
+	f, _, _ := digestFixture(t)
+	s := f.sched
+	v := func(x float64) *float64 { return &x }
+	r := &domain.User{ID: 9, Language: domain.LangUK, Role: domain.RoleObserver, DigestParts: []domain.DigestPart{domain.DigestYesterday}}
+	day := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	facts := func(d *domain.InverterDay) digestFacts {
+		return digestFacts{now: day, day: day, yesterday: []inverterDay{{name: "Deye", day: d, totalInverter: 1}}}
+	}
+	text := s.digestText(r, facts(&domain.InverterDay{Outages: 2, OffGridMinutes: 120, LongestOutageMinutes: 70,
+		GridVoltageMin: v(184.4), GridVoltageMax: v(235.6), VoltageEpisodes: 2}), personLists{}, nil, morningDigest)
+	if !strings.Contains(text, "\n🔌 Напруга мережі вчора: 184–236 В (норма 207–253 В), поза нормою 2 рази") {
+		t.Errorf("no voltage line:\n%s", text)
+	}
+	// A day within the norm says nothing of it.
+	text = s.digestText(r, facts(&domain.InverterDay{GridVoltageMin: v(212), GridVoltageMax: v(236)}), personLists{}, nil, morningDigest)
+	if strings.Contains(text, "🔌") {
+		t.Errorf("a voltage line for a day within the norm:\n%s", text)
+	}
+}

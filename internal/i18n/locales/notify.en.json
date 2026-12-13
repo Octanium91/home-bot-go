@@ -60,6 +60,8 @@
   "notify.digest.yesterday_all": "💡 Yesterday the power was on all day",
   "notify.digest.yesterday": "💡 Yesterday: power {{.On}} h, without power {{.Off}} h · outages: {{.Outages}}, the longest {{.Longest}}",
   "notify.digest.lowest": ", the battery went down to {{.Charge}}%",
+  "notify.digest.voltage": "🔌 The grid voltage yesterday: {{.Min}}–{{.Max}} V (the norm is 207–253 V)",
+  "notify.digest.voltage_episodes": {"one": ", out of the norm {{.Count}} time", "other": ", out of the norm {{.Count}} times"},
   "notify.digest.now_on": "⚡ Now the power is on, battery {{.Charge}}%",
   "notify.digest.now_off": "🔦 Now no power since {{.Since}}, battery {{.Charge}}%",
   "notify.digest.now_off_unknown": "🔦 Now no power, battery {{.Charge}}%",

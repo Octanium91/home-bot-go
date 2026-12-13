@@ -46,6 +46,16 @@ const (
 	detailOffMinutes = "off_minutes"
 	detailError      = "error"
 	detailErrors     = "consecutive_errors"
+	// The voltage of the grid (grid_voltage, grid_voltage_normal; the last
+	// one before the grid was lost in grid_lost): the sample, the last one
+	// within the norm, "low" or "high", the extremes of the episode, and
+	// whether it is journaled only.
+	detailVoltage = "voltage_v"
+	detailBefore  = "before_v"
+	detailKind    = "kind"
+	detailVMin    = "min_v"
+	detailVMax    = "max_v"
+	detailQuiet   = "quiet"
 )
 
 // Evaluate feeds one successful telemetry sample through the telemetry FSM.
@@ -108,11 +118,17 @@ func Evaluate(prev *domain.InverterState, inv *domain.Inverter, t *domain.Teleme
 	// --- Grid -------------------------------------------------------------
 	gridPresent := t.GridPresent
 	if emit && next.GridPresent && !gridPresent {
-		fire(domain.EventGridLost, map[string]any{
+		details := map[string]any{
 			detailSOC:    t.BatterySOC,
 			detailLoadW:  t.LoadPowerW,
 			detailPowerW: t.BatteryPowerW,
-		})
+		}
+		// The voltage just before: a sag the inverter left the grid for
+		// shows here.
+		if prev != nil && prev.Last != nil && prev.Last.GridVoltage > 0 {
+			details[detailVoltage] = round1(prev.Last.GridVoltage)
+		}
+		fire(domain.EventGridLost, details)
 	}
 	if emit && !next.GridPresent && gridPresent {
 		details := map[string]any{
@@ -126,7 +142,14 @@ func Evaluate(prev *domain.InverterState, inv *domain.Inverter, t *domain.Teleme
 		}
 		fire(domain.EventGridRestored, details)
 	}
+	if gridPresent && (!next.GridPresent || next.GridBackAt == nil) {
+		back := now
+		next.GridBackAt = &back
+	}
 	next.GridPresent = gridPresent
+	for _, ev := range evaluateVoltage(next, t, now, cfg, emit) {
+		fire(ev.Type, ev.Details)
+	}
 
 	// --- On battery -------------------------------------------------------
 	onBattery := !gridPresent && t.BatteryPowerW < dischargeThresholdW
@@ -609,6 +632,10 @@ func cloneState(prev *domain.InverterState, inverterID int64) *domain.InverterSt
 	cp.OffGridSince = cloneTime(prev.OffGridSince)
 	cp.DrainOverSince = cloneTime(prev.DrainOverSince)
 	cp.ChargingSince = cloneTime(prev.ChargingSince)
+	cp.GridBackAt = cloneTime(prev.GridBackAt)
+	cp.VoltageSince = cloneTime(prev.VoltageSince)
+	cp.VoltageCalmSince = cloneTime(prev.VoltageCalmSince)
+	cp.VoltageToldAt = cloneTime(prev.VoltageToldAt)
 	if prev.DrainWindow != nil {
 		cp.DrainWindow = append(make([]domain.DrainSample, 0, len(prev.DrainWindow)), prev.DrainWindow...)
 	}
@@ -704,3 +731,101 @@ func acceptEnergy(base map[domain.EnergyCounter]domain.CounterBase, readings map
 	}
 	return accepted, next
 }
+
+// evaluateVoltage follows the voltage of the grid on st (already the next
+// state, with the grid of this sample), returning the events to fire (their
+// type and details only). Without the grid there is no voltage to judge:
+// an episode going on ends without a word (the outage is told), and the
+// first MonitorConfig.VoltageSettle after the grid came back is not judged.
+// An episode opens on two samples in a row out of the norm, or one beyond
+// it by VoltageFar, and ends once the voltage stayed within the norm minus
+// VoltageHysteresis for VoltageCalm. One opening within VoltageAlertEvery
+// of the last told one is quiet: journaled only, and so is its end.
+func evaluateVoltage(st *domain.InverterState, t *domain.Telemetry, now time.Time, cfg domain.MonitorConfig, emit bool) []domain.InverterEvent {
+	v := t.GridVoltage
+	if !t.GridPresent || v <= 0 {
+		st.VoltageOutCount = 0
+		st.VoltageOut, st.VoltageSince, st.VoltageCalmSince = false, nil, nil
+		st.VoltageMin, st.VoltageMax = 0, 0
+		if !t.GridPresent {
+			st.GridBackAt = nil
+		}
+		return nil
+	}
+	if st.MinuteVoltageMin == 0 || v < st.MinuteVoltageMin {
+		st.MinuteVoltageMin = v
+	}
+	if v > st.MinuteVoltageMax {
+		st.MinuteVoltageMax = v
+	}
+	if st.GridBackAt != nil && now.Sub(*st.GridBackAt) < cfg.VoltageSettle {
+		return nil
+	}
+	low, high := v < cfg.VoltageLow, v > cfg.VoltageHigh
+	var events []domain.InverterEvent
+	if !st.VoltageOut {
+		if !low && !high {
+			st.VoltageOutCount = 0
+			st.VoltageMin, st.VoltageMax = 0, 0
+			st.VoltageBefore = round1(v)
+			return nil
+		}
+		st.VoltageOutCount++
+		// The extremes count from the first sample out of the norm.
+		if st.VoltageOutCount == 1 {
+			st.VoltageMin, st.VoltageMax = v, v
+		} else {
+			st.VoltageMin, st.VoltageMax = math.Min(st.VoltageMin, v), math.Max(st.VoltageMax, v)
+		}
+		far := v < cfg.VoltageLow-cfg.VoltageFar || v > cfg.VoltageHigh+cfg.VoltageFar
+		if (st.VoltageOutCount < 2 && !far) || !emit {
+			// The first sample after a start opens nothing (as no edge
+			// event comes from it); the next one may.
+			return nil
+		}
+		since := now
+		st.VoltageOut, st.VoltageSince, st.VoltageCalmSince = true, &since, nil
+		st.VoltageQuiet = st.VoltageToldAt != nil && now.Sub(*st.VoltageToldAt) < cfg.VoltageAlertEvery
+		if !st.VoltageQuiet {
+			st.VoltageToldAt = &since
+		}
+		kind := "low"
+		if high {
+			kind = "high"
+		}
+		details := map[string]any{detailVoltage: round1(v), detailKind: kind, detailQuiet: st.VoltageQuiet}
+		if st.VoltageBefore > 0 {
+			details[detailBefore] = st.VoltageBefore
+		}
+		return append(events, domain.InverterEvent{Type: domain.EventGridVoltage, Details: details})
+	}
+	calm := v >= cfg.VoltageLow+cfg.VoltageHysteresis && v <= cfg.VoltageHigh-cfg.VoltageHysteresis
+	if !calm {
+		// The extremes of the episode are of its samples not calm yet.
+		st.VoltageMin, st.VoltageMax = math.Min(st.VoltageMin, v), math.Max(st.VoltageMax, v)
+		st.VoltageCalmSince = nil
+		return nil
+	}
+	if st.VoltageCalmSince == nil {
+		at := now
+		st.VoltageCalmSince = &at
+	}
+	if now.Sub(*st.VoltageCalmSince) < cfg.VoltageCalm {
+		return nil
+	}
+	details := map[string]any{
+		detailVoltage: round1(v),
+		detailVMin:    round1(st.VoltageMin),
+		detailVMax:    round1(st.VoltageMax),
+		detailMinutes: int(st.VoltageCalmSince.Sub(*st.VoltageSince) / time.Minute),
+		detailSince:   st.VoltageSince.Format(time.RFC3339),
+		detailQuiet:   st.VoltageQuiet,
+	}
+	st.VoltageOut, st.VoltageSince, st.VoltageCalmSince, st.VoltageOutCount = false, nil, nil, 0
+	st.VoltageMin, st.VoltageMax = 0, 0
+	st.VoltageBefore = round1(v)
+	return append(events, domain.InverterEvent{Type: domain.EventGridVoltageNormal, Details: details})
+}
+
+// round1 rounds a voltage to 0.1 V.
+func round1(v float64) float64 { return math.Round(v*10) / 10 }

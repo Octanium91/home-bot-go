@@ -60,6 +60,8 @@
   "notify.digest.yesterday_all": "💡 Вчера свет был весь день",
   "notify.digest.yesterday": "💡 Вчера: свет {{.On}} ч, без света {{.Off}} ч · отключений: {{.Outages}}, самое долгое {{.Longest}}",
   "notify.digest.lowest": ", батарея садилась до {{.Charge}}%",
+  "notify.digest.voltage": "🔌 Напряжение сети вчера: {{.Min}}–{{.Max}} В (норма 207–253 В)",
+  "notify.digest.voltage_episodes": {"one": ", вне нормы {{.Count}} раз", "few": ", вне нормы {{.Count}} раза", "many": ", вне нормы {{.Count}} раз", "other": ", вне нормы {{.Count}} раза"},
   "notify.digest.now_on": "⚡ Сейчас свет есть, батарея {{.Charge}}%",
   "notify.digest.now_off": "🔦 Сейчас света нет с {{.Since}}, батарея {{.Charge}}%",
   "notify.digest.now_off_unknown": "🔦 Сейчас света нет, батарея {{.Charge}}%",

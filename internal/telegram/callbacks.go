@@ -86,6 +86,7 @@ func (b *Bot) registerCallbacks() {
 
 	// Shared prefixes built by the scheduler / monitor (package domain).
 	b.callbacks.add(domain.CBInverterStatus, b.cbInverterStatus, permAll, false)
+	b.callbacks.add(cbVoltage, b.cbVoltageReport, permAll, false)
 	b.callbacks.add(domain.CBRentPaid, b.cbRentPaid, permRecord, false)
 	b.callbacks.add(domain.CBRentLater, b.cbRentLater, permRecord, false)
 	b.callbacks.add(domain.CBMeterEnter, b.cbMeterEnter, permRecord, false)

@@ -394,6 +394,8 @@ func (p *poller) handleEvents(ctx context.Context, events []domain.InverterEvent
 		switch {
 		case solar && solarRoutine(ev, st):
 			// Journaled only: a solar station's every day.
+		case quietVoltage(ev):
+			// Journaled only: another episode soon after one told.
 		case ev.Type == domain.EventSolarFound && p.inv.ModeOrAuto() != domain.ModeAuto:
 			// Panels found: news only to the auto mode, which turns to them.
 		case ev.Type == domain.EventGridLost && i+1 < len(events) && events[i+1].Type == domain.EventOnBattery:
@@ -429,6 +431,11 @@ func (p *poller) maybeHistory(ctx context.Context, now time.Time) {
 		at := now
 		p.state.LastHistoryAt = &at
 		last = cloneTelemetry(p.state.Last)
+		if last != nil {
+			// The extremes of every sample since the row before.
+			last.GridVoltageMin, last.GridVoltageMax = p.state.MinuteVoltageMin, p.state.MinuteVoltageMax
+		}
+		p.state.MinuteVoltageMin, p.state.MinuteVoltageMax = 0, 0
 	}
 	p.mu.Unlock()
 	if last == nil {
@@ -558,4 +565,14 @@ func sanitizeState(st *domain.InverterState, now time.Time) {
 			delete(st.Counters, c)
 		}
 	}
+}
+
+// quietVoltage reports whether ev is a voltage episode (or its end) to be
+// journaled only (evaluateVoltage: soon after one told).
+func quietVoltage(ev *domain.InverterEvent) bool {
+	if ev.Type != domain.EventGridVoltage && ev.Type != domain.EventGridVoltageNormal {
+		return false
+	}
+	q, _ := ev.Details[detailQuiet].(bool)
+	return q
 }

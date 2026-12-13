@@ -40,8 +40,8 @@ INSERT INTO inverter_telemetry (inverter_id, taken_at, battery_soc, battery_powe
                                 load_power_w, pv_power_w, gen_power_w, temp_c, grid_present,
                                 grid_voltage_v, grid_frequency_hz, battery_voltage_v, battery_temp_c, inverter_power_w,
                                 grid_import_kwh, grid_export_kwh, load_kwh, pv_kwh,
-                                battery_charge_kwh, battery_discharge_kwh)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+                                battery_charge_kwh, battery_discharge_kwh, grid_voltage_min_v, grid_voltage_max_v)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
 ON CONFLICT (inverter_id, taken_at) DO NOTHING`
 
 	// sqlRollUpDay folds the history rows of [$2, $3) and the outages of the
@@ -61,9 +61,11 @@ WITH day_rows AS (
      WHERE inverter_id = $1 AND taken_at >= $2 AND taken_at < $3
 ), agg AS (
     SELECT count(*)::int AS samples,
-           min(grid_voltage_v)    FILTER (WHERE grid_present AND grid_voltage_v > 0)    AS gv_min,
+           -- The extremes of every sample of a minute when the row has
+           -- them (migration 00025), its last sample otherwise.
+           min(COALESCE(grid_voltage_min_v, CASE WHEN grid_present AND grid_voltage_v > 0 THEN grid_voltage_v END)) AS gv_min,
            avg(grid_voltage_v)    FILTER (WHERE grid_present AND grid_voltage_v > 0)    AS gv_avg,
-           max(grid_voltage_v)    FILTER (WHERE grid_present AND grid_voltage_v > 0)    AS gv_max,
+           max(COALESCE(grid_voltage_max_v, CASE WHEN grid_present AND grid_voltage_v > 0 THEN grid_voltage_v END)) AS gv_max,
            min(grid_frequency_hz) FILTER (WHERE grid_present AND grid_frequency_hz > 0) AS gf_min,
            max(grid_frequency_hz) FILTER (WHERE grid_present AND grid_frequency_hz > 0) AS gf_max,
            min(battery_voltage_v) FILTER (WHERE battery_voltage_v > 0)                  AS bv_min,
@@ -124,6 +126,11 @@ WITH day_rows AS (
            max(EXTRACT(EPOCH FROM ended - began)) FILTER (WHERE began >= $2) AS longest_secs
       FROM lost
      WHERE began < $3 AND ended > $2
+), voltage AS (
+    SELECT count(*)::int AS episodes
+      FROM event_log
+     WHERE inverter_id = $1 AND category = 'inverter' AND type = 'grid_voltage'
+       AND occurred_at >= $2 AND occurred_at < $3 AND occurred_at <= $5
 )
 INSERT INTO inverter_days (inverter_id, day, samples,
        grid_import_kwh, grid_export_kwh, load_kwh, pv_kwh, battery_charge_kwh, battery_discharge_kwh,
@@ -131,7 +138,7 @@ INSERT INTO inverter_days (inverter_id, day, samples,
        battery_charge_total_kwh, battery_discharge_total_kwh,
        outages, off_grid_minutes, longest_outage_minutes,
        grid_voltage_min, grid_voltage_avg, grid_voltage_max, grid_frequency_min, grid_frequency_max,
-       battery_voltage_min, battery_voltage_max, battery_temp_min, battery_temp_max, updated_at)
+       battery_voltage_min, battery_voltage_max, battery_temp_min, battery_temp_max, voltage_episodes, updated_at)
 SELECT $1, $4::date, a.samples,
        CASE WHEN a.gi_last IS NOT NULL THEN round((GREATEST(a.gi_first - COALESCE(p.grid_import_total_kwh, a.gi_first), 0) + g.gi)::numeric, 1)::float8 END,
        CASE WHEN a.ge_last IS NOT NULL THEN round((GREATEST(a.ge_first - COALESCE(p.grid_export_total_kwh, a.ge_first), 0) + g.ge)::numeric, 1)::float8 END,
@@ -143,9 +150,10 @@ SELECT $1, $4::date, a.samples,
        COALESCE(a.ld_last, p.load_total_kwh), COALESCE(a.pv_last, p.pv_total_kwh),
        COALESCE(a.bc_last, p.battery_charge_total_kwh), COALESCE(a.bd_last, p.battery_discharge_total_kwh),
        o.outages, round(o.off_secs / 60)::int, round(o.longest_secs / 60)::int,
-       a.gv_min, a.gv_avg, a.gv_max, a.gf_min, a.gf_max, a.bv_min, a.bv_max, a.bt_min, a.bt_max, $5
+       a.gv_min, a.gv_avg, a.gv_max, a.gf_min, a.gf_max, a.bv_min, a.bv_max, a.bt_min, a.bt_max, v.episodes, $5
   FROM agg a
  CROSS JOIN off_grid o
+ CROSS JOIN voltage v
  CROSS JOIN grown g
   LEFT JOIN prev p ON TRUE
  WHERE a.samples > 0
@@ -165,6 +173,7 @@ ON CONFLICT (inverter_id, day) DO UPDATE SET
        grid_frequency_min = EXCLUDED.grid_frequency_min, grid_frequency_max = EXCLUDED.grid_frequency_max,
        battery_voltage_min = EXCLUDED.battery_voltage_min, battery_voltage_max = EXCLUDED.battery_voltage_max,
        battery_temp_min = EXCLUDED.battery_temp_min, battery_temp_max = EXCLUDED.battery_temp_max,
+       voltage_episodes = EXCLUDED.voltage_episodes,
        updated_at = EXCLUDED.updated_at`
 
 	// sqlGridOutages lists the outages that began in [$2, $3) as sqlRollUpDay
@@ -205,7 +214,7 @@ SELECT inverter_id, day, samples,
        battery_charge_total_kwh, battery_discharge_total_kwh,
        outages, off_grid_minutes, COALESCE(longest_outage_minutes, 0),
        grid_voltage_min, grid_voltage_avg, grid_voltage_max, grid_frequency_min, grid_frequency_max,
-       battery_voltage_min, battery_voltage_max, battery_temp_min, battery_temp_max, updated_at
+       battery_voltage_min, battery_voltage_max, battery_temp_min, battery_temp_max, voltage_episodes, updated_at
   FROM inverter_days
  WHERE inverter_id = $1 AND day BETWEEN $2::date AND $3::date
  ORDER BY day`
@@ -284,6 +293,7 @@ func (r *InverterStates) SaveTelemetry(ctx context.Context, inverterID int64, t 
 			args = append(args, nil)
 		}
 	}
+	args = append(args, positiveOrNil(t.GridVoltageMin), positiveOrNil(t.GridVoltageMax))
 	if _, err := r.pool.Exec(ctx, sqlTelemetryInsert, args...); err != nil {
 		return wrapErr("save inverter telemetry", err)
 	}
@@ -347,7 +357,7 @@ func scanInverterDay(row rowScanner) (*domain.InverterDay, error) {
 		&totals[0], &totals[1], &totals[2], &totals[3], &totals[4], &totals[5],
 		&d.Outages, &d.OffGridMinutes, &d.LongestOutageMinutes,
 		&d.GridVoltageMin, &d.GridVoltageAvg, &d.GridVoltageMax, &d.GridFrequencyMin, &d.GridFrequencyMax,
-		&d.BatteryVoltageMin, &d.BatteryVoltageMax, &d.BatteryTempMin, &d.BatteryTempMax, &d.UpdatedAt)
+		&d.BatteryVoltageMin, &d.BatteryVoltageMax, &d.BatteryTempMin, &d.BatteryTempMax, &d.VoltageEpisodes, &d.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -365,4 +375,12 @@ func counterMap(vals [6]*float64) map[domain.EnergyCounter]float64 {
 		}
 	}
 	return out
+}
+
+// positiveOrNil stores 0 (unknown) as NULL.
+func positiveOrNil(v float64) any {
+	if v > 0 {
+		return v
+	}
+	return nil
 }

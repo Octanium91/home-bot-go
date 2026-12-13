@@ -52,8 +52,10 @@ questions in plain words.
   found on the home network by itself. Alerts: the
   grid lost and back, on battery, battery low, fast drain with the time
   left, charging, full, overheat, full load, the generator, the sun, the
-  inverter offline. Each person picks all, the important ones or none, and
-  quiet nights.
+  inverter offline, and (off by default) the grid voltage out of the norm.
+  Each person picks all, the important ones or none, and quiet nights. A
+  voltage report of the last two weeks, to show whoever sets the inverter
+  up.
 * **🏠 Home.** The power and how long it has been out, the battery and how
   long it lasts, the load; the rent, the utilities and the readings for
   those who see the money.

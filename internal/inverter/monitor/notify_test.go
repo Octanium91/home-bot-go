@@ -122,6 +122,9 @@ func TestAlertText_EveryEventEveryLanguage(t *testing.T) {
 	for _, e := range domain.AllEvents {
 		for _, lang := range domain.Languages {
 			id := "inverter.alert." + string(e)
+			if e == domain.EventGridVoltage {
+				id += "_low" // and _high, by the details
+			}
 			if !tr.Has(lang, id) {
 				t.Errorf("%s: missing %s", lang, id)
 				continue

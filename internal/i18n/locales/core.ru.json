@@ -44,6 +44,8 @@
   "event.overheat": "Перегрев инвертора",
   "event.grid_lost": "Пропал свет",
   "event.grid_restored": "Свет вернулся",
+  "event.grid_voltage": "Напряжение сети вне нормы",
+  "event.grid_voltage_normal": "Напряжение сети снова в норме",
   "event.on_battery": "Дом перешёл на батарею",
   "event.battery_low": "Батарея почти села",
   "event.battery_drain": "На сколько хватит батареи",

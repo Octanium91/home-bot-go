@@ -137,8 +137,13 @@ type Telemetry struct {
 	BatteryVoltage float64 `json:"battery_voltage"`
 	BatteryTempC   float64 `json:"battery_temp_c"`
 
-	GridPresent     bool    `json:"grid_present"`
-	GridVoltage     float64 `json:"grid_voltage"`
+	GridPresent bool    `json:"grid_present"`
+	GridVoltage float64 `json:"grid_voltage"`
+	// GridVoltageMin and GridVoltageMax are set on a history row only: the
+	// extremes of the grid's voltage over every sample since the row before
+	// (InverterState.MinuteVoltageMin/Max); 0 when unknown.
+	GridVoltageMin  float64 `json:"-"`
+	GridVoltageMax  float64 `json:"-"`
 	GridFrequencyHz float64 `json:"grid_frequency_hz,omitempty"`
 	GridPowerW      int     `json:"grid_power_w"`
 
@@ -204,10 +209,13 @@ type InverterDay struct {
 	// The grid's voltage and frequency while it was there and the battery's
 	// voltage and temperature; nil when the history had none.
 	GridVoltageMin, GridVoltageAvg, GridVoltageMax *float64
-	GridFrequencyMin, GridFrequencyMax             *float64
-	BatteryVoltageMin, BatteryVoltageMax           *float64
-	BatteryTempMin, BatteryTempMax                 *float64
-	UpdatedAt                                      time.Time
+	// VoltageEpisodes is how many times the voltage left the norm that day
+	// (the grid_voltage events of the journal).
+	VoltageEpisodes                      int
+	GridFrequencyMin, GridFrequencyMax   *float64
+	BatteryVoltageMin, BatteryVoltageMax *float64
+	BatteryTempMin, BatteryTempMax       *float64
+	UpdatedAt                            time.Time
 }
 
 // GridOutage is one time without the grid, read from the journal the way

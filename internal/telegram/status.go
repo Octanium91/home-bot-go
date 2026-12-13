@@ -317,7 +317,7 @@ func (b *Bot) statusKeyboard(lang domain.Language, inverterID int64, configure b
 	if configure {
 		buttons = append(buttons, btn(b.t(lang, "bot.status.btn_settings"), cbInv+"menu:"+id))
 	}
-	return keyboard(buttons)
+	return keyboard(buttons, row(b.voltageButton(lang, id)))
 }
 
 // alertHead returns the trigger line of an alert notification when the

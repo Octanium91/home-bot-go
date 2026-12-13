@@ -13,6 +13,15 @@ const (
 	EventGridLost EventType = "grid_lost"
 	// EventGridRestored: mains supply came back.
 	EventGridRestored EventType = "grid_restored"
+	// EventGridVoltage: the grid's voltage left the norm
+	// (MonitorConfig.VoltageLow..VoltageHigh) on two samples in a row, or
+	// once far out of it; the details tell "low" or "high". Off by default
+	// (EventType.OnByDefault).
+	EventGridVoltage EventType = "grid_voltage"
+	// EventGridVoltageNormal: the voltage stayed back in the norm for
+	// MonitorConfig.VoltageCalm after it; the details tell how long it was
+	// out and how far it went.
+	EventGridVoltageNormal EventType = "grid_voltage_normal"
 	// EventOnBattery: the load is now served from the battery.
 	EventOnBattery EventType = "on_battery"
 	// EventBatteryLow: SOC dropped below Inverter.BatteryLowPct.
@@ -66,6 +75,8 @@ var AllEvents = []EventType{
 	EventOverheat,
 	EventGridLost,
 	EventGridRestored,
+	EventGridVoltage,
+	EventGridVoltageNormal,
 	EventOnBattery,
 	EventBatteryLow,
 	EventBatteryDrain,
@@ -89,12 +100,21 @@ func (e EventType) Valid() bool {
 	return false
 }
 
-// DefaultAlertSettings returns the toggle map used for a new inverter: every
-// alert enabled.
+// offByDefault are the alerts a home turns on itself: the voltage of the
+// grid, which matters to some homes only and on a weak line would come
+// every evening.
+var offByDefault = map[EventType]bool{EventGridVoltage: true, EventGridVoltageNormal: true}
+
+// OnByDefault reports whether the alert is on until the home switches it
+// (a toggle without a stored row).
+func (e EventType) OnByDefault() bool { return !offByDefault[e] }
+
+// DefaultAlertSettings returns the toggle map used for a new inverter:
+// every alert enabled except those off by default (EventType.OnByDefault).
 func DefaultAlertSettings() map[EventType]bool {
 	m := make(map[EventType]bool, len(AllEvents))
 	for _, e := range AllEvents {
-		m[e] = true
+		m[e] = e.OnByDefault()
 	}
 	return m
 }
@@ -186,6 +206,32 @@ type InverterState struct {
 	Cycle         BatteryCycle `json:"cycle,omitempty"`
 	ChargingSince *time.Time   `json:"charging_since,omitempty"`
 
+	// The voltage of the grid (MonitorConfig.Voltage*). GridBackAt is when
+	// the grid came back (its first minute is not judged: the voltage
+	// settles). VoltageOutCount counts the samples out of the norm in a row
+	// before an episode opens; VoltageOut is an episode going on, since
+	// VoltageSince, with the extremes VoltageMin / VoltageMax, and
+	// VoltageCalmSince when the voltage came back within the norm (minus
+	// the hysteresis). VoltageBefore is the last voltage within the norm,
+	// for the alert. VoltageToldAt is when the last episode that was
+	// not quiet opened: another within MonitorConfig.VoltageAlertEvery is
+	// journaled only (VoltageQuiet), and so is its end.
+	GridBackAt       *time.Time `json:"grid_back_at,omitempty"`
+	VoltageOutCount  int        `json:"voltage_out_count,omitempty"`
+	VoltageOut       bool       `json:"voltage_out,omitempty"`
+	VoltageSince     *time.Time `json:"voltage_since,omitempty"`
+	VoltageMin       float64    `json:"voltage_min,omitempty"`
+	VoltageMax       float64    `json:"voltage_max,omitempty"`
+	VoltageCalmSince *time.Time `json:"voltage_calm_since,omitempty"`
+	VoltageBefore    float64    `json:"voltage_before,omitempty"`
+	VoltageToldAt    *time.Time `json:"voltage_told_at,omitempty"`
+	VoltageQuiet     bool       `json:"voltage_quiet,omitempty"`
+	// MinuteVoltageMin and MinuteVoltageMax are the extremes of the grid's
+	// voltage since the last history row (all the samples of the minute, not
+	// only the one written); the row takes them and they start anew.
+	MinuteVoltageMin float64 `json:"minute_voltage_min,omitempty"`
+	MinuteVoltageMax float64 `json:"minute_voltage_max,omitempty"`
+
 	// LastHistoryAt is when the last down-sampled telemetry row was written.
 	LastHistoryAt *time.Time `json:"last_history_at,omitempty"`
 
@@ -276,6 +322,20 @@ type MonitorConfig struct {
 	OfflineAlertAfter time.Duration
 	// HistoryInterval is the down-sampling interval for inverter_telemetry rows.
 	HistoryInterval time.Duration
+	// VoltageLow and VoltageHigh bound the norm of the grid's voltage, V
+	// (230 V ± 10 %, EN 50160); VoltageFar is how far beyond them one
+	// sample opens an episode at once (otherwise two in a row do).
+	// VoltageHysteresis is how far within the norm it must come back,
+	// VoltageCalm for how long, before the episode ends. VoltageSettle is
+	// how long after the grid came back the voltage is not judged.
+	// VoltageAlertEvery is the least time between two episodes told.
+	VoltageLow        float64
+	VoltageHigh       float64
+	VoltageFar        float64
+	VoltageHysteresis float64
+	VoltageCalm       time.Duration
+	VoltageSettle     time.Duration
+	VoltageAlertEvery time.Duration
 }
 
 // DefaultMonitorConfig returns sensible defaults.
@@ -298,6 +358,13 @@ func DefaultMonitorConfig() MonitorConfig {
 		OfflineAfterErrors:      3,
 		OfflineAlertAfter:       5 * time.Minute,
 		HistoryInterval:         time.Minute,
+		VoltageLow:              207,
+		VoltageHigh:             253,
+		VoltageFar:              12,
+		VoltageHysteresis:       3,
+		VoltageCalm:             2 * time.Minute,
+		VoltageSettle:           30 * time.Second,
+		VoltageAlertEvery:       30 * time.Minute,
 	}
 }
 
@@ -354,6 +421,27 @@ func (c MonitorConfig) WithDefaults() MonitorConfig {
 	}
 	if c.HistoryInterval <= 0 {
 		c.HistoryInterval = d.HistoryInterval
+	}
+	if c.VoltageLow <= 0 {
+		c.VoltageLow = d.VoltageLow
+	}
+	if c.VoltageHigh <= 0 {
+		c.VoltageHigh = d.VoltageHigh
+	}
+	if c.VoltageFar <= 0 {
+		c.VoltageFar = d.VoltageFar
+	}
+	if c.VoltageHysteresis <= 0 {
+		c.VoltageHysteresis = d.VoltageHysteresis
+	}
+	if c.VoltageCalm <= 0 {
+		c.VoltageCalm = d.VoltageCalm
+	}
+	if c.VoltageSettle <= 0 {
+		c.VoltageSettle = d.VoltageSettle
+	}
+	if c.VoltageAlertEvery <= 0 {
+		c.VoltageAlertEvery = d.VoltageAlertEvery
 	}
 	return c
 }
