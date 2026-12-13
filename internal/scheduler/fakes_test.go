@@ -52,6 +52,9 @@ func (f *fakeUsers) SetEvening(context.Context, int64, bool, int, []domain.Diges
 	return errNotImplemented
 }
 func (f *fakeUsers) SetNewsOff(context.Context, int64, bool) error { return errNotImplemented }
+func (f *fakeUsers) SetDigestStyle(context.Context, int64, domain.DigestStyle) error {
+	return errNotImplemented
+}
 func (f *fakeUsers) SetDigest(context.Context, int64, bool, int, []domain.DigestPart) error {
 	return errNotImplemented
 }
@@ -412,7 +415,7 @@ func notifyTranslator(t *testing.T) *i18n.Translator {
 	mfs := fstest.MapFS{}
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || !strings.HasPrefix(name, "notify.") || !strings.HasSuffix(name, ".json") {
+		if e.IsDir() || !(strings.HasPrefix(name, "notify.") || strings.HasPrefix(name, "lively.")) || !strings.HasSuffix(name, ".json") {
 			continue
 		}
 		data, err := os.ReadFile(filepath.Join(dir, name))

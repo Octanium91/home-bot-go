@@ -64,7 +64,9 @@ questions in plain words.
   of the city, the power yesterday and now, what is due, the plans and the
   shopping; with the assistant's model also a tip for the day, the
   holidays, a fact or a joke, and in the evening the events of the city
-  (found with Google search, so Gemini only).
+  (found with Google search, so Gemini only). Calm by default; the lively
+  style greets you differently every day, with a word about the weather,
+  and costs no extra model requests.
 * **🤖 The assistant** (optional). Questions in your own words, typed or by
   voice: the power, outages, the battery, energy by day and week, the event
   journal, payments and readings (for those who see the money), what is new

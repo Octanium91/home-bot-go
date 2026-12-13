@@ -233,6 +233,17 @@ func (r *memUsers) SetEvening(_ context.Context, id int64, on bool, hour int, pa
 	return nil
 }
 
+func (r *memUsers) SetDigestStyle(_ context.Context, id int64, style domain.DigestStyle) error {
+	r.db.mu.Lock()
+	defer r.db.mu.Unlock()
+	u, ok := r.db.users[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	u.DigestStyle = style
+	return nil
+}
+
 func (r *memUsers) SetNewsOff(_ context.Context, id int64, off bool) error {
 	r.db.mu.Lock()
 	defer r.db.mu.Unlock()

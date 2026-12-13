@@ -52,6 +52,9 @@ type User struct {
 	EveningEnabled bool
 	EveningHour    int
 	EveningParts   []DigestPart
+	// DigestStyle is how both digests talk: calm (the default; "" is
+	// calm) or lively.
+	DigestStyle DigestStyle
 	// NewsOff: the person is not told what a new build brought.
 	NewsOff   bool
 	CreatedAt time.Time
@@ -197,6 +200,24 @@ const (
 	DefaultDigestHour  = 10
 	DefaultEveningHour = 21
 )
+
+// DigestStyle is how a person's digests talk.
+type DigestStyle string
+
+const (
+	// DigestCalm: the plain lines.
+	DigestCalm DigestStyle = "calm"
+	// DigestLively: a greeting that changes every day, a remark on the
+	// weather, a wish at the end, and a warmer tip and joke; the facts stay
+	// as they are.
+	DigestLively DigestStyle = "lively"
+)
+
+// Valid reports whether s is a known style.
+func (s DigestStyle) Valid() bool { return s == DigestCalm || s == DigestLively }
+
+// Lively reports whether the digests are lively ("" is calm).
+func (s DigestStyle) Lively() bool { return s == DigestLively }
 
 // DigestPart is a part of the morning digest.
 type DigestPart string

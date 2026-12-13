@@ -331,13 +331,28 @@ func (s *Scheduler) digestText(r *domain.User, f digestFacts, l personLists, wri
 			lines = nil
 		}
 	}
+	said := map[domain.DigestPart]bool{}
 	say := func(p domain.DigestPart) {
 		if text := strings.TrimSpace(written[p]); text != "" && k.has(r, p) {
 			lines = append(lines, t("notify.digest."+string(p), map[string]any{"Text": text}))
+			said[p] = true
 		}
 	}
-	lines = append(lines, t(area+"title", map[string]any{
-		"Weekday": t("notify.weekday_" + strconv.Itoa(int(f.day.Weekday()))), "Date": s.formatDate(lang, f.day)}))
+	// The lively style (lively.go): its lines, one of a pool a day.
+	lively := r.DigestStyle.Lively()
+	vary := func(morning, evening string) string {
+		pool := morning
+		if k.evening() {
+			pool = evening
+		}
+		return s.lively(lang, pool, f.day, r.ID)
+	}
+	day := map[string]any{"Weekday": t("notify.weekday_" + strconv.Itoa(int(f.day.Weekday()))), "Date": s.formatDate(lang, f.day)}
+	if hello := vary(poolHelloMorning, poolHelloEvening); lively && hello != "" {
+		lines = append(lines, hello, t(area+"day", day))
+	} else {
+		lines = append(lines, t(area+"title", day))
+	}
 	block()
 
 	if w := f.forecast; w != nil && k.has(r, domain.DigestWeather) {
@@ -348,6 +363,14 @@ func (s *Scheduler) digestText(r *domain.User, f digestFacts, l personLists, wri
 		}))
 	}
 	say(domain.DigestTip)
+	if w := f.forecast; lively && w != nil && k.has(r, domain.DigestWeather) && !said[domain.DigestTip] {
+		// A remark on the weather when no tip speaks of it already.
+		if mood := weatherMood(w); mood != "" {
+			if line := s.lively(lang, poolWeather+mood, f.day, r.ID); line != "" {
+				lines = append(lines, line)
+			}
+		}
+	}
 	block()
 
 	if k.has(r, domain.DigestPlans) && len(l.plans) > 0 {
@@ -397,7 +420,11 @@ func (s *Scheduler) digestText(r *domain.User, f digestFacts, l personLists, wri
 		span := 24 * 60
 		off := min(d.OffGridMinutes, span)
 		if d.Outages == 0 && off == 0 {
-			lines = append(lines, prefix+t("notify.digest.yesterday_all"))
+			line := t("notify.digest.yesterday_all")
+			if v := s.lively(lang, poolPowerAllDay, f.day, r.ID); lively && v != "" {
+				line = v
+			}
+			lines = append(lines, prefix+line)
 			continue
 		}
 		line := prefix + t("notify.digest.yesterday", map[string]any{
@@ -437,8 +464,18 @@ func (s *Scheduler) digestText(r *domain.User, f digestFacts, l personLists, wri
 	block()
 	say(domain.DigestFun)
 	block()
-	if len(blocks) == 1 {
-		blocks = append(blocks, []string{t(area + "nothing")})
+	switch {
+	case len(blocks) == 1:
+		nothing := t(area + "nothing")
+		if v := vary(poolNothingMorning, poolNothingEvening); lively && v != "" {
+			nothing = v
+		}
+		blocks = append(blocks, []string{nothing})
+	case lively && !said[domain.DigestFun]:
+		// A wish at the end, unless a joke ends the digest already.
+		if bye := vary(poolByeMorning, poolByeEvening); bye != "" {
+			blocks = append(blocks, []string{bye})
+		}
 	}
 	out := make([]string, len(blocks))
 	for i, b := range blocks {

@@ -103,6 +103,19 @@ func (h *Home) SetNewsOff(ctx context.Context, user *domain.User, off bool) erro
 	return nil
 }
 
+// SetDigestStyle sets how the digests of user talk, the morning one and
+// the evening one.
+func (h *Home) SetDigestStyle(ctx context.Context, user *domain.User, style domain.DigestStyle) error {
+	if !style.Valid() {
+		return invalid(ReasonDigestPart)
+	}
+	if err := h.repos.Users.SetDigestStyle(ctx, user.ID, style); err != nil {
+		return fmt.Errorf("set the digest style of user %d: %w", user.ID, err)
+	}
+	user.DigestStyle = style
+	return nil
+}
+
 // SetDigest switches the morning digest of user and sets its hour (0..23)
 // and parts: each person of the home chooses their own.
 func (h *Home) SetDigest(ctx context.Context, user *domain.User, enabled bool, hour int, parts []domain.DigestPart) error {

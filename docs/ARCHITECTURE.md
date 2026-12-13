@@ -77,7 +77,7 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 
 | Table | Purpose |
 |-------|---------|
-| `users` | Telegram user, chat id, language, time zone, `onboarded` flag; the people of the home (§13): `role` (`superuser`, `admin`, `observer`), `home_id` (the superuser whose home a member belongs to, NULL for the superuser), Telegram `name` / `username`, `blocked`, `removed_at` (the row of a removed member stays), `invited_by`; the inverter alerts the person wants (`alerts`: `all`, `important`, `none`) and `quiet_night` (migration 00011) ; the morning digest (`digest_enabled`, `digest_hour` 0..23, default 10, `digest_parts` TEXT[], migration 00016, §5.1) ; the evening digest (`evening_enabled`, `evening_hour` default 21, `evening_parts`, migration 00018) ; `news_off`: not told what a new build brought (migration 00019, §14) |
+| `users` | Telegram user, chat id, language, time zone, `onboarded` flag; the people of the home (§13): `role` (`superuser`, `admin`, `observer`), `home_id` (the superuser whose home a member belongs to, NULL for the superuser), Telegram `name` / `username`, `blocked`, `removed_at` (the row of a removed member stays), `invited_by`; the inverter alerts the person wants (`alerts`: `all`, `important`, `none`) and `quiet_night` (migration 00011) ; the morning digest (`digest_enabled`, `digest_hour` 0..23, default 10, `digest_parts` TEXT[], migration 00016, §5.1) ; the evening digest (`evening_enabled`, `evening_hour` default 21, `evening_parts`, migration 00018) ; `news_off`: not told what a new build brought (migration 00019, §14) ; `digest_style` of both digests, `calm` (default) or `lively` (migration 00024, §5.1) |
 | `invites` | invitations to a home: the SHA-256 of a one-time token, the role, `expires_at`, `used_at` / `used_by`, `revoked_at` |
 | `bot_secrets` | the secrets of the bot itself, sealed (`internal/secret`): `telegram_token` (migration 00013), `mqtt_broker` (the address of the devices' broker with the bot's login, §18), `mqtt_bundled` (`1` while that broker is the bundled one; not sealed) |
 | `devices` | the devices of a home over MQTT (§18): `device_id` (unique, the MQTT id), `key` (sealed), the last `manifest` and `state` (JSONB, with their times), `online` / `status_at`, `helpers` (the actions helpers may use), `created_by` (migration 00020); `kind` (`mqtt` or the brand of a Wi-Fi device) and `config` (JSONB, what its driver keeps; migration 00022) |
@@ -490,6 +490,25 @@ that needs the web: `llm.Options.Search` adds Gemini's Google Search tool
 prompt asks for at most three events found for exactly that date in that
 city, with their time and place, or "-". The home server cannot search: its
 requests leave the events out, and the settings screen says so.
+
+**The style** (`users.digest_style`, `domain.DigestStyle`; 🎭 Style on both
+digest screens, one for both) is `calm` by default: the lines above. A
+`lively` digest (`internal/scheduler/lively.go`) adds hand-written lines
+from pools in `locales/lively.<lang>.json` (`lively.<pool>_1`, `_2`, ...;
+the size is probed with `Translator.Has`): a greeting in place of "Good
+morning" / "Good evening" (the date goes on the next line,
+`notify.<digest|evening>.day`), a remark on the weather of the day when no
+tip was written (storm, ice, snow, rain, frost ≤ −10 °C, heat ≥ 30 °C, wind
+≥ 15 m/s, fog or a clear sky, the first that holds), a livelier "power on
+all day", a livelier "nothing", and a wish at the end when no joke ends the
+digest. The outages, the charge, the rent and the meters keep their plain
+lines. `pick` chooses a line by the local date, the person and the pool:
+the days go in cycles as long as the pool, each a shuffle of its own, so
+every line comes once a cycle and never two days running, and a digest
+built again says the same. No model is asked for any of it; when the
+person also has AI parts, the same one request asks for a warmer tone
+("Tone: warm, light and a little playful… every time and number stays
+exact").
 
 ## 6. Photos (`internal/telegram/photos.go`, `internal/ocr`, `internal/ollama`, `internal/gemini`)
 

@@ -80,6 +80,9 @@ func (f *fakeUsers) SetEvening(context.Context, int64, bool, int, []domain.Diges
 }
 
 func (f *fakeUsers) SetNewsOff(context.Context, int64, bool) error { return nil }
+func (f *fakeUsers) SetDigestStyle(context.Context, int64, domain.DigestStyle) error {
+	return nil
+}
 
 func (f *fakeUsers) SetDigest(context.Context, int64, bool, int, []domain.DigestPart) error {
 	return nil
