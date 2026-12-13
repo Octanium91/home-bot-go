@@ -42,6 +42,8 @@
   "event.overheat": "Inverter overheating",
   "event.grid_lost": "Power out",
   "event.grid_restored": "Power back",
+  "event.grid_voltage": "Grid voltage out of the norm",
+  "event.grid_voltage_normal": "Grid voltage back to normal",
   "event.on_battery": "House on the battery",
   "event.battery_low": "Battery almost flat",
   "event.battery_drain": "How long the battery lasts",

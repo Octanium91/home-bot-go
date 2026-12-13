@@ -60,6 +60,8 @@
   "notify.digest.yesterday_all": "💡 Учора світло було весь день",
   "notify.digest.yesterday": "💡 Учора: світло {{.On}} год, без світла {{.Off}} год · відключень: {{.Outages}}, найдовше {{.Longest}}",
   "notify.digest.lowest": ", батарея сідала до {{.Charge}}%",
+  "notify.digest.voltage": "🔌 Напруга мережі вчора: {{.Min}}–{{.Max}} В (норма 207–253 В)",
+  "notify.digest.voltage_episodes": {"one": ", поза нормою {{.Count}} раз", "few": ", поза нормою {{.Count}} рази", "many": ", поза нормою {{.Count}} разів", "other": ", поза нормою {{.Count}} разу"},
   "notify.digest.now_on": "⚡ Зараз світло є, батарея {{.Charge}}%",
   "notify.digest.now_off": "🔦 Зараз світла немає з {{.Since}}, батарея {{.Charge}}%",
   "notify.digest.now_off_unknown": "🔦 Зараз світла немає, батарея {{.Charge}}%",

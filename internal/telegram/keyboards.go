@@ -103,7 +103,7 @@ func (b *Bot) alertsKeyboard(lang domain.Language, alerts map[domain.EventType]b
 	for _, e := range domain.AllEvents {
 		on, ok := alerts[e]
 		if !ok {
-			on = true // missing rows default to enabled (domain.DefaultAlertSettings)
+			on = e.OnByDefault() // a missing row: the default (domain.DefaultAlertSettings)
 		}
 		label := b.t(lang, "event."+string(e))
 		if solar && slices.Contains(domain.SolarRoutine, e) {

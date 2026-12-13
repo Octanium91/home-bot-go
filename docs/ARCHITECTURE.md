@@ -97,8 +97,8 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 | `inverter_alerts` | `(inverter_id, event) → enabled` toggles |
 | `inverter_state` | serialized `domain.InverterState` (FSM state + timers) |
 | `event_log` | the house event journal (§11): every event, inverter ones included, kept for the owner's `history_months` |
-| `inverter_telemetry` | the minute history of an inverter (pruned with the journal, `history_months`): SOC, the powers of the battery, grid, load, sun, generator and of the inverter itself, temperature, grid present, the grid's voltage and frequency, the battery's voltage and temperature, the six lifetime energy counters (kWh, NULL where absent or a glitch) |
-| `inverter_days` | one row per inverter and day of the home (its local date), kept for good: the energy of the day and the lifetime counters at its end (grid import / export, load, sun, battery charge / discharge), the outages that began that day, the minutes without the grid and the longest outage, the extremes of the grid's voltage and frequency and of the battery's voltage and temperature (§4.4) |
+| `inverter_telemetry` | the minute history of an inverter (pruned with the journal, `history_months`): SOC, the powers of the battery, grid, load, sun, generator and of the inverter itself, temperature, grid present, the grid's voltage and frequency (the last sample of the minute, and since migration 00025 `grid_voltage_min_v` / `grid_voltage_max_v`, the extremes of every sample of the minute), the battery's voltage and temperature, the six lifetime energy counters (kWh, NULL where absent or a glitch) |
+| `inverter_days` | one row per inverter and day of the home (its local date), kept for good: the energy of the day and the lifetime counters at its end (grid import / export, load, sun, battery charge / discharge), the outages that began that day, the minutes without the grid and the longest outage, the extremes of the grid's voltage and frequency and of the battery's voltage and temperature, `voltage_episodes`: the times the voltage left the norm (migration 00025, §4.4) |
 | `outbox` | notifications kept while Telegram is unreachable (chat, text, buttons, time) |
 | `bot_outages` | periods without Telegram (`offline`) or without the bot running (`down`, with the last inverter readings before it); `reported` once told |
 | `bot_heartbeat` | when the bot was last alive (one row); a gap at start-up is a `down` outage |
@@ -269,6 +269,7 @@ One poller goroutine per enabled inverter. Each sample goes through a pure
 | Event | Rule |
 |-------|------|
 | `grid_lost` / `grid_restored` | edge on `GridPresent` |
+| `grid_voltage` / `grid_voltage_normal` | the grid's voltage out of `VoltageLow`..`VoltageHigh` (207..253 V, 230 V ± 10 %, EN 50160) on two samples in a row, or once beyond it by `VoltageFar` (12 V), with the grid there and not in its first `VoltageSettle` (30 s, `GridBackAt`) / back within the norm minus `VoltageHysteresis` (3 V) for `VoltageCalm` (2 min). Details: `kind` (`low`, `high`), `voltage_v`, `before_v` (the last one within the norm); the end has `min_v`, `max_v` (of the samples out of the calm band) and `minutes`. An episode opened within `VoltageAlertEvery` (30 min) of the last one told is `quiet`: journaled only, and so is its end. The grid lost ends an episode without a word (`grid_lost` carries `voltage_v`, the voltage just before). Off by default (`EventType.OnByDefault`; the toggle group "Grid voltage"). Only what lasts a sample or more is seen: the bot reads every 10 s, and the inverter's value is an RMS it refreshes about once a second |
 | `on_battery` | edge: grid absent **and** battery discharging (< −50 W) |
 | `battery_low` | SOC < threshold; re-arms above threshold + hysteresis |
 | `battery_drain` | grid absent ≥ `DrainWindow` (30 min) and the average battery discharge over that window above `DrainMinWatts` (1000 W) for `DrainSettle` (5 min, `DrainOverSince`), with the house still above the limit over the last 2 minutes; tells the average of the last 5 minutes, the house's pace (told the moment the rolling average crossed, it always read just above 1000 W; with the settle and the last 2 minutes a kettle long switched off no longer warns); projects the time to empty from the SOC fall over the window. Once per discharge, repeated once with fresh figures when SOC < `DrainLowSOC` (50%) whatever the drain is by then (not repeated if the first one already showed it below); both re-arm only with the grid back and SOC ≥ `DrainRearmSOC` (90%) |
@@ -284,6 +285,16 @@ One poller goroutine per enabled inverter. Each sample goes through a pure
 | `offline` / `online` | the inverter marked offline after `OfflineAfterErrors` consecutive read failures (for the status) and not answering for `OfflineAlertAfter` (5 min, since it was last seen: `FailingSince`, `OfflineAlerted`) / the first success after that alert; a shorter drop-out of a logger on a flaky Wi-Fi is not told |
 
 Edge events are suppressed on the first sample after start (`Initialized`).
+
+**The grid's voltage** is also in the status (`inverter.status.grid_voltage`,
+and how long and how far it has been out while an episode goes on), in the
+`yesterday` part of the digest when the day left the norm ("184–236 V, out
+of the norm 2 times", `Scheduler.voltageLine`), and in a report of its own:
+⚡ Grid voltage under the status (`inv:volt:<id>`, `telegram/voltage.go`):
+the lowest, mean and highest of the last 14 days (`inverter_days`) and the
+last 10 episodes from the journal, plain text to forward to whoever sets the
+inverter up. The extremes of a history row come from
+`InverterState.MinuteVoltageMin/Max`, kept over every sample of the minute.
 State (including the `*Since` timers) is persisted after every sample so a
 restart does not reset a running overheat timer.
 
@@ -844,7 +855,7 @@ repository is a no-op, a failure is logged).
 
 | Category | Type | Written by | Details |
 |----------|------|------------|---------|
-| `inverter` | every `domain.EventType` (`grid_lost`, `grid_restored`, `on_battery`, `battery_low`, `battery_drain`, `charging_started`, `battery_full`, `generator_started`, `full_load`, `pv_started`, `pv_stopped`, `solar_found`, `overheat`, `device_changed`, `offline`, `online`) | monitor (`InverterEventRepository` is backed by the journal) | the event's values; `grid_restored` carries `off_minutes`, how long the grid was gone; `notified` column: whether the alert went out |
+| `inverter` | every `domain.EventType` (`grid_lost`, `grid_restored`, `grid_voltage`, `grid_voltage_normal`, `on_battery`, `battery_low`, `battery_drain`, `charging_started`, `battery_full`, `generator_started`, `full_load`, `pv_started`, `pv_stopped`, `solar_found`, `overheat`, `device_changed`, `offline`, `online`) | monitor (`InverterEventRepository` is backed by the journal) | the event's values; `grid_restored` carries `off_minutes`, how long the grid was gone; `notified` column: whether the alert went out |
 | `connectivity` | `telegram_offline` / `telegram_online` | telegram link watcher | `error` / `since`, `minutes` |
 | `connectivity` | `bot_down` (at the time the bot stopped) | telegram `RecordStartup` | `until`, `minutes` |
 | `reminder` | `reminder_sent` | scheduler | `kind`, `period`, `stage` |

@@ -76,6 +76,17 @@ func formatStatusAt(tr *i18n.Translator, lang domain.Language, inv *domain.Inver
 	default:
 		line("inverter.status.grid_on", nil)
 	}
+	if t.GridPresent && t.GridVoltage > 0 {
+		data := map[string]any{"Volt": volts(t.GridVoltage), "Hz": formatFloat(t.GridFrequencyHz)}
+		if t.GridFrequencyHz > 0 {
+			line("inverter.status.grid_voltage_hz", data)
+		} else {
+			line("inverter.status.grid_voltage", data)
+		}
+	}
+	if st.VoltageOut && st.VoltageSince != nil {
+		line("inverter.status.voltage_out", voltageOutData(st, now))
+	}
 
 	// Battery.
 	switch {
@@ -162,6 +173,9 @@ func FormatBrief(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter
 		add("inverter.status.grid_export", map[string]any{"Power": -t.GridPowerW})
 	default:
 		add("inverter.status.grid_on", nil)
+	}
+	if st.VoltageOut && st.VoltageSince != nil {
+		add("inverter.status.voltage_out", voltageOutData(st, now))
 	}
 	switch {
 	case t.BatteryPowerW > chargeThresholdW:
@@ -263,4 +277,10 @@ func formatFloat(v float64) string {
 		return strconv.FormatInt(int64(v), 10)
 	}
 	return fmt.Sprintf("%.1f", v)
+}
+
+// voltageOutData are the figures of a voltage episode going on: since when,
+// and how low and high it went.
+func voltageOutData(st *domain.InverterState, now time.Time) map[string]any {
+	return map[string]any{"Minutes": minutesSince(*st.VoltageSince, now), "VMin": volts(st.VoltageMin), "VMax": volts(st.VoltageMax)}
 }

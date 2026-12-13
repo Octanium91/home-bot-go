@@ -358,8 +358,8 @@ func TestOnboardingFullFlow(t *testing.T) {
 	if got := tb.api.all(); got[len(got)-2].text != "🔋 I will warn you when the charge falls to 40% ✅" {
 		t.Errorf("threshold receipt = %q", got[len(got)-2].text)
 	}
-	// Every alert is on: kept with a tap, or picked in groups.
-	alerts := tb.expectLast(t, "Every alert is on")
+	// The usual alerts are on: kept with a tap, or picked in groups.
+	alerts := tb.expectLast(t, "The usual alerts are on")
 	if got := alerts.inlineData(); len(got) != 2 || got[0] != cbOnbAlert+"done" || got[1] != cbOnbAlert+"pick" {
 		t.Fatalf("alert question buttons = %v", got)
 	}
@@ -548,7 +548,7 @@ func TestOnboardingManualSolarmanAndSkip(t *testing.T) {
 	if _, ok := tb.api.find("falls to 25% ✅"); !ok {
 		t.Error("typed threshold not acknowledged")
 	}
-	alerts := tb.expectLast(t, "Every alert is on")
+	alerts := tb.expectLast(t, "The usual alerts are on")
 	tb.press(t, alerts.messageID, cbOnbAlert+"done")
 	tb.expectLast(t, "Setup complete")
 	if !tb.user(t).Onboarded {
@@ -745,7 +745,7 @@ func TestStatusAndRescan(t *testing.T) {
 		t.Errorf("rescan threshold = %q", thr.text)
 	}
 	tb.press(t, thr.messageID, cbOnbThrDefault)
-	alerts := tb.expectLast(t, "Every alert is on")
+	alerts := tb.expectLast(t, "The usual alerts are on")
 	tb.press(t, alerts.messageID, cbOnbAlert+"done")
 	tb.expectLast(t, "is now monitored")
 	if tb.state(t) != "" {
@@ -934,7 +934,7 @@ func TestSettingsMenus(t *testing.T) {
 		t.Fatalf("inverter list buttons = %v", list.inlineData())
 	}
 	tb.press(t, list.messageID, cbInv+"menu:1")
-	sub := tb.expectLast(t, "🔀 What for: 🔄 Find out by itself (now: backup)\n🪫 Battery threshold: 30%\n🔔 Alerts on: 14 of 14")
+	sub := tb.expectLast(t, "🔀 What for: 🔄 Find out by itself (now: backup)\n🪫 Battery threshold: 30%\n🔔 Alerts on: 14 of 16")
 	if got := strings.Join(sub.inlineData(), " "); got != "inv:status:1 inv:alerts:1 inv:mode:1 inv:edit:threshold:1 inv:edit:name:1 inv:tech:1 inv:list" {
 		t.Fatalf("submenu buttons = %s", got)
 	}

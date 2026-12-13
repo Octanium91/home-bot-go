@@ -425,6 +425,9 @@ func (s *Scheduler) digestText(r *domain.User, f digestFacts, l personLists, wri
 				line = v
 			}
 			lines = append(lines, prefix+line)
+			if v := s.voltageLine(lang, d); v != "" {
+				lines = append(lines, prefix+v)
+			}
 			continue
 		}
 		line := prefix + t("notify.digest.yesterday", map[string]any{
@@ -435,6 +438,9 @@ func (s *Scheduler) digestText(r *domain.User, f digestFacts, l personLists, wri
 			line += t("notify.digest.lowest", map[string]any{"Charge": y.lowestCharge})
 		}
 		lines = append(lines, line)
+		if v := s.voltageLine(lang, d); v != "" {
+			lines = append(lines, prefix+v)
+		}
 	}
 
 	for _, n := range f.present {
@@ -516,6 +522,9 @@ func (f digestFacts) brief() string {
 		d := y.day
 		fmt.Fprintf(&b, "Yesterday the grid was off %d minutes in %d outages (the longest %d minutes).\n",
 			min(d.OffGridMinutes, 1440), d.Outages, d.LongestOutageMinutes)
+		if d.GridVoltageMin != nil && d.GridVoltageMax != nil {
+			fmt.Fprintf(&b, "Yesterday the grid voltage was %.0f to %.0f V (the norm is 207 to 253 V).\n", *d.GridVoltageMin, *d.GridVoltageMax)
+		}
 	}
 	for _, n := range f.present {
 		if n.state.Last.GridPresent {
@@ -525,6 +534,25 @@ func (f digestFacts) brief() string {
 		}
 	}
 	return b.String()
+}
+
+// voltageLine tells the grid's voltage of the day d when it left the norm
+// (domain.MonitorConfig VoltageLow..VoltageHigh): how low and high it went,
+// and how many times it was out; "" for a day within it.
+func (s *Scheduler) voltageLine(lang domain.Language, d *domain.InverterDay) string {
+	if d.GridVoltageMin == nil || d.GridVoltageMax == nil {
+		return ""
+	}
+	cfg := domain.DefaultMonitorConfig()
+	if *d.GridVoltageMin >= cfg.VoltageLow && *d.GridVoltageMax <= cfg.VoltageHigh && d.VoltageEpisodes == 0 {
+		return ""
+	}
+	line := s.tr.T(lang, "notify.digest.voltage", map[string]any{
+		"Min": strconv.Itoa(int(math.Round(*d.GridVoltageMin))), "Max": strconv.Itoa(int(math.Round(*d.GridVoltageMax)))})
+	if d.VoltageEpisodes > 0 {
+		line += s.tr.N(lang, "notify.digest.voltage_episodes", d.VoltageEpisodes)
+	}
+	return line
 }
 
 // duration renders "2 h 26 min" (notify.digest.dur_*).

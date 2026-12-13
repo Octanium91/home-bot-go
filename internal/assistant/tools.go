@@ -103,7 +103,7 @@ func tools() []*tool {
 			run: toolBattery},
 		{def: llm.Tool{Name: "journal",
 			Description: "The event journal of the home: inverter events (grid_lost, grid_restored, battery_low, battery_full, " +
-				"overheat, full_load, offline, online, pv_started, ...), connectivity (telegram_offline/online: the internet, bot_down), " +
+				"overheat, full_load, offline, online, pv_started, grid_voltage: the grid voltage left the norm 207-253 V, grid_voltage_normal, ...), connectivity (telegram_offline/online: the internet, bot_down), " +
 				"reminders, finance (payments, meter readings), devices, settings, people. Most recent rows first.",
 			Parameters: object(map[string]any{
 				"date_from": dateParam, "date_to": dateParam2,

@@ -59,7 +59,7 @@ func TestAlertsKeyboard(t *testing.T) {
 			t.Errorf("row %d data = %q", i, b.CallbackData)
 		}
 		wantMark := markOn
-		if e == domain.EventGridLost {
+		if e == domain.EventGridLost || !e.OnByDefault() {
 			wantMark = markOff
 		}
 		if !strings.HasPrefix(b.Text, wantMark+" ") {

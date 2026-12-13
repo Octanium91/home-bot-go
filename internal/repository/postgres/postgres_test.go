@@ -1457,6 +1457,10 @@ func TestInverterDays(t *testing.T) {
 	row(at(5, 18, 30), false, 0, 0, 52.0, 26, energy(1005.5, 905.0, 101.5, 81.0))
 	row(at(5, 23, 55), true, 230, 50.1, 54.0, 22, energy(1008.2, 907.0, 101.5, 81.0))
 	row(at(6, 0, 30), true, 226, 50.0, 53.8, 22, energy(1008.9, 907.5, 101.5, 81.0))
+	// A minute whose samples went from 198 to 246 V, the last one 224
+	// (migration 00025).
+	mustNoErr(t, "save telemetry", states.SaveTelemetry(ctx, inv.ID, &domain.Telemetry{
+		TakenAt: at(6, 0, 40), GridPresent: true, GridVoltage: 224, GridVoltageMin: 198, GridVoltageMax: 246, BatterySOC: 90}))
 	grid := func(typ domain.EventType, when time.Time) {
 		t.Helper()
 		mustNoErr(t, "grid event", db.repos.InverterEvents.Create(ctx, &domain.InverterEvent{InverterID: inv.ID, Type: typ, OccurredAt: when}))
@@ -1466,6 +1470,9 @@ func TestInverterDays(t *testing.T) {
 	grid(domain.EventGridLost, at(5, 23, 0))
 	grid(domain.EventGridRestored, at(6, 1, 0)) // 120 min: an hour on each day
 	grid(domain.EventGridLost, at(6, 11, 0))    // going on at noon
+	grid(domain.EventGridVoltage, at(6, 0, 40))
+	grid(domain.EventGridVoltageNormal, at(6, 0, 45))
+	grid(domain.EventGridVoltage, at(6, 9, 0))
 	// Stamped by a clock that jumped ahead: no end for the outage going on.
 	grid(domain.EventGridLost, time.Date(2028, 3, 10, 4, 8, 53, 0, time.UTC))
 
@@ -1505,6 +1512,11 @@ func TestInverterDays(t *testing.T) {
 	// The 6th: the last hour of the night's outage and the one going on.
 	if d6.Energy[domain.CounterGridImport] != 0.7 || d6.Outages != 1 || d6.OffGridMinutes != 120 || d6.LongestOutageMinutes != 60 {
 		t.Errorf("the 6th = %+v", d6)
+	}
+	// The voltage: the extremes of the minute, two times out of the norm;
+	// the mean of the last samples.
+	if *d6.GridVoltageMin != 198 || *d6.GridVoltageMax != 246 || *d6.GridVoltageAvg != 225 || d6.VoltageEpisodes != 2 || d5.VoltageEpisodes != 0 {
+		t.Errorf("the 6th: voltage %v..%v (%v), %d times out", *d6.GridVoltageMin, *d6.GridVoltageMax, *d6.GridVoltageAvg, d6.VoltageEpisodes)
 	}
 
 	mustNoErr(t, "roll up again", states.RollUpDay(ctx, inv.ID, at(5, 0, 0), at(6, 0, 0), now))

@@ -3,6 +3,7 @@ package monitor
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -168,6 +169,14 @@ func alertText(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, 
 		// The repeat of the drain forecast once the SOC fell below DrainLowSOC.
 		id += "_low"
 	}
+	if ev.Type == domain.EventGridVoltage {
+		// grid_voltage_low or grid_voltage_high.
+		kind, _ := ev.Details[detailKind].(string)
+		if kind != "high" {
+			kind = "low"
+		}
+		id += "_" + kind
+	}
 	return strings.ReplaceAll(tr.T(lang, id, data), "\n", " ")
 }
 
@@ -206,6 +215,11 @@ func alertData(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, 
 		"Below":     "?",
 		"Threshold": "?",
 		"Error":     "",
+		"Volt":      "?",
+		"Before":    "",
+		"VMin":      "?",
+		"VMax":      "?",
+		"Lasted":    "?",
 	}
 	if inv.RatedPowerW > 0 {
 		data["Rated"] = strconv.Itoa(inv.RatedPowerW)
@@ -273,6 +287,25 @@ func alertData(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, 
 			data["Outage"] = " " + tr.T(lang, "inverter.outage", map[string]any{"Off": off})
 		}
 	}
+	// The voltage of the grid (grid_voltage, grid_voltage_normal).
+	if v, ok := ev.Details[detailVoltage]; ok {
+		data["Volt"] = volts(v)
+	}
+	if v, ok := ev.Details[detailBefore]; ok {
+		data["Before"] = tr.T(lang, "inverter.voltage_before", map[string]any{"Volt": volts(v)})
+	}
+	if v, ok := ev.Details[detailVMin]; ok {
+		data["VMin"] = volts(v)
+	}
+	if v, ok := ev.Details[detailVMax]; ok {
+		data["VMax"] = volts(v)
+	}
+	if ev.Type == domain.EventGridVoltageNormal {
+		data["Lasted"] = tr.T(lang, "inverter.dur.under_min")
+		if mins, err := strconv.Atoi(detailString(ev.Details[detailMinutes])); err == nil && mins > 0 {
+			data["Lasted"] = HumanDuration(tr, lang, time.Duration(mins)*time.Minute)
+		}
+	}
 	power, perr := strconv.Atoi(fmt.Sprint(data["Power"]))
 	rated, rerr := strconv.Atoi(fmt.Sprint(data["Rated"]))
 	if perr == nil && rerr == nil && rated > 0 {
@@ -311,4 +344,13 @@ func detailString(v any) string {
 	default:
 		return fmt.Sprint(x)
 	}
+}
+
+// volts renders a voltage of the details as whole volts.
+func volts(v any) string {
+	f, err := strconv.ParseFloat(detailString(v), 64)
+	if err != nil {
+		return detailString(v)
+	}
+	return strconv.Itoa(int(math.Round(f)))
 }

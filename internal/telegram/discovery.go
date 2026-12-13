@@ -374,7 +374,7 @@ func (b *Bot) promptInverterStep(ctx context.Context, c *call, s *fsm.Session, s
 		}
 		ask(b.t(lang, "bot.inv.threshold_prompt"), keyboard(pcts))
 	case stOnbInvAlerts:
-		// Every alert is on (domain.DefaultAlertSettings): kept with a tap,
+		// The usual alerts are on (domain.DefaultAlertSettings): kept with a tap,
 		// or picked in groups.
 		ask(b.t(lang, "bot.onb.alerts_default"), keyboard(row(
 			btn(b.t(lang, "bot.onb.btn_alerts_keep"), cbOnbAlert+"done"),
