@@ -69,7 +69,7 @@ func (b *Bot) Advise(ctx context.Context, home, person *domain.User, lang domain
 	defer cancel()
 	start := b.now()
 	msgs := []llm.Message{
-		{Role: llm.RoleSystem, Content: digestPrompt(lang, parts)},
+		{Role: llm.RoleSystem, Content: digestPrompt(lang, parts, person.DigestStyle.Lively())},
 		{Role: llm.RoleUser, Content: facts},
 	}
 	reply, err := model.Chat(ctx, msgs, nil, opts)
@@ -106,8 +106,9 @@ func (b *Bot) Advise(ctx context.Context, home, person *domain.User, lang domain
 var digestLanguages = map[domain.Language]string{domain.LangEN: "English", domain.LangUK: "Ukrainian", domain.LangRU: "Russian"}
 
 // digestPrompt asks for the parts, one line each, in the person's language,
-// about the day of the digest (today or tomorrow: the facts say).
-func digestPrompt(lang domain.Language, parts []domain.DigestPart) string {
+// about the day of the digest (today or tomorrow: the facts say); lively
+// asks for a warmer tone (the person's digest style).
+func digestPrompt(lang domain.Language, parts []domain.DigestPart, lively bool) string {
 	name := digestLanguages[lang]
 	if name == "" {
 		name = "English"
@@ -117,6 +118,10 @@ func digestPrompt(lang domain.Language, parts []domain.DigestPart) string {
 		"The facts of the home are in the message, with the day the digest is about (today or tomorrow): everything "+
 		"you write is about that day. Write in %s. Answer only with the lines asked for below, each on its own line and "+
 		"starting with its label; no other text, no Markdown.\n", name)
+	if lively {
+		sb.WriteString("Tone: warm, light and a little playful, like a cheerful member of the family; a smile is welcome " +
+			"in TIP and FUN, but every time and number stays exact, and never joke about blackouts, war, money or health.\n")
+	}
 	for _, p := range parts {
 		switch p {
 		case domain.DigestTip:
@@ -224,6 +229,7 @@ func (b *Bot) digestMenu(ctx context.Context, c *call, d digestSide) (string, *m
 		state = b.t(lang, "bot.me.digest_on_state")
 	}
 	text := b.t(lang, d.titleKey, map[string]any{"State": state, "Hour": d.hour(u)})
+	text += "\n" + b.t(lang, "bot.me.digest_style_line", map[string]any{"Style": b.digestStyleName(lang, u)})
 	var notes []string
 	if d.has(u, domain.DigestWeather) {
 		if l, err := b.deps.Home.Location(ctx, c.home.ID); err != nil || strings.TrimSpace(l.City) == "" {
@@ -250,6 +256,7 @@ func (b *Bot) digestMenu(ctx context.Context, c *call, d digestSide) (string, *m
 	rows := [][]models.InlineKeyboardButton{
 		row(toggleButton(d.on(u), b.t(lang, d.toggleKey), p+"on"),
 			btn(b.t(lang, "bot.me.btn_digest_hour", map[string]any{"Hour": d.hour(u)}), p+"hours")),
+		row(btn(b.t(lang, "bot.me.btn_digest_style", map[string]any{"Style": b.digestStyleName(lang, u)}), p+"style")),
 	}
 	for _, x := range d.all {
 		if x == domain.DigestToday && !u.Role.Records() {
@@ -259,6 +266,14 @@ func (b *Bot) digestMenu(ctx context.Context, c *call, d digestSide) (string, *m
 	}
 	rows = append(rows, b.backRow(lang, cbMe+"menu"))
 	return text, keyboard(rows...)
+}
+
+// digestStyleName names the style of the person's digests.
+func (b *Bot) digestStyleName(lang domain.Language, u *domain.User) string {
+	if u.DigestStyle.Lively() {
+		return b.t(lang, "bot.me.style_lively")
+	}
+	return b.t(lang, "bot.me.style_calm")
 }
 
 // digestHourMenu offers the hours of a digest.
@@ -275,7 +290,7 @@ func (b *Bot) digestHourMenu(c *call, d digestSide) (string, *models.InlineKeybo
 	return b.t(c.lang, "bot.me.digest_hour_title"), keyboard(r[:half], r[half:], b.backRow(c.lang, cbMe+d.open))
 }
 
-// cbDigest handles "me:digest" / "me:evening" and "me:<dg|eg>:<on|hours|h:<hour>|p:<part>>".
+// cbDigest handles "me:digest" / "me:evening" and "me:<dg|eg>:<on|hours|h:<hour>|p:<part>|style>".
 func (b *Bot) cbDigest(ctx context.Context, c *call, parts []string) {
 	lang, u := c.lang, c.actor
 	d := morningSide
@@ -294,6 +309,19 @@ func (b *Bot) cbDigest(ctx context.Context, c *call, parts []string) {
 	enabled, hour := d.on(u), d.hour(u)
 	chosen := append([]domain.DigestPart(nil), d.parts(u)...)
 	switch part(parts, 1) {
+	case "style":
+		// One style for both digests.
+		style := domain.DigestLively
+		if u.DigestStyle.Lively() {
+			style = domain.DigestCalm
+		}
+		if err := b.deps.Home.SetDigestStyle(ctx, u, style); err != nil {
+			b.reportError(ctx, c, err)
+			return
+		}
+		b.log.Info("telegram: digest style set", "user", u.ID, "style", style)
+		show(b.t(lang, "bot.settings.saved"))
+		return
 	case "on":
 		enabled = !enabled
 	case "hours":

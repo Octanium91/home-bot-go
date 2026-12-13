@@ -45,6 +45,7 @@
   "notify.weekday_5": "Friday",
   "notify.weekday_6": "Saturday",
   "notify.digest.title": "🌅 Good morning!\n📆 Today: {{.Weekday}}, {{.Date}}",
+  "notify.digest.day": "📆 Today: {{.Weekday}}, {{.Date}}",
   "notify.digest.weather": "{{.Icon}} {{.City}}: {{.Min}}…{{.Max}} °C, {{.Kind}}\n☔ precipitation {{.Rain}}% · 💨 wind up to {{.Wind}} m/s",
   "notify.weather.clear": "clear",
   "notify.weather.partly_cloudy": "partly cloudy",
@@ -77,6 +78,7 @@
   "notify.digest.plans": "📅 Today: {{.Items}}",
   "notify.digest.shopping": "🛒 Don't forget to buy: {{.Items}}",
   "notify.evening.title": "🌙 Good evening!\n📆 Tomorrow: {{.Weekday}}, {{.Date}}",
+  "notify.evening.day": "📆 Tomorrow: {{.Weekday}}, {{.Date}}",
   "notify.evening.plans": "📅 Tomorrow: {{.Items}}",
   "notify.evening.nothing": "Nothing for tomorrow — good night!",
   "notify.digest.events": "🏙 In the city: {{.Text}}"

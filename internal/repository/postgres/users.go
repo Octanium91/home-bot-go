@@ -22,7 +22,7 @@ const defaultTimezone = "Europe/Kyiv"
 // userColumns is the column list every user query selects, in scanUser order.
 const userColumns = `id, telegram_id, chat_id, language, timezone, onboarded, role, home_id, name, username,
        blocked, removed_at, invited_by, alerts, quiet_night, digest_enabled, digest_hour, digest_parts,
-       evening_enabled, evening_hour, evening_parts, news_off, created_at, updated_at`
+       evening_enabled, evening_hour, evening_parts, news_off, digest_style, created_at, updated_at`
 
 const (
 	sqlUserByTelegramID = `SELECT ` + userColumns + ` FROM users WHERE telegram_id = $1`
@@ -32,7 +32,7 @@ const (
 	sqlUserCreate = `
 INSERT INTO users (telegram_id, chat_id, language, timezone, onboarded, role, home_id, name, username, invited_by)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-RETURNING id, digest_hour, digest_parts, evening_hour, evening_parts, created_at, updated_at`
+RETURNING id, digest_hour, digest_parts, evening_hour, evening_parts, digest_style, created_at, updated_at`
 
 	// onboarded is monotonic: "users.onboarded OR $4" means that a stale
 	// snapshot written back by a concurrent handler (every Telegram update
@@ -59,6 +59,7 @@ RETURNING onboarded, updated_at`
 	sqlUserSetDigest     = `UPDATE users SET digest_enabled = $2, digest_hour = $3, digest_parts = $4, updated_at = now() WHERE id = $1`
 	sqlUserSetEvening    = `UPDATE users SET evening_enabled = $2, evening_hour = $3, evening_parts = $4, updated_at = now() WHERE id = $1`
 	sqlUserSetNewsOff    = `UPDATE users SET news_off = $2, updated_at = now() WHERE id = $1`
+	sqlUserSetStyle      = `UPDATE users SET digest_style = $2, updated_at = now() WHERE id = $1`
 	sqlUserRemove        = `
 UPDATE users SET removed_at = $2, blocked = FALSE, updated_at = now() WHERE id = $1 AND home_id IS NOT NULL`
 	sqlUserRejoin = `
@@ -97,7 +98,7 @@ func scanUser(r rowScanner) (*domain.User, error) {
 	)
 	if err := r.Scan(&u.ID, &u.TelegramID, &u.ChatID, &u.Language, &u.Timezone, &u.Onboarded, &u.Role, &homeID,
 		&u.Name, &u.Username, &u.Blocked, &removedAt, &invitedBy, &u.Alerts, &u.QuietNight, &u.DigestEnabled, &u.DigestHour, &parts,
-		&u.EveningEnabled, &u.EveningHour, &evening, &u.NewsOff, &u.CreatedAt, &u.UpdatedAt); err != nil {
+		&u.EveningEnabled, &u.EveningHour, &evening, &u.NewsOff, &u.DigestStyle, &u.CreatedAt, &u.UpdatedAt); err != nil {
 		return nil, err
 	}
 	u.DigestParts, u.EveningParts = digestParts(parts), digestParts(evening)
@@ -129,6 +130,11 @@ func (r *Users) SetEvening(ctx context.Context, id int64, enabled bool, hour int
 		names = append(names, string(p))
 	}
 	return execAffecting(ctx, r.pool, "set user evening digest", sqlUserSetEvening, id, enabled, hour, names)
+}
+
+// SetDigestStyle implements domain.UserRepository.
+func (r *Users) SetDigestStyle(ctx context.Context, id int64, style domain.DigestStyle) error {
+	return execAffecting(ctx, r.pool, "set user digest style", sqlUserSetStyle, id, string(style))
 }
 
 // SetNewsOff implements domain.UserRepository.
@@ -180,7 +186,7 @@ func (r *Users) Create(ctx context.Context, u *domain.User) error {
 	u.Language = u.Lang()
 	var parts, evening []string
 	err := r.pool.QueryRow(ctx, sqlUserCreate, u.TelegramID, u.ChatID, u.Language, u.Timezone, u.Onboarded, u.Role,
-		nullableID(u.HomeID), u.Name, u.Username, nullableID(u.InvitedBy)).Scan(&u.ID, &u.DigestHour, &parts, &u.EveningHour, &evening, &u.CreatedAt, &u.UpdatedAt)
+		nullableID(u.HomeID), u.Name, u.Username, nullableID(u.InvitedBy)).Scan(&u.ID, &u.DigestHour, &parts, &u.EveningHour, &evening, &u.DigestStyle, &u.CreatedAt, &u.UpdatedAt)
 	if err != nil {
 		return wrapErr("create user", err)
 	}

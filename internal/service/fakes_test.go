@@ -484,6 +484,17 @@ func (f *fakeUsers) SetEvening(_ context.Context, id int64, on bool, hour int, p
 	return nil
 }
 
+func (f *fakeUsers) SetDigestStyle(_ context.Context, id int64, style domain.DigestStyle) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.byID[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	u.DigestStyle = style
+	return nil
+}
+
 func (f *fakeUsers) SetNewsOff(_ context.Context, id int64, off bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

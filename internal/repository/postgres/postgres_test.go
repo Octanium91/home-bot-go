@@ -1707,6 +1707,19 @@ func TestUserDigest(t *testing.T) {
 		t.Errorf("stored evening = %+v, %v", got, err)
 	}
 	mustErrIs(t, "unknown user", users.SetDigest(ctx, 9999, true, 7, parts), domain.ErrNotFound)
+
+	// The style: calm for a new person, lively once chosen, nothing else.
+	if u.DigestStyle != domain.DigestCalm {
+		t.Errorf("a new user's digest style = %q", u.DigestStyle)
+	}
+	mustNoErr(t, "set style", users.SetDigestStyle(ctx, u.ID, domain.DigestLively))
+	if got, err := users.GetByID(ctx, u.ID); err != nil || got.DigestStyle != domain.DigestLively {
+		t.Errorf("stored style = %+v, %v", got, err)
+	}
+	if err := users.SetDigestStyle(ctx, u.ID, "loud"); err == nil {
+		t.Error("an unknown style stored")
+	}
+	mustErrIs(t, "style of an unknown user", users.SetDigestStyle(ctx, 9999, domain.DigestCalm), domain.ErrNotFound)
 }
 
 func TestItems(t *testing.T) {

@@ -88,8 +88,8 @@ func TestAdvise(t *testing.T) {
 		log.reqs[0].Provider != ocr.ReaderOllama {
 		t.Errorf("log = %+v", log.reqs)
 	}
-	if !strings.Contains(digestPrompt(domain.LangRU, parts), "Write in Russian") || strings.Contains(digestPrompt(domain.LangRU, parts), "FUN:") {
-		t.Errorf("prompt = %s", digestPrompt(domain.LangRU, parts))
+	if !strings.Contains(digestPrompt(domain.LangRU, parts, false), "Write in Russian") || strings.Contains(digestPrompt(domain.LangRU, parts, false), "FUN:") {
+		t.Errorf("prompt = %s", digestPrompt(domain.LangRU, parts, false))
 	}
 }
 
@@ -144,7 +144,49 @@ func TestAdviseSearchesForEvents(t *testing.T) {
 	if _, ok := got[domain.DigestEvents]; ok || chats.ollama.opts.Search || got[domain.DigestHolidays] != "St. Nicholas Day" {
 		t.Errorf("Ollama: %v, search %v", got, chats.ollama.opts.Search)
 	}
-	if strings.Contains(digestPrompt(domain.LangEN, []domain.DigestPart{domain.DigestHolidays}), "EVENTS") {
+	if strings.Contains(digestPrompt(domain.LangEN, []domain.DigestPart{domain.DigestHolidays}, false), "EVENTS") {
 		t.Error("the prompt asks for events not chosen")
+	}
+}
+
+func TestDigestStyle(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+
+	tb.text(t, "/settings")
+	tb.press(t, tb.api.last().messageID, cbMe+"digest")
+	screen := tb.expectLast(t, "🌅 Morning digest\n")
+	if !strings.Contains(screen.text, "Style: 📋 calm") || tb.buttonText(t, screen, cbMe+"dg:style") != "🎭 Style: 📋 calm" {
+		t.Fatalf("screen = %q %v", screen.text, screen.inlineData())
+	}
+	tb.press(t, screen.messageID, cbMe+"dg:style")
+	screen = tb.expectLast(t, "Style: 😄 lively")
+	if got := tb.buttonText(t, screen, cbMe+"dg:style"); got != "🎭 Style: 😄 lively" {
+		t.Errorf("style button = %q", got)
+	}
+	if u := tb.user(t); u.DigestStyle != domain.DigestLively || u.DigestEnabled {
+		t.Errorf("stored style %q, digest on %v", u.DigestStyle, u.DigestEnabled)
+	}
+
+	// One style for both digests: the evening screen shows it and turns it back.
+	tb.text(t, "/settings")
+	tb.press(t, tb.api.last().messageID, cbMe+"evening")
+	screen = tb.expectLast(t, "Style: 😄 lively")
+	tb.press(t, screen.messageID, cbMe+"eg:style")
+	tb.expectLast(t, "Style: 📋 calm")
+	if u := tb.user(t); u.DigestStyle != domain.DigestCalm {
+		t.Errorf("stored style %q after the evening screen", u.DigestStyle)
+	}
+}
+
+func TestDigestPromptTone(t *testing.T) {
+	parts := []domain.DigestPart{domain.DigestTip, domain.DigestFun}
+	if strings.Contains(digestPrompt(domain.LangUK, parts, false), "Tone:") {
+		t.Error("a calm digest asks for a tone")
+	}
+	lively := digestPrompt(domain.LangUK, parts, true)
+	if !strings.Contains(lively, "Tone: warm") || !strings.Contains(lively, "every time and number stays exact") ||
+		!strings.Contains(lively, "Write in Ukrainian") {
+		t.Errorf("lively prompt = %s", lively)
 	}
 }
