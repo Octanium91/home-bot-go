@@ -60,6 +60,11 @@ var sqlPrune = []string{
 	   LEFT JOIN home_settings s ON s.user_id = i.user_id
 	  WHERE t.inverter_id = i.id
 	    AND t.taken_at < $1::timestamptz - make_interval(months => COALESCE(s.history_months::int, $2::int))`,
+	`DELETE FROM grid_traces g
+	   USING inverters i
+	   LEFT JOIN home_settings s ON s.user_id = i.user_id
+	  WHERE g.inverter_id = i.id
+	    AND g.occurred_at < $1::timestamptz - make_interval(months => COALESCE(s.history_months::int, $2::int))`,
 	`DELETE FROM bot_outages
 	  WHERE reported
 	    AND ended_at < $1::timestamptz - make_interval(months => ` + sqlLongestRetention + `)`,

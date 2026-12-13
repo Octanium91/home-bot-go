@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 	"sync"
@@ -668,6 +669,38 @@ type fakeAPI struct {
 	nextEditErrs []error
 	// deleted lists the ids of the deleted messages.
 	deleted []int
+	// docs are the files sent.
+	docs []sentDocument
+}
+
+// sentDocument is a file the bot sent.
+type sentDocument struct {
+	chat     int64
+	filename string
+	data     string
+	caption  string
+}
+
+func (f *fakeAPI) SendDocument(_ context.Context, p *bot.SendDocumentParams) (*models.Message, error) {
+	up, ok := p.Document.(*models.InputFileUpload)
+	if !ok {
+		return nil, errors.New("fake api: not an upload")
+	}
+	data, err := io.ReadAll(up.Data)
+	if err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.docs = append(f.docs, sentDocument{chat: p.ChatID.(int64), filename: up.Filename, data: string(data), caption: p.Caption})
+	f.nextID++
+	return &models.Message{ID: f.nextID}, nil
+}
+
+func (f *fakeAPI) sentDocs() []sentDocument {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]sentDocument(nil), f.docs...)
 }
 
 func newFakeAPI() *fakeAPI { return &fakeAPI{nextID: 100} }

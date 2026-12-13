@@ -22,6 +22,23 @@ const (
 	// MonitorConfig.VoltageCalm after it; the details tell how long it was
 	// out and how far it went.
 	EventGridVoltageNormal EventType = "grid_voltage_normal"
+	// EventGridRelayOff: the inverter let go of the grid (its grid-connected
+	// register went off) while the grid's voltage was still there: it found
+	// the grid out of its own limits, and the house runs on the battery
+	// although the bot still counts the grid as present. Off by default.
+	EventGridRelayOff EventType = "grid_relay_off"
+	// EventGridRelayOn: the inverter took the grid again; the details tell
+	// how long after the grid came back or after it let go. Off by default.
+	EventGridRelayOn EventType = "grid_relay_on"
+	// EventGridTrace: a record of the grid around a grid event (GridTrace)
+	// is complete; the details carry its summary (TraceSummary). Journaled
+	// only, no toggle.
+	EventGridTrace EventType = "grid_trace"
+	// EventGridTracePaused: the frequent light reads of the records found
+	// the logger too slow or failing and stopped until the bot restarts or
+	// the records are turned on again; the records go on from the regular
+	// reads. Journaled only, no toggle.
+	EventGridTracePaused EventType = "grid_trace_paused"
 	// EventOnBattery: the load is now served from the battery.
 	EventOnBattery EventType = "on_battery"
 	// EventBatteryLow: SOC dropped below Inverter.BatteryLowPct.
@@ -77,6 +94,8 @@ var AllEvents = []EventType{
 	EventGridRestored,
 	EventGridVoltage,
 	EventGridVoltageNormal,
+	EventGridRelayOff,
+	EventGridRelayOn,
 	EventOnBattery,
 	EventBatteryLow,
 	EventBatteryDrain,
@@ -103,7 +122,8 @@ func (e EventType) Valid() bool {
 // offByDefault are the alerts a home turns on itself: the voltage of the
 // grid, which matters to some homes only and on a weak line would come
 // every evening.
-var offByDefault = map[EventType]bool{EventGridVoltage: true, EventGridVoltageNormal: true}
+var offByDefault = map[EventType]bool{EventGridVoltage: true, EventGridVoltageNormal: true,
+	EventGridRelayOff: true, EventGridRelayOn: true}
 
 // OnByDefault reports whether the alert is on until the home switches it
 // (a toggle without a stored row).
@@ -231,6 +251,15 @@ type InverterState struct {
 	// only the one written); the row takes them and they start anew.
 	MinuteVoltageMin float64 `json:"minute_voltage_min,omitempty"`
 	MinuteVoltageMax float64 `json:"minute_voltage_max,omitempty"`
+	// RelayKnown tells that the inverter reports whether it holds the grid
+	// (Telemetry.Relay); RelayOn is the last report and RelayOffAt when it
+	// let go of the grid with the voltage there (EventGridRelayOff).
+	RelayKnown bool       `json:"relay_known,omitempty"`
+	RelayOn    bool       `json:"relay_on,omitempty"`
+	RelayOffAt *time.Time `json:"relay_off_at,omitempty"`
+	// TracePaused tells that the frequent reads of the records stopped
+	// (EventGridTracePaused); a restart of the poller starts them again.
+	TracePaused bool `json:"trace_paused,omitempty"`
 
 	// LastHistoryAt is when the last down-sampled telemetry row was written.
 	LastHistoryAt *time.Time `json:"last_history_at,omitempty"`
@@ -336,6 +365,11 @@ type MonitorConfig struct {
 	VoltageCalm       time.Duration
 	VoltageSettle     time.Duration
 	VoltageAlertEvery time.Duration
+	// The records of the grid around its events (Inverter.GridTrace):
+	// TraceEvery is the least time between two light reads, TraceBefore
+	// and TraceAfter the time a record keeps before and after its event,
+	// TracePause the first wait after a light read failed (doubling).
+	TraceEvery, TraceBefore, TraceAfter, TracePause time.Duration
 }
 
 // DefaultMonitorConfig returns sensible defaults.
@@ -364,6 +398,10 @@ func DefaultMonitorConfig() MonitorConfig {
 		VoltageHysteresis:       3,
 		VoltageCalm:             2 * time.Minute,
 		VoltageSettle:           30 * time.Second,
+		TraceEvery:              2 * time.Second,
+		TraceBefore:             2 * time.Minute,
+		TraceAfter:              3 * time.Minute,
+		TracePause:              30 * time.Second,
 		VoltageAlertEvery:       30 * time.Minute,
 	}
 }
@@ -442,6 +480,18 @@ func (c MonitorConfig) WithDefaults() MonitorConfig {
 	}
 	if c.VoltageAlertEvery <= 0 {
 		c.VoltageAlertEvery = d.VoltageAlertEvery
+	}
+	if c.TraceEvery <= 0 {
+		c.TraceEvery = d.TraceEvery
+	}
+	if c.TraceBefore <= 0 {
+		c.TraceBefore = d.TraceBefore
+	}
+	if c.TraceAfter <= 0 {
+		c.TraceAfter = d.TraceAfter
+	}
+	if c.TracePause <= 0 {
+		c.TracePause = d.TracePause
 	}
 	return c
 }

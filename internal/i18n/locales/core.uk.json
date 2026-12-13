@@ -46,6 +46,8 @@
   "event.grid_restored": "Світло повернулося",
   "event.grid_voltage": "Напруга мережі поза нормою",
   "event.grid_voltage_normal": "Напруга мережі знову в нормі",
+  "event.grid_relay_off": "Інвертор відключився від мережі",
+  "event.grid_relay_on": "Інвертор знову підключився до мережі",
   "event.on_battery": "Дім перейшов на батарею",
   "event.battery_low": "Батарея майже сіла",
   "event.battery_drain": "На скільки вистачить батареї",

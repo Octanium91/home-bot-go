@@ -32,7 +32,10 @@ type Driver struct {
 }
 
 // Compile-time check that Driver satisfies domain.Driver.
-var _ domain.Driver = (*Driver)(nil)
+var (
+	_ domain.Driver     = (*Driver)(nil)
+	_ domain.FastReader = (*Driver)(nil)
+)
 
 // NewDriver creates a driver over t for Modbus unit unitID (0 is replaced by
 // 1). hint is the inverter model string, if known; it may force a profile.
@@ -136,6 +139,25 @@ func (d *Driver) Read(ctx context.Context) (*domain.Telemetry, error) {
 		return nil, err
 	}
 	return t, nil
+}
+
+// ReadFast implements domain.FastReader: one short request (Profile.Fast)
+// decoded like a full read; what it does not cover stays zero.
+func (d *Driver) ReadFast(ctx context.Context) (*domain.Telemetry, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	p, err := d.detect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(p.Fast) == 0 {
+		return nil, fmt.Errorf("deye: profile %s has no light read", p.Name)
+	}
+	regs, err := d.readBlocks(ctx, p, p.Fast)
+	if err != nil {
+		return nil, err
+	}
+	return Decode(p, regs, time.Now())
 }
 
 // Info implements domain.Driver: it reads the identification block and

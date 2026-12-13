@@ -1,5 +1,23 @@
 [
   {
+    "id": 35,
+    "date": "2026-12-13",
+    "lines": {
+      "en": [
+        "📈 Records of the grid around outages, for whoever sets your inverter up: turn them on in ⚙️ Settings → the inverter → 📈 Grid records around outages. Then the bot also reads the inverter every 2 seconds and keeps the grid's voltage from 2 minutes before to 3 minutes after every outage and return: under ⚡ Grid voltage in the status, as text or a CSV file. If the logger cannot keep up, the frequent reads stop by themselves.",
+        "🔌 New alerts, off by default: the inverter let go of the grid while the grid was still there (it found the voltage out of its limits; the house runs on the battery), and it took the grid again, with how many seconds after."
+      ],
+      "uk": [
+        "📈 Записи мережі навколо відключень для того, хто налаштовує ваш інвертор: увімкніть їх у ⚙️ Налаштування → інвертор → 📈 Записи мережі навколо відключень. Тоді бот читає інвертор ще й кожні 2 секунди й зберігає напругу мережі за 2 хвилини до і 3 хвилини після кожного відключення й повернення: в ⚡ Напруга мережі під станом, текстом або файлом CSV. Якщо логер не встигає, часті читання зупиняються самі.",
+        "🔌 Нові сповіщення, типово вимкнені: інвертор відключився від мережі, коли вона ще була (напруга вийшла за його межі; будинок живиться від батареї), і знову підключився — через скільки секунд."
+      ],
+      "ru": [
+        "📈 Записи сети вокруг отключений для того, кто настраивает ваш инвертор: включите их в ⚙️ Настройки → инвертор → 📈 Записи сети вокруг отключений. Тогда бот читает инвертор ещё и каждые 2 секунды и сохраняет напряжение сети за 2 минуты до и 3 минуты после каждого отключения и возврата: в ⚡ Напряжение сети под состоянием, текстом или файлом CSV. Если логгер не успевает, частые чтения останавливаются сами.",
+        "🔌 Новые оповещения, по умолчанию выключены: инвертор отключился от сети, когда она ещё была (напряжение вышло за его пределы; дом питается от батареи), и снова подключился — через сколько секунд."
+      ]
+    }
+  },
+  {
     "id": 34,
     "date": "2026-12-13",
     "lines": {

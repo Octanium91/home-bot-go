@@ -29,8 +29,15 @@ const (
 	voltageEpisodes = 10
 )
 
-// cbVoltageReport handles "inv:volt:<id>".
+// cbVoltageReport handles "inv:volt:<id>", and the records of the grid
+// (traces.go).
 func (b *Bot) cbVoltageReport(ctx context.Context, c *call, arg string) {
+	for _, action := range []string{"tr", "csv"} {
+		if rest, ok := strings.CutPrefix(arg, action+":"); ok {
+			b.cbTrace(ctx, c, action, rest)
+			return
+		}
+	}
 	id, err := strconv.ParseInt(arg, 10, 64)
 	if err != nil {
 		b.answer(ctx, c, b.t(c.lang, "core.invalid_choice"), false)
@@ -43,7 +50,9 @@ func (b *Bot) cbVoltageReport(ctx context.Context, c *call, arg string) {
 	}
 	b.answer(ctx, c, "", false)
 	text := b.voltageReport(ctx, c.lang, c.home, inv, b.now())
-	b.edit(ctx, c, text, keyboard(b.backRow(c.lang, domain.CBInverterStatus+arg)))
+	rows := b.traceRows(ctx, c.lang, c.home, inv)
+	rows = append(rows, b.backRow(c.lang, domain.CBInverterStatus+arg))
+	b.edit(ctx, c, text, keyboard(rows...))
 }
 
 // voltageReport renders the report as of now.
@@ -104,6 +113,13 @@ func (b *Bot) voltageReport(ctx context.Context, lang domain.Language, home *dom
 		sb.WriteString("\n" + strings.Join(episodes, "\n"))
 	}
 	sb.WriteString("\n\n" + b.t(lang, "bot.volt.limits"))
+	// The records of the grid around its events: below as buttons, or how
+	// to turn them on.
+	if inv.GridTrace {
+		sb.WriteString(" " + b.t(lang, "bot.volt.traces_on"))
+	} else {
+		sb.WriteString("\n\n" + b.t(lang, "bot.volt.traces_off"))
+	}
 	return sb.String()
 }
 

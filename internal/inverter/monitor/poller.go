@@ -70,6 +70,11 @@ type poller struct {
 	// the logger, for the sample to tell.
 	infoAt time.Time
 	found  []domain.InverterEvent
+
+	// tr keeps the records of the grid (trace.go) and nextFullAt is when
+	// the next regular read is due; only the run goroutine uses them.
+	tr         tracer
+	nextFullAt time.Time
 }
 
 // infoEvery bounds how often a fresh connection reads the device
@@ -182,26 +187,53 @@ func (p *poller) run(ctx context.Context) {
 
 	timer := time.NewTimer(0)
 	defer timer.Stop()
+	// The light reads of the records (trace.go), between the regular ones.
+	fast := time.NewTimer(time.Hour)
+	fast.Stop()
+	defer fast.Stop()
+	var fastC <-chan time.Time
+	armFast := func() {
+		fastC = nil
+		if p.tracing() && !p.tr.off {
+			fast.Reset(p.fastDelay())
+			fastC = fast.C
+		}
+	}
+	rearm := func() {
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		d := p.nextDelay()
+		p.nextFullAt = time.Now().Add(d)
+		timer.Reset(d)
+	}
+	armFast()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
 			_, _ = p.sample(ctx)
-			timer.Reset(p.nextDelay())
+			d := p.nextDelay()
+			p.nextFullAt = time.Now().Add(d)
+			timer.Reset(d)
+		case <-fastC:
+			if p.fastTick(ctx) {
+				// The grid changed: a regular read tells it at once.
+				_, _ = p.sample(ctx)
+				rearm()
+			}
+			armFast()
 		case req := <-p.refreshCh:
 			t, err := p.sample(ctx)
 			select {
 			case req.reply <- refreshResult{t: t, err: err}:
 			default: // reply is buffered; a vanished caller is fine
 			}
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			timer.Reset(p.nextDelay())
+			rearm()
 		}
 	}
 }
@@ -222,6 +254,8 @@ func (p *poller) loadState(ctx context.Context) {
 		p.logger.Warn("monitor: load persisted state, starting fresh", "err", err)
 		st = &domain.InverterState{InverterID: p.inv.ID}
 	}
+	// A new poller tries the light reads of the records again.
+	st.TracePaused = false
 	p.mu.Lock()
 	p.state = st
 	p.mu.Unlock()
@@ -252,6 +286,11 @@ func (p *poller) sample(ctx context.Context) (*domain.Telemetry, error) {
 		p.logger.Debug("monitor: read failed", "err", readErr)
 	} else if err := p.m.repos.Inverters.TouchLastSeen(ctx, p.inv.ID, now); err != nil {
 		p.logger.Warn("monitor: touch last seen", "err", err)
+	}
+	if readErr == nil && p.tracing() {
+		s := traceSampleOf(t, true)
+		p.tr.lastFull = &s
+		p.pushSample(ctx, s)
 	}
 
 	// Deliver and store events before persisting the state: if the process
@@ -416,6 +455,9 @@ func (p *poller) handleEvents(ctx context.Context, events []domain.InverterEvent
 			p.logger.Warn("monitor: store event", "event", ev.Type, "err", err)
 		}
 		p.logger.Info("monitor: inverter event", "event", ev.Type, "notified", ev.Notified, "details", ev.Details)
+	}
+	if p.tracing() {
+		p.startTraces(ctx, events)
 	}
 }
 

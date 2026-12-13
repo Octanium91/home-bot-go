@@ -56,7 +56,15 @@ const (
 	detailVMin    = "min_v"
 	detailVMax    = "max_v"
 	detailQuiet   = "quiet"
+	detailHz      = "frequency_hz"
+	detailOffS    = "off_s"
+	detailBackS   = "back_s"
 )
+
+// relayVoltage is the grid's voltage above which the inverter letting go of
+// the grid is its own doing (EventGridRelayOff), not the grid gone: the
+// same bound the drivers count the grid present by.
+const relayVoltage = 100.0
 
 // Evaluate feeds one successful telemetry sample through the telemetry FSM.
 //
@@ -147,6 +155,7 @@ func Evaluate(prev *domain.InverterState, inv *domain.Inverter, t *domain.Teleme
 		next.GridBackAt = &back
 	}
 	next.GridPresent = gridPresent
+	evaluateRelay(next, t, now, emit, fire)
 	for _, ev := range evaluateVoltage(next, t, now, cfg, emit) {
 		fire(ev.Type, ev.Details)
 	}
@@ -636,6 +645,7 @@ func cloneState(prev *domain.InverterState, inverterID int64) *domain.InverterSt
 	cp.VoltageSince = cloneTime(prev.VoltageSince)
 	cp.VoltageCalmSince = cloneTime(prev.VoltageCalmSince)
 	cp.VoltageToldAt = cloneTime(prev.VoltageToldAt)
+	cp.RelayOffAt = cloneTime(prev.RelayOffAt)
 	if prev.DrainWindow != nil {
 		cp.DrainWindow = append(make([]domain.DrainSample, 0, len(prev.DrainWindow)), prev.DrainWindow...)
 	}
@@ -829,3 +839,43 @@ func evaluateVoltage(st *domain.InverterState, t *domain.Telemetry, now time.Tim
 
 // round1 rounds a voltage to 0.1 V.
 func round1(v float64) float64 { return math.Round(v*10) / 10 }
+
+// evaluateRelay follows whether the inverter holds the grid
+// (Telemetry.Relay): letting go of it while the voltage is there is
+// EventGridRelayOff (the grid stays present for the bot: the inverter found
+// it out of its limits), taking it again EventGridRelayOn with how long
+// after it let go or after the grid came back. An inverter that does not
+// tell is left alone.
+func evaluateRelay(st *domain.InverterState, t *domain.Telemetry, now time.Time, emit bool,
+	fire func(domain.EventType, map[string]any)) {
+	on, known := t.Relay()
+	if !known {
+		st.RelayKnown, st.RelayOffAt = false, nil
+		return
+	}
+	if emit && st.RelayKnown && on != st.RelayOn {
+		details := map[string]any{detailVoltage: round1(t.GridVoltage)}
+		if t.GridFrequencyHz > 0 {
+			details[detailHz] = math.Round(t.GridFrequencyHz*100) / 100
+		}
+		switch {
+		case !on && t.GridVoltage > relayVoltage:
+			off := now
+			st.RelayOffAt = &off
+			fire(domain.EventGridRelayOff, details)
+		case on:
+			switch {
+			case st.RelayOffAt != nil:
+				details[detailOffS] = int(now.Sub(*st.RelayOffAt) / time.Second)
+			case st.GridBackAt != nil:
+				details[detailBackS] = int(now.Sub(*st.GridBackAt) / time.Second)
+			}
+			fire(domain.EventGridRelayOn, details)
+		}
+	}
+	if on || t.GridVoltage <= relayVoltage {
+		// Taken again, or the grid itself gone: not the inverter's doing.
+		st.RelayOffAt = nil
+	}
+	st.RelayKnown, st.RelayOn = true, on
+}

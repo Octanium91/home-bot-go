@@ -161,6 +161,11 @@ type Profile struct {
 	// MaxBlockRegisters long. Blocks[0] must contain the identification
 	// registers (device type, serial, rated power) so Info can read it alone.
 	Blocks []Block
+	// Fast is the one block a light read takes (Driver.ReadFast): the
+	// grid's voltage, whether the inverter holds the grid when the family
+	// tells it there, the powers and the battery; nil when the family has
+	// none.
+	Fast []Block
 	// Fields are the decoded values.
 	Fields []Field
 	// Map assigns fields to telemetry attributes.

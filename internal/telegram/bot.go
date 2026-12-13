@@ -25,6 +25,7 @@
 package telegram
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -185,6 +186,7 @@ func (d Deps) validate() error {
 // in-memory fake so that handlers can be exercised without the network.
 type api interface {
 	SendMessage(ctx context.Context, params *bot.SendMessageParams) (*models.Message, error)
+	SendDocument(ctx context.Context, params *bot.SendDocumentParams) (*models.Message, error)
 	EditMessageText(ctx context.Context, params *bot.EditMessageTextParams) (*models.Message, error)
 	EditMessageReplyMarkup(ctx context.Context, params *bot.EditMessageReplyMarkupParams) (*models.Message, error)
 	DeleteMessage(ctx context.Context, params *bot.DeleteMessageParams) (bool, error)
@@ -561,6 +563,20 @@ func (b *Bot) sendMarkup(ctx context.Context, chatID int64, text string, markup 
 		last = msg
 	}
 	return last, nil
+}
+
+// sendDocument sends a file made in memory (a record for the installers).
+func (b *Bot) sendDocument(ctx context.Context, chatID int64, filename string, data []byte, caption string) error {
+	params := &bot.SendDocumentParams{
+		ChatID:   chatID,
+		Document: &models.InputFileUpload{Filename: filename, Data: bytes.NewReader(data)},
+		Caption:  caption,
+	}
+	b.paceReply(ctx, chatID)
+	if _, err := slowDown(ctx, func() (*models.Message, error) { return b.api.SendDocument(ctx, params) }); err != nil {
+		return fmt.Errorf("telegram: send document to %d: %w", chatID, err)
+	}
+	return nil
 }
 
 // editText replaces the text (and keyboard) of an earlier bot message. When

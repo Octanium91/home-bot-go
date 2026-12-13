@@ -217,6 +217,21 @@ type InverterRepository interface {
 	SetAlerts(ctx context.Context, inverterID int64, m map[EventType]bool) error
 }
 
+// GridTraceRepository keeps the records of the grid around its events
+// (InverterRepository's inverters own them; pruned with the history).
+type GridTraceRepository interface {
+	// Create stores a record with the samples it has so far and fills ID.
+	Create(ctx context.Context, t *GridTrace) error
+	// Finish stores the samples of a record and marks it done.
+	Finish(ctx context.Context, t *GridTrace) error
+	// List returns the records of an inverter, newest first, without their
+	// samples.
+	List(ctx context.Context, inverterID int64, limit int) ([]*GridTrace, error)
+	// Get returns one record of the inverter with its samples
+	// (ErrNotFound when there is none).
+	Get(ctx context.Context, inverterID, id int64) (*GridTrace, error)
+}
+
 // InverterStateRepository persists the telemetry FSM state.
 type InverterStateRepository interface {
 	// Get returns ErrNotFound when no state was stored yet.
@@ -325,6 +340,9 @@ type Repositories struct {
 	Inverters      InverterRepository
 	InverterStates InverterStateRepository
 	InverterEvents InverterEventRepository
+	// GridTraces are the records of the grid around its events; nil keeps
+	// none (tests).
+	GridTraces GridTraceRepository
 	// Outbox and Outages back the delivery of notifications while Telegram
 	// is unreachable; without them notifications are sent directly.
 	Outbox  OutboxRepository

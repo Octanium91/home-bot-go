@@ -56,6 +56,8 @@ const (
 	EntryInverterMoved    = "inverter_moved"
 	EntryInverterEnabled  = "inverter_enabled"
 	EntryInverterDisabled = "inverter_disabled"
+	EntryGridTraceOn      = "grid_trace_on"
+	EntryGridTraceOff     = "grid_trace_off"
 	EntryInviteCreated    = "invite_created"
 	EntryInviteRevoked    = "invite_revoked"
 	EntryMemberJoined     = "member_joined"

@@ -359,6 +359,22 @@ func (s *Inverters) SetEnabled(ctx context.Context, userID, id int64, enabled bo
 	return nil
 }
 
+// SetGridTrace turns the records of the grid around its events on or off
+// (Inverter.GridTrace). The caller reloads the monitor afterwards.
+func (s *Inverters) SetGridTrace(ctx context.Context, userID, id int64, on bool) error {
+	if err := s.update(ctx, userID, id, func(inv *domain.Inverter) { inv.GridTrace = on }); err != nil {
+		return err
+	}
+	entry := domain.EntryGridTraceOff
+	if on {
+		entry = domain.EntryGridTraceOn
+	}
+	journal.Record(ctx, s.repos.Journal, domain.JournalEntry{
+		UserID: userID, InverterID: id, Category: domain.JournalDevice, Type: entry, OccurredAt: s.now(),
+	})
+	return nil
+}
+
 // update loads the user's inverter, applies fn and persists it.
 func (s *Inverters) update(ctx context.Context, userID, id int64, fn func(*domain.Inverter)) error {
 	inv, err := s.Get(ctx, userID, id)

@@ -93,7 +93,8 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 | `meter_readings` | one row per meter per period; `submitted_at` set on confirmation (`submitted_by` who confirmed); `created_by` who recorded it |
 | `photos` | every photo sent to the bot with its downloaded copy, the queue of the background reader (`status`, `retry_at`, `attempts`), the value or the receipt (`receipt JSONB`) read and by whom, whether its card still has to reach the user (`card_pending`), its album (`group_id`, `lead_id`: the photo whose card carries the album's receipt), the reading recorded from it, when its card waiting for a check was last brought back (`nudged_at`, `nudges`, migration 00012) (§6); the copy goes once the photo is recorded, and with the journal after `history_months` |
 | `reminder_log` | idempotency ledger `(user, kind, period, stage)` for the scheduler |
-| `inverters` | host/port/protocol/logger serial, rated power (+ source), thresholds, enabled, `mode` (`auto` / `backup` / `solar`, §4.4) |
+| `inverters` | host/port/protocol/logger serial, rated power (+ source), thresholds, enabled, `mode` (`auto` / `backup` / `solar`, §4.4), `grid_trace` (the records of the grid, §4.4, migration 00026) |
+| `grid_traces` | the records of the grid around its events (§4.4): the inverter, the journal entry of the event, its kind and time, the samples as one JSON array, `done`; pruned with the history (`history_months`) |
 | `inverter_alerts` | `(inverter_id, event) → enabled` toggles |
 | `inverter_state` | serialized `domain.InverterState` (FSM state + timers) |
 | `event_log` | the house event journal (§11): every event, inverter ones included, kept for the owner's `history_months` |
@@ -270,6 +271,7 @@ One poller goroutine per enabled inverter. Each sample goes through a pure
 |-------|------|
 | `grid_lost` / `grid_restored` | edge on `GridPresent` |
 | `grid_voltage` / `grid_voltage_normal` | the grid's voltage out of `VoltageLow`..`VoltageHigh` (207..253 V, 230 V ± 10 %, EN 50160) on two samples in a row, or once beyond it by `VoltageFar` (12 V), with the grid there and not in its first `VoltageSettle` (30 s, `GridBackAt`) / back within the norm minus `VoltageHysteresis` (3 V) for `VoltageCalm` (2 min). Details: `kind` (`low`, `high`), `voltage_v`, `before_v` (the last one within the norm); the end has `min_v`, `max_v` (of the samples out of the calm band) and `minutes`. An episode opened within `VoltageAlertEvery` (30 min) of the last one told is `quiet`: journaled only, and so is its end. The grid lost ends an episode without a word (`grid_lost` carries `voltage_v`, the voltage just before). Off by default (`EventType.OnByDefault`; the toggle group "Grid voltage"). Only what lasts a sample or more is seen: the bot reads every 10 s, and the inverter's value is an RMS it refreshes about once a second |
+| `grid_relay_off` / `grid_relay_on` | the inverter's grid-connected register (Deye reg 194 single-phase, 552 three-phase; `Telemetry.Relay`) goes off while the voltage is still above 100 V: the inverter let go of a grid it found out of its own limits, and the house runs on the battery although `GridPresent` stays (the drivers count the grid by its voltage as well) / goes on again, with `off_s` (seconds since it let go) or `back_s` (since the grid came back: after every outage). Details: `voltage_v`, `frequency_hz`. Off by default (the toggle group "Inverter leaves or takes the grid") |
 | `on_battery` | edge: grid absent **and** battery discharging (< −50 W) |
 | `battery_low` | SOC < threshold; re-arms above threshold + hysteresis |
 | `battery_drain` | grid absent ≥ `DrainWindow` (30 min) and the average battery discharge over that window above `DrainMinWatts` (1000 W) for `DrainSettle` (5 min, `DrainOverSince`), with the house still above the limit over the last 2 minutes; tells the average of the last 5 minutes, the house's pace (told the moment the rolling average crossed, it always read just above 1000 W; with the settle and the last 2 minutes a kettle long switched off no longer warns); projects the time to empty from the SOC fall over the window. Once per discharge, repeated once with fresh figures when SOC < `DrainLowSOC` (50%) whatever the drain is by then (not repeated if the first one already showed it below); both re-arm only with the grid back and SOC ≥ `DrainRearmSOC` (90%) |
@@ -295,6 +297,32 @@ the lowest, mean and highest of the last 14 days (`inverter_days`) and the
 last 10 episodes from the journal, plain text to forward to whoever sets the
 inverter up. The extremes of a history row come from
 `InverterState.MinuteVoltageMin/Max`, kept over every sample of the minute.
+
+**The records of the grid** (`trace.go`; `Inverter.GridTrace`, off by
+default, ⚙️ Settings → the inverter → 📈 Grid records around outages): the
+poller also reads the inverter lightly (`domain.FastReader`, Deye
+`Profile.Fast`: one request of 150..194 single-phase, 586..653
+three-phase) every `TraceEvery` (2 s, or 4 × the last round trip) between
+the regular reads, skipping one due within 0.5 s, into a ring of the last
+`TraceBefore` (2 min); the light samples also feed the minute extremes. A
+light read that sees the grid or the inverter's hold of it change makes a
+regular read at once, so `grid_lost` comes within seconds. `grid_lost`,
+`grid_restored`, `grid_relay_off` (and `grid_relay_on` with no record
+running) start a record: the ring is stored at once (`grid_traces`) and the
+samples of the next `TraceAfter` (3 min: the inverter takes a returned grid
+a minute or more after it comes) are added; then the record is done and its
+summary journaled (`grid_trace`, journal-only: the voltage before, at which
+the inverter let go, the first after, when it settled within the norm minus
+the hysteresis for 30 s, when the inverter took the grid, fault codes;
+`SummarizeTrace`). A failed light read never counts towards offline: it
+drops the connection (the next regular read dials), waits `TracePause`
+(30 s) doubling up to 10 min, and after 5 in a row the light reads stop
+until the poller restarts (`grid_trace_paused`, journal-only, a status
+line): the records go on from the regular reads. The ⚡ report lists the last
+5 records (`inv:volt:tr:<inverter>:<record>`, `telegram/traces.go`): the
+summary and the voltage sample by sample within 20 s of the event, every
+10 s further out; 📄 CSV sends every sample as a file
+(`inv:volt:csv:...`) for whoever sets the inverter up.
 State (including the `*Since` timers) is persisted after every sample so a
 restart does not reset a running overheat timer.
 
@@ -855,7 +883,7 @@ repository is a no-op, a failure is logged).
 
 | Category | Type | Written by | Details |
 |----------|------|------------|---------|
-| `inverter` | every `domain.EventType` (`grid_lost`, `grid_restored`, `grid_voltage`, `grid_voltage_normal`, `on_battery`, `battery_low`, `battery_drain`, `charging_started`, `battery_full`, `generator_started`, `full_load`, `pv_started`, `pv_stopped`, `solar_found`, `overheat`, `device_changed`, `offline`, `online`) | monitor (`InverterEventRepository` is backed by the journal) | the event's values; `grid_restored` carries `off_minutes`, how long the grid was gone; `notified` column: whether the alert went out |
+| `inverter` | every `domain.EventType` (`grid_lost`, `grid_restored`, `grid_voltage`, `grid_voltage_normal`, `grid_relay_off`, `grid_relay_on`, `grid_trace`, `grid_trace_paused`, `on_battery`, `battery_low`, `battery_drain`, `charging_started`, `battery_full`, `generator_started`, `full_load`, `pv_started`, `pv_stopped`, `solar_found`, `overheat`, `device_changed`, `offline`, `online`) | monitor (`InverterEventRepository` is backed by the journal) | the event's values; `grid_restored` carries `off_minutes`, how long the grid was gone; `notified` column: whether the alert went out |
 | `connectivity` | `telegram_offline` / `telegram_online` | telegram link watcher | `error` / `since`, `minutes` |
 | `connectivity` | `bot_down` (at the time the bot stopped) | telegram `RecordStartup` | `until`, `minutes` |
 | `reminder` | `reminder_sent` | scheduler | `kind`, `period`, `stage` |
@@ -1201,7 +1229,7 @@ miscounted the outages; with the tools it got the numbers right. The tools:
 | `journal` | `event_log`, by category and type, most recent first |
 | `payments` | the payments for the months asked or paid in them (a bill is paid the month after) |
 | `meter_readings` | the readings by month with the consumption |
-| `about_bot` | the build that runs and the changelog (§14), in the language of the question; prompt version 4 |
+| `about_bot` | the build that runs and the changelog (§14), in the language of the question; prompt version 5 |
 
 The money tools (`payments`, `meter_readings`) are offered only to the roles
 that see the money; the journal hides the finance entries from them and the

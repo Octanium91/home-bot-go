@@ -76,6 +76,7 @@ var alertGroups = []struct {
 	{"link", []domain.EventType{domain.EventOffline, domain.EventOnline}},
 	{"generator", []domain.EventType{domain.EventGeneratorStarted}},
 	{"voltage", []domain.EventType{domain.EventGridVoltage, domain.EventGridVoltageNormal}},
+	{"relay", []domain.EventType{domain.EventGridRelayOff, domain.EventGridRelayOn}},
 }
 
 // inverterMenu renders what a household sets of one inverter: what it is
@@ -108,6 +109,7 @@ func (b *Bot) inverterMenu(ctx context.Context, c *call, inv *domain.Inverter) (
 			btn(b.t(lang, "bot.invset.btn_alerts"), cbInv+"alerts:"+id)),
 		row(btn(b.t(lang, "bot.invset.btn_mode", map[string]any{"Mode": b.t(lang, "bot.invset.mode."+string(inv.ModeOrAuto()))}), cbInv+"mode:"+id)),
 		row(btn(b.t(lang, "bot.invset.btn_threshold", map[string]any{"Pct": inv.BatteryLowPct}), cbInv+"edit:threshold:"+id)),
+		row(toggleButton(inv.GridTrace, b.t(lang, "bot.invset.btn_trace"), cbInv+"trace:"+id)),
 		row(btn(b.t(lang, "bot.invset.btn_rename"), cbInv+"edit:name:"+id)),
 		row(btn(b.t(lang, "bot.invset.btn_tech"), cbInv+"tech:"+id)),
 		row(btn(b.t(lang, "bot.invset.btn_list"), cbInv+"list")),
@@ -321,6 +323,18 @@ func (b *Bot) cbInverter(ctx context.Context, c *call, arg string) {
 		b.reloadMonitor(ctx, c)
 		b.answer(ctx, c, b.t(lang, "bot.invset.power_refreshed", map[string]any{"Watts": watts}), false)
 		b.showTech(ctx, c, id)
+	case "trace":
+		if err := b.deps.Inverters.SetGridTrace(ctx, c.home.ID, id, !inv.GridTrace); err != nil {
+			b.answer(ctx, c, b.errorMessage(lang, err), true)
+			return
+		}
+		b.reloadMonitor(ctx, c)
+		key := "bot.invset.trace_on"
+		if inv.GridTrace {
+			key = "bot.invset.trace_off"
+		}
+		b.answer(ctx, c, b.t(lang, key), true)
+		b.showMenu(ctx, c, id)
 	case "toggle":
 		if err := b.deps.Inverters.SetEnabled(ctx, c.home.ID, id, !inv.Enabled); err != nil {
 			b.answer(ctx, c, b.errorMessage(lang, err), true)
