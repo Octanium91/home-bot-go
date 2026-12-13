@@ -198,14 +198,53 @@ WITH grid_events AS (
      WHERE type = 'grid_lost' AND occurred_at >= $2 AND occurred_at < $3
 )
 SELECT l.began, l.ended, l.ongoing, l.restored, l.soc_start, l.soc_end,
-       h.samples, h.soc_min, h.load_avg, h.load_max
+       h.samples, h.soc_min, h.load_avg, h.load_max, vb.v, va.v
   FROM lost l
+  LEFT JOIN LATERAL (
+       SELECT grid_voltage_v AS v FROM inverter_telemetry
+        WHERE inverter_id = $1 AND grid_present AND grid_voltage_v > 0
+          AND taken_at < l.began AND taken_at >= l.began - interval '5 minutes'
+        ORDER BY taken_at DESC LIMIT 1) vb ON TRUE
+  LEFT JOIN LATERAL (
+       SELECT grid_voltage_v AS v FROM inverter_telemetry
+        WHERE inverter_id = $1 AND grid_present AND grid_voltage_v > 0 AND l.restored
+          AND taken_at > l.ended AND taken_at <= l.ended + interval '5 minutes'
+        ORDER BY taken_at LIMIT 1) va ON TRUE
  CROSS JOIN LATERAL (
        SELECT count(*)::int AS samples, min(battery_soc)::int AS soc_min,
               round(avg(load_power_w))::int AS load_avg, max(load_power_w) AS load_max
          FROM inverter_telemetry
         WHERE inverter_id = $1 AND taken_at >= l.began AND taken_at <= l.ended) h
  ORDER BY l.began`
+
+	// sqlVoltageRows are the minutes of the history in [$2, $3), within
+	// the local times $5..$6 of the zone $4 when given (through midnight
+	// when $6 is earlier): the voltage with the grid, and its extremes of
+	// the minute (the last sample for the rows before migration 00025),
+	// as sqlRollUpDay takes them.
+	sqlVoltageRows = `
+WITH r AS (
+    SELECT taken_at, taken_at AT TIME ZONE $4 AS local,
+           grid_present AND grid_voltage_v > 0 AS on_grid,
+           CASE WHEN grid_present AND grid_voltage_v > 0 THEN grid_voltage_v END AS v,
+           COALESCE(grid_voltage_min_v, CASE WHEN grid_present AND grid_voltage_v > 0 THEN grid_voltage_v END) AS lo,
+           COALESCE(grid_voltage_max_v, CASE WHEN grid_present AND grid_voltage_v > 0 THEN grid_voltage_v END) AS hi,
+           grid_voltage_min_v IS NOT NULL AS ext
+      FROM inverter_telemetry
+     WHERE inverter_id = $1 AND taken_at >= $2 AND taken_at < $3
+       AND ($5::text IS NULL OR CASE WHEN $5::text::time <= $6::text::time
+            THEN (taken_at AT TIME ZONE $4)::time >= $5::text::time AND (taken_at AT TIME ZONE $4)::time < $6::text::time
+            ELSE (taken_at AT TIME ZONE $4)::time >= $5::text::time OR (taken_at AT TIME ZONE $4)::time < $6::text::time END)
+)
+SELECT %s AS k, count(DISTINCT local::date)::int, count(*)::int, (count(*) FILTER (WHERE on_grid))::int,
+       (count(*) FILTER (WHERE ext))::int,
+       min(lo), avg(v), max(hi),
+       (count(*) FILTER (WHERE lo < $7))::int, (count(*) FILTER (WHERE hi > $8))::int,
+       (array_agg(taken_at ORDER BY lo) FILTER (WHERE lo IS NOT NULL))[1],
+       (array_agg(taken_at ORDER BY hi DESC) FILTER (WHERE hi IS NOT NULL))[1]
+  FROM r
+ GROUP BY 1
+ ORDER BY 1`
 
 	sqlDays = `
 SELECT inverter_id, day, samples,
@@ -337,13 +376,51 @@ func (r *InverterStates) GridOutages(ctx context.Context, inverterID int64, from
 	scan := func(row rowScanner) (*domain.GridOutage, error) {
 		o := domain.GridOutage{InverterID: inverterID}
 		err := row.Scan(&o.Began, &o.Ended, &o.Ongoing, &o.Restored, &o.SOCStart, &o.SOCEnd,
-			&o.Samples, &o.SOCMin, &o.LoadAvgW, &o.LoadMaxW)
+			&o.Samples, &o.SOCMin, &o.LoadAvgW, &o.LoadMaxW, &o.VoltageBefore, &o.VoltageAfter)
 		if err != nil {
 			return nil, err
 		}
 		return &o, nil
 	}
 	return queryAll(ctx, r.pool, "list grid outages", scan, sqlGridOutages, inverterID, from, to, now)
+}
+
+// VoltageBuckets groups the grid's voltage of the minute history as q asks.
+func (r *InverterStates) VoltageBuckets(ctx context.Context, inverterID int64, q domain.VoltageQuery) ([]*domain.VoltageBucket, error) {
+	var clockFrom, clockTo *string
+	if q.ClockFrom != "" && q.ClockTo != "" {
+		clockFrom, clockTo = &q.ClockFrom, &q.ClockTo
+	}
+	args := []any{inverterID, q.From, q.To, q.Zone, clockFrom, clockTo, q.Low, q.High}
+	var key string
+	switch q.By {
+	case "time":
+		if q.Step < time.Minute {
+			return nil, fmt.Errorf("voltage buckets: step %v is under a minute", q.Step)
+		}
+		key = "date_bin(make_interval(secs => $9), taken_at, $2)"
+		args = append(args, q.Step.Seconds())
+	case "day":
+		key = "local::date"
+	case "hour":
+		key = "extract(hour FROM local)::int"
+	default:
+		return nil, fmt.Errorf("voltage buckets: unknown grouping %q", q.By)
+	}
+	scan := func(row rowScanner) (*domain.VoltageBucket, error) {
+		var b domain.VoltageBucket
+		var k any = &b.Start
+		if q.By == "hour" {
+			k = &b.Hour
+		}
+		err := row.Scan(k, &b.Days, &b.Rows, &b.GridRows, &b.WithExtremes, &b.Min, &b.Avg, &b.Max,
+			&b.Below, &b.Above, &b.MinAt, &b.MaxAt)
+		if err != nil {
+			return nil, err
+		}
+		return &b, nil
+	}
+	return queryAll(ctx, r.pool, "group grid voltage", scan, fmt.Sprintf(sqlVoltageRows, key), args...)
 }
 
 // scanInverterDay reads one inverter_days row in sqlDays order.

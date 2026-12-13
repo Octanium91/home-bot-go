@@ -1332,3 +1332,7 @@ func seedBill(t testingT, repos *domain.Repositories, userID int64, p domain.Per
 	}
 	return pay
 }
+
+func (*fakeInverterStates) VoltageBuckets(context.Context, int64, domain.VoltageQuery) ([]*domain.VoltageBucket, error) {
+	return nil, nil
+}

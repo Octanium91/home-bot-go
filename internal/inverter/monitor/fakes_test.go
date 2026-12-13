@@ -706,3 +706,7 @@ func (f *fakeStates) setGetErr(err error) {
 	defer f.mu.Unlock()
 	f.getErr = err
 }
+
+func (*fakeStates) VoltageBuckets(context.Context, int64, domain.VoltageQuery) ([]*domain.VoltageBucket, error) {
+	return nil, nil
+}

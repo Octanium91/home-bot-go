@@ -75,7 +75,7 @@ func tools() []*tool {
 		{def: llm.Tool{Name: "energy_days",
 			Description: "Day summaries of the power: hours with and without the grid, outages, the longest outage, " +
 				"kWh the house used, kWh taken from the grid (includes charging the battery), kWh the battery gave and took, " +
-				"solar kWh (homes with panels), grid voltage range. One row per day, ISO week (Mon-Sun), month or one total row; " +
+				"solar kWh (homes with panels), grid voltage lowest / average / highest and how many times it left the norm 207-253 V. One row per day, ISO week (Mon-Sun), month or one total row; " +
 				"the summary line has the totals of the whole range.",
 			Parameters: object(map[string]any{
 				"date_from": dateParam, "date_to": dateParam2,
@@ -85,7 +85,7 @@ func tools() []*tool {
 			run: toolEnergyDays},
 		{def: llm.Tool{Name: "outages",
 			Description: "Grid outages one by one: start, end, minutes, battery charge at start and end, the lowest charge, " +
-				"the average house load. The summary has the count, total and average duration, the longest one and the lowest charge.",
+				"the average house load, the grid voltage of the minute before it and of the first minute after the return. The summary has the count, total and average duration, the longest one and the lowest charge.",
 			Parameters: object(map[string]any{
 				"date_from": dateParam, "date_to": dateParam2,
 				"min_minutes": map[string]any{"type": "integer", "description": "only outages at least this long"},
@@ -93,6 +93,7 @@ func tools() []*tool {
 				"limit":       map[string]any{"type": "integer", "description": "rows to show, default 15, at most 40"},
 			}, "date_from", "date_to")},
 			run: toolOutages},
+		{def: toolGridVoltageDef(), run: toolGridVoltage},
 		{def: llm.Tool{Name: "battery",
 			Description: "The battery: its usable energy learnt from past discharges, the charge now, and how many hours " +
 				"it carries the house at the load now, at the average load of the last 7 days, at the average load " +
@@ -345,6 +346,19 @@ type dayGroup struct {
 	outages, longest int
 	energy           map[domain.EnergyCounter]float64
 	vMin, vMax       *float64
+	// vSum and vDays add up the day averages of the voltage; episodes are
+	// the times it left the norm.
+	vSum            float64
+	vDays, episodes int
+}
+
+// avg is the mean of the day averages of the voltage of g.
+func (g *dayGroup) vAvg() *float64 {
+	if g.vDays == 0 {
+		return nil
+	}
+	v := g.vSum / float64(g.vDays)
+	return &v
 }
 
 func toolEnergyDays(ctx context.Context, e *env, args map[string]any) (*table, error) {
@@ -399,6 +413,11 @@ func toolEnergyDays(ctx context.Context, e *env, args map[string]any) (*table, e
 				}
 				g.vMin = minPtr(g.vMin, d.GridVoltageMin)
 				g.vMax = maxPtr(g.vMax, d.GridVoltageMax)
+				if d.GridVoltageAvg != nil {
+					g.vSum += *d.GridVoltageAvg
+					g.vDays++
+				}
+				g.episodes += d.VoltageEpisodes
 			}
 		}
 		prefix := ""
@@ -417,6 +436,11 @@ func toolEnergyDays(ctx context.Context, e *env, args map[string]any) (*table, e
 			f1(total.energy[domain.CounterLoad]), f1(total.energy[domain.CounterGridImport]),
 			f1(total.energy[domain.CounterBatteryDischarge]), f1(total.energy[domain.CounterBatteryCharge]),
 			solarNote(solar, total))
+		if total.vMin != nil && total.vMax != nil {
+			cfg := domain.DefaultMonitorConfig()
+			t.note("%sGrid voltage %s to %s V (average %s), left the norm %.0f-%.0f V %d times (counted only since the bot records them).",
+				prefix, f1(*total.vMin), f1(*total.vMax), optF1(total.vAvg()), cfg.VoltageLow, cfg.VoltageHigh, total.episodes)
+		}
 		if by == "total" {
 			continue
 		}
@@ -433,7 +457,7 @@ func toolEnergyDays(ctx context.Context, e *env, args map[string]any) (*table, e
 			if solar {
 				t.headers = append(t.headers, "solar_kwh")
 			}
-			t.headers = append(t.headers, "grid_v_min", "grid_v_max")
+			t.headers = append(t.headers, "grid_v_min", "grid_v_avg", "grid_v_max", "v_out_of_norm")
 		}
 		for _, g := range groups {
 			row := []string{g.key}
@@ -449,7 +473,7 @@ func toolEnergyDays(ctx context.Context, e *env, args map[string]any) (*table, e
 			if solar {
 				row = append(row, f1(g.energy[domain.CounterPV]))
 			}
-			row = append(row, optF1(g.vMin), optF1(g.vMax))
+			row = append(row, optF1(g.vMin), optF1(g.vAvg()), optF1(g.vMax), strconv.Itoa(g.episodes))
 			t.add(row...)
 		}
 	}
@@ -568,7 +592,7 @@ func toolOutages(ctx context.Context, e *env, args map[string]any) (*table, erro
 			}
 		}
 	}
-	t := &table{headers: []string{"start", "end", "minutes", "charge_start", "charge_end", "lowest_charge", "avg_load_w"}}
+	t := &table{headers: []string{"start", "end", "minutes", "charge_start", "charge_end", "lowest_charge", "avg_load_w", "v_before", "v_after"}}
 	multi := len(e.inverters) > 1
 	if multi {
 		t.headers = append([]string{"inverter"}, t.headers...)
@@ -619,7 +643,7 @@ func toolOutages(ctx context.Context, e *env, args map[string]any) (*table, erro
 			end += " (return not seen)"
 		}
 		row := []string{e.localTime(o.Began), end, strconv.Itoa(o.Minutes()), optInt(o.SOCStart), optInt(o.SOCEnd),
-			optInt(o.SOCMin), optInt(o.LoadAvgW)}
+			optInt(o.SOCMin), optInt(o.LoadAvgW), optF1(o.VoltageBefore), optF1(o.VoltageAfter)}
 		if multi {
 			row = append([]string{it.inv}, row...)
 		}

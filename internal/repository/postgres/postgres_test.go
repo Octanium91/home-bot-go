@@ -1572,6 +1572,15 @@ func testGridOutages(t *testing.T, db *testDB, invID int64, at func(day, hour, m
 		mustNoErr(t, "save telemetry", states.SaveTelemetry(ctx, invID, &domain.Telemetry{
 			TakenAt: when, BatterySOC: soc, LoadPowerW: load}))
 	}
+	// The voltage of the minutes around the first outage: the last one
+	// before it within 5 minutes, the first one after the return.
+	for _, r := range []struct {
+		when time.Time
+		v    float64
+	}{{at(10, 17, 50), 230}, {at(10, 17, 57), 196}, {at(10, 20, 2), 241}, {at(10, 20, 3), 236}} {
+		mustNoErr(t, "save telemetry", states.SaveTelemetry(ctx, invID, &domain.Telemetry{
+			TakenAt: r.when, GridPresent: true, GridVoltage: r.v, BatterySOC: 100}))
+	}
 	grid(domain.EventGridLost, at(10, 18, 0), 100)
 	row(at(10, 18, 30), 95, 500)
 	row(at(10, 19, 30), 88, 701)
@@ -1598,6 +1607,9 @@ func testGridOutages(t *testing.T, db *testDB, invID int64, at func(day, hour, m
 		ip(a.LoadAvgW) != 601 || ip(a.LoadMaxW) != 701 {
 		t.Errorf("restored = %+v (soc %v→%v min %v, load %v/%v)", a, ip(a.SOCStart), ip(a.SOCEnd),
 			ip(a.SOCMin), ip(a.LoadAvgW), ip(a.LoadMaxW))
+	}
+	if a.VoltageBefore == nil || *a.VoltageBefore != 196 || a.VoltageAfter == nil || *a.VoltageAfter != 241 {
+		t.Errorf("voltage around the outage = %v / %v", a.VoltageBefore, a.VoltageAfter)
 	}
 	if b.Minutes() != 60 || b.Ongoing || b.Restored || ip(b.SOCStart) != 87 || b.SOCEnd != nil ||
 		b.Samples != 0 || b.SOCMin != nil || b.LoadAvgW != nil {
