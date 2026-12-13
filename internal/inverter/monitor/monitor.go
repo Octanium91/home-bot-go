@@ -233,5 +233,6 @@ func inverterChanged(a, b *domain.Inverter) bool {
 		a.BatteryLowPct != b.BatteryLowPct ||
 		a.OverheatTempC != b.OverheatTempC ||
 		a.Enabled != b.Enabled ||
-		a.Mode != b.Mode
+		a.Mode != b.Mode ||
+		a.GridTrace != b.GridTrace
 }

@@ -11,7 +11,7 @@ import (
 // PromptVersion numbers the system prompt together with the tools: every
 // change to either bumps it, so the log of the questions tells which
 // version answered (assistant_requests.prompt_version).
-const PromptVersion = 4
+const PromptVersion = 5
 
 // noDataMarker ends an answer the model could not give from the data; the
 // assistant strips it and records the question as unanswered.

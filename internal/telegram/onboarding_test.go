@@ -934,9 +934,20 @@ func TestSettingsMenus(t *testing.T) {
 		t.Fatalf("inverter list buttons = %v", list.inlineData())
 	}
 	tb.press(t, list.messageID, cbInv+"menu:1")
-	sub := tb.expectLast(t, "🔀 What for: 🔄 Find out by itself (now: backup)\n🪫 Battery threshold: 30%\n🔔 Alerts on: 14 of 16")
-	if got := strings.Join(sub.inlineData(), " "); got != "inv:status:1 inv:alerts:1 inv:mode:1 inv:edit:threshold:1 inv:edit:name:1 inv:tech:1 inv:list" {
+	sub := tb.expectLast(t, "🔀 What for: 🔄 Find out by itself (now: backup)\n🪫 Battery threshold: 30%\n🔔 Alerts on: 14 of 18")
+	if got := strings.Join(sub.inlineData(), " "); got != "inv:status:1 inv:alerts:1 inv:mode:1 inv:edit:threshold:1 inv:trace:1 inv:edit:name:1 inv:tech:1 inv:list" {
 		t.Fatalf("submenu buttons = %s", got)
+	}
+	// The records of the grid: off by default, a toggle explains itself.
+	for _, want := range []bool{true, false} {
+		tb.press(t, sub.messageID, cbInv+"trace:1")
+		inv, err := tb.deps.Inverters.Get(context.Background(), 1, 1)
+		if err != nil || inv.GridTrace != want {
+			t.Fatalf("records on = %v, %v; want %v", inv.GridTrace, err, want)
+		}
+	}
+	if answers := tb.api.answers; len(answers) < 2 || !strings.Contains(answers[len(answers)-2], "2 min before and 3 min after") {
+		t.Errorf("answers = %q", answers)
 	}
 	tb.press(t, sub.messageID, cbInv+"edit:name:1")
 	tb.expectLast(t, "new name")

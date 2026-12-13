@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -62,5 +63,64 @@ func TestVoltageBuckets(t *testing.T) {
 	}
 	if _, err := states.VoltageBuckets(ctx, inv.ID, domain.VoltageQuery{By: "week"}); err == nil {
 		t.Error("an unknown grouping accepted")
+	}
+}
+
+func TestGridTraces(t *testing.T) {
+	db := newTestDB(t)
+	ctx, traces := db.ctx, db.repos.GridTraces
+	u := db.newUser(t, 1)
+	inv := db.newInverter(t, u.ID, "10.0.0.11")
+	if inv.GridTrace {
+		t.Fatal("records on by default")
+	}
+	inv.GridTrace = true
+	mustNoErr(t, "turn the records on", db.repos.Inverters.Update(ctx, inv))
+	got, err := db.repos.Inverters.Get(ctx, inv.ID)
+	mustNoErr(t, "inverter", err)
+	if !got.GridTrace {
+		t.Fatal("records not kept on")
+	}
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	ev := &domain.InverterEvent{InverterID: inv.ID, Type: domain.EventGridLost, OccurredAt: now}
+	mustNoErr(t, "event", db.repos.InverterEvents.Create(ctx, ev))
+	tr := &domain.GridTrace{InverterID: inv.ID, EventID: &ev.ID, Kind: domain.EventGridLost, At: now,
+		Samples: []domain.TraceSample{{At: now.Add(-2 * time.Second), V: 196.4, Relay: 1, LoadW: 500, SOC: 90, Full: true, Hz: 49.9}}}
+	mustNoErr(t, "create", traces.Create(ctx, tr))
+	if tr.ID == 0 {
+		t.Fatal("no id")
+	}
+	tr.Samples = append(tr.Samples, domain.TraceSample{At: now, V: 0, Relay: 0, SOC: 90})
+	mustNoErr(t, "finish", traces.Finish(ctx, tr))
+	old := &domain.GridTrace{InverterID: inv.ID, Kind: domain.EventGridRestored, At: now.AddDate(0, -7, 0)}
+	mustNoErr(t, "create an old one", traces.Create(ctx, old))
+
+	list, err := traces.List(ctx, inv.ID, 5)
+	mustNoErr(t, "list", err)
+	if len(list) != 2 || list[0].ID != tr.ID || !list[0].Done || len(list[0].Samples) != 0 || list[1].Done || *list[0].EventID != ev.ID {
+		t.Fatalf("list = %+v", list)
+	}
+	one, err := traces.Get(ctx, inv.ID, tr.ID)
+	mustNoErr(t, "get", err)
+	if len(one.Samples) != 2 || one.Samples[0].V != 196.4 || !one.Samples[0].At.Equal(now.Add(-2*time.Second)) || one.Samples[1].Relay != 0 {
+		t.Fatalf("samples = %+v", one.Samples)
+	}
+	if _, err := traces.Get(ctx, inv.ID+1, tr.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("another inverter's record = %v", err)
+	}
+	if err := traces.Finish(ctx, &domain.GridTrace{InverterID: inv.ID, ID: 999}); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("finish a missing record = %v", err)
+	}
+
+	// The records go with the history of the home (3 months by default).
+	_, err = db.repos.Journal.Prune(ctx, now)
+	mustNoErr(t, "prune", err)
+	if n := db.count(t, "grid_traces", "TRUE"); n != 1 {
+		t.Errorf("records after the prune = %d, want 1", n)
+	}
+	mustNoErr(t, "delete inverter", db.repos.Inverters.Delete(ctx, u.ID, inv.ID))
+	if n := db.count(t, "grid_traces", "TRUE"); n != 0 {
+		t.Errorf("records left after the inverter = %d", n)
 	}
 }

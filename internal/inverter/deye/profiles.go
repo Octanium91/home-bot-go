@@ -202,6 +202,7 @@ var ProfileSinglePhase = &Profile{
 		{Start: 59, Count: 54},  // 59..112: status, energies, temperatures, faults, PV strings
 		{Start: 150, Count: 45}, // 150..194: voltages, powers, battery, grid status
 	},
+	Fast: []Block{{Start: 150, Count: 45}},
 	Fields: []Field{
 		u16(FieldDeviceType, 0, 1, "Device type (reg 0): 0x0003 = single-phase hybrid"),
 		u16("modbus_address", 1, 1, "Modbus address (reg 1)"),
@@ -282,6 +283,12 @@ func threePhaseBlocks(lastCount uint16) []Block {
 	}
 }
 
+// threePhaseFast is the light read of the three-phase families: the
+// battery, the grid's voltages and frequency, the powers up to the load
+// (586..653). The grid-connected status (reg 552) is not in it: the grid
+// counts by its voltage there.
+var threePhaseFast = []Block{{Start: 586, Count: 68}}
+
 // threePhaseCommonFields returns the fields whose address and scale are the
 // same on the LV (SG04LP3) and HV (SG01HP3) three-phase families:
 // identification, status, energies, temperatures, faults, grid, inverter,
@@ -361,6 +368,7 @@ var ProfileThreePhase = &Profile{
 	DeviceTypeCodes: []uint16{DeviceTypeThreePhaseLVHyb},
 	FC:              protocol.FCReadHolding,
 	Blocks:          threePhaseBlocks(94), // 586..679
+	Fast:            threePhaseFast,
 	Fields: append(threePhaseCommonFields(),
 		u16(FieldBatteryVoltage, 587, 0.01, "Battery voltage (reg 587), 0.01 V"),
 		i16(FieldBatteryPower, 590, 1, "Battery power (reg 590), W, + discharge / - charge"),
@@ -393,6 +401,7 @@ var ProfileThreePhaseHV = &Profile{
 	DeviceTypeCodes: []uint16{DeviceTypeThreePhaseHVHyb, DeviceTypeThreePhaseHV15},
 	FC:              protocol.FCReadHolding,
 	Blocks:          threePhaseBlocks(98), // 586..683
+	Fast:            threePhaseFast,
 	Fields: append(threePhaseCommonFields(),
 		u16(FieldBatteryVoltage, 587, 0.1, "Battery voltage (reg 587), 0.1 V (high-voltage battery)"),
 		i16(FieldBatteryPower, 590, 10, "Battery power (reg 590), 10 W, + discharge / - charge"),

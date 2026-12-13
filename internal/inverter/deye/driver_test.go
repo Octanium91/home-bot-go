@@ -70,6 +70,23 @@ func TestDriverReadInfoAutoDetect(t *testing.T) {
 				t.Errorf("Read issued %d requests total, want %d", got, 2+len(tc.profile.Blocks))
 			}
 
+			// The light read: one request, the grid and the battery there.
+			before := srv.Requests()
+			fast, err := d.ReadFast(ctx)
+			if err != nil {
+				t.Fatalf("ReadFast: %v", err)
+			}
+			if got := srv.Requests() - before; got != 1 {
+				t.Errorf("ReadFast issued %d requests, want 1", got)
+			}
+			if fast.BatterySOC != 78 || fast.GridVoltage != tel.GridVoltage || fast.LoadPowerW != tel.LoadPowerW ||
+				!fast.GridPresent || fast.BatteryPowerW != tel.BatteryPowerW {
+				t.Errorf("fast = %+v, full = %+v", fast, tel)
+			}
+			if _, known := fast.Relay(); known != (tc.profile.Phases == 1) {
+				t.Errorf("relay known = %v on %d phases", known, tc.profile.Phases)
+			}
+
 			// Live register change is reflected.
 			f, _ := tc.profile.Field(FieldBatterySOC)
 			srv.Set(f.Addr, 31)

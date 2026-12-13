@@ -530,6 +530,12 @@ func TestInvertersSetters(t *testing.T) {
 	if err := svc.SetEnabled(ctx, user.ID, inv.ID, false); err != nil {
 		t.Fatalf("SetEnabled: %v", err)
 	}
+	if err := svc.SetGridTrace(ctx, user.ID, inv.ID, true); err != nil {
+		t.Fatalf("SetGridTrace: %v", err)
+	}
+	if tr, _ := svc.Get(ctx, user.ID, inv.ID); !tr.GridTrace {
+		t.Fatal("the records not on")
+	}
 
 	got, _ = svc.Get(ctx, user.ID, inv.ID)
 	if got.BatteryLowPct != 25 || got.OverheatTempC != 70.5 || got.Name != "Basement" || got.Enabled || got.Mode != domain.ModeSolar {

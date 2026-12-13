@@ -44,6 +44,8 @@
   "event.grid_restored": "Power back",
   "event.grid_voltage": "Grid voltage out of the norm",
   "event.grid_voltage_normal": "Grid voltage back to normal",
+  "event.grid_relay_off": "Inverter let go of the grid",
+  "event.grid_relay_on": "Inverter took the grid again",
   "event.on_battery": "House on the battery",
   "event.battery_low": "Battery almost flat",
   "event.battery_drain": "How long the battery lasts",

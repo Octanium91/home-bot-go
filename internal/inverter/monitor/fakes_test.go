@@ -433,6 +433,88 @@ type fakeDriver struct {
 	// calls.
 	info  *domain.DeviceInfo
 	infos int
+	// fast and fastLast script ReadFast like queue and last; fastReads
+	// counts the calls.
+	fast      []readResult
+	fastLast  readResult
+	fastReads int
+}
+
+// scriptFast queues the answers of ReadFast; the last one repeats.
+func (d *fakeDriver) scriptFast(rs ...readResult) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.fast = append(d.fast, rs...)
+}
+
+func (d *fakeDriver) ReadFast(ctx context.Context) (*domain.Telemetry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.fastReads++
+	r := d.fastLast
+	if len(d.fast) > 0 {
+		r = d.fast[0]
+		d.fast = d.fast[1:]
+		d.fastLast = r
+	}
+	if r.t == nil && r.err == nil {
+		return nil, errors.New("fake driver: no fast script")
+	}
+	return cloneTelemetry(r.t), r.err
+}
+
+func (d *fakeDriver) fastCount() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.fastReads
+}
+
+// fakeTraces keeps the records of the grid.
+type fakeTraces struct {
+	mu   sync.Mutex
+	list []*domain.GridTrace
+}
+
+func (f *fakeTraces) Create(_ context.Context, t *domain.GridTrace) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t.ID = int64(len(f.list) + 1)
+	cp := *t
+	cp.Samples = append([]domain.TraceSample(nil), t.Samples...)
+	f.list = append(f.list, &cp)
+	return nil
+}
+
+func (f *fakeTraces) Finish(_ context.Context, t *domain.GridTrace) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, x := range f.list {
+		if x.ID == t.ID {
+			x.Samples = append([]domain.TraceSample(nil), t.Samples...)
+			x.Done = true
+			return nil
+		}
+	}
+	return domain.ErrNotFound
+}
+
+func (f *fakeTraces) List(context.Context, int64, int) ([]*domain.GridTrace, error) { return nil, nil }
+
+func (f *fakeTraces) Get(context.Context, int64, int64) (*domain.GridTrace, error) {
+	return nil, domain.ErrNotFound
+}
+
+func (f *fakeTraces) all() []domain.GridTrace {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]domain.GridTrace, len(f.list))
+	for i, t := range f.list {
+		out[i] = *t
+	}
+	return out
 }
 
 func (d *fakeDriver) script(rs ...readResult) {

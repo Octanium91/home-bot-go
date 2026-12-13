@@ -300,6 +300,20 @@ func alertData(tr *i18n.Translator, lang domain.Language, inv *domain.Inverter, 
 	if v, ok := ev.Details[detailVMax]; ok {
 		data["VMax"] = volts(v)
 	}
+	// The inverter letting go of the grid and taking it again.
+	data["Hz"], data["After"] = "", ""
+	if v, ok := ev.Details[detailHz]; ok {
+		hz := detailString(v)
+		if f, ok := v.(float64); ok {
+			hz = strconv.FormatFloat(f, 'f', -1, 64)
+		}
+		data["Hz"] = tr.T(lang, "inverter.relay_hz", map[string]any{"Hz": hz})
+	}
+	for key, id := range map[string]string{detailBackS: "inverter.relay_after_back", detailOffS: "inverter.relay_after_off"} {
+		if secs, err := strconv.Atoi(detailString(ev.Details[key])); err == nil && secs >= 0 {
+			data["After"] = tr.T(lang, id, map[string]any{"Took": HumanSeconds(tr, lang, secs)})
+		}
+	}
 	if ev.Type == domain.EventGridVoltageNormal {
 		data["Lasted"] = tr.T(lang, "inverter.dur.under_min")
 		if mins, err := strconv.Atoi(detailString(ev.Details[detailMinutes])); err == nil && mins > 0 {

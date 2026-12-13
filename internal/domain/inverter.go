@@ -92,6 +92,10 @@ type Inverter struct {
 	OverheatTempC float64
 	// Mode is what the inverter is for (ModeAuto when unset).
 	Mode InverterMode
+	// GridTrace records the grid around its events (GridTrace): the
+	// inverter is read lightly every couple of seconds as well. Off by
+	// default.
+	GridTrace bool
 
 	Enabled    bool
 	CreatedAt  time.Time
@@ -167,6 +171,64 @@ type Telemetry struct {
 
 	// Raw keeps decoded register values by name for debugging / status output.
 	Raw map[string]float64 `json:"raw,omitempty"`
+}
+
+// RawGridConnected is the Raw value of the inverter's grid-connected
+// register: 1 while it holds the grid, 0 while it runs off it.
+const RawGridConnected = "grid_connected"
+
+// Relay reports whether the inverter holds the grid, and whether it tells.
+func (t *Telemetry) Relay() (on, known bool) {
+	if t == nil {
+		return false, false
+	}
+	v, ok := t.Raw[RawGridConnected]
+	return ok && v != 0, ok
+}
+
+// FastReader is a Driver that can also read a few values quickly (the
+// grid's voltage, whether the inverter holds the grid, the powers and the
+// battery) in one short request, for the records of the grid around its
+// events; the other fields of the sample are left zero.
+type FastReader interface {
+	ReadFast(ctx context.Context) (*Telemetry, error)
+}
+
+// TraceSample is one moment of a GridTrace (short JSON names: a record
+// keeps a few hundred).
+type TraceSample struct {
+	At time.Time `json:"t"`
+	// V is the grid's voltage (L1), 0 without it; Hz its frequency (from
+	// the regular reads only).
+	V  float64 `json:"v"`
+	Hz float64 `json:"hz,omitempty"`
+	// Relay is 1 while the inverter holds the grid, 0 off it, -1 unknown.
+	Relay int `json:"r"`
+	// GridW, LoadW and BattW are the powers (+ import, + discharge), SOC
+	// the battery's charge.
+	GridW int `json:"g"`
+	LoadW int `json:"l"`
+	BattW int `json:"b"`
+	SOC   int `json:"s"`
+	// Status and Fault are the inverter's running status and fault code,
+	// from the regular reads only (Full).
+	Status int  `json:"st,omitempty"`
+	Fault  int  `json:"f,omitempty"`
+	Full   bool `json:"full,omitempty"`
+}
+
+// GridTrace is the record of the grid around one of its events: the samples
+// from a couple of minutes before to a few minutes after (Done when the
+// after part is in; a record cut by a restart stays not done).
+type GridTrace struct {
+	ID         int64
+	InverterID int64
+	// EventID is the journal entry of the event (nil once pruned).
+	EventID *int64
+	Kind    EventType
+	At      time.Time
+	Samples []TraceSample
+	Done    bool
 }
 
 // EnergyCounter names a lifetime energy counter of an inverter; the value is

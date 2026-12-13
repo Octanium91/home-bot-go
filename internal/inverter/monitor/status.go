@@ -87,6 +87,9 @@ func formatStatusAt(tr *i18n.Translator, lang domain.Language, inv *domain.Inver
 	if st.VoltageOut && st.VoltageSince != nil {
 		line("inverter.status.voltage_out", voltageOutData(st, now))
 	}
+	if st.TracePaused {
+		line("inverter.status.trace_paused", nil)
+	}
 
 	// Battery.
 	switch {
@@ -256,6 +259,26 @@ func HumanDuration(tr *i18n.Translator, lang domain.Language, d time.Duration) s
 	default:
 		return tr.T(lang, "inverter.dur.min", map[string]any{"Count": mins})
 	}
+}
+
+// HumanSeconds renders a short span by the second ("45 s", "2 min 5 s"),
+// a longer one as HumanDuration does.
+func HumanSeconds(tr *i18n.Translator, lang domain.Language, secs int) string {
+	switch {
+	case secs < 0:
+		secs = 0
+	case secs >= 10*60:
+		return HumanDuration(tr, lang, time.Duration(secs)*time.Second)
+	}
+	s := tr.T(lang, "inverter.dur.sec", map[string]any{"Count": secs % 60})
+	if secs < 60 {
+		return s
+	}
+	m := tr.T(lang, "inverter.dur.min", map[string]any{"Count": secs / 60})
+	if secs%60 == 0 {
+		return m
+	}
+	return m + " " + s
 }
 
 // minutesSince returns whole minutes between since and now (never negative).
