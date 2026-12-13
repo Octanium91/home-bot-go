@@ -1194,13 +1194,14 @@ miscounted the outages; with the tools it got the numbers right. The tools:
 | Tool | What it answers from |
 |------|----------------------|
 | `home_now` | the inverters' states: grid and since when, charge, powers, temperatures |
-| `energy_days` | `inverter_days` by day, ISO week, month or in total: hours with and without the grid, outages, kWh of the house, the grid, the battery (and the sun with panels), the grid's voltage |
-| `outages` | `GridOutages` (§4): each outage with its charge and load, the summary over all |
+| `energy_days` | `inverter_days` by day, ISO week, month or in total: hours with and without the grid, outages, kWh of the house, the grid, the battery (and the sun with panels), the grid's voltage (lowest, mean of the day means, highest, times out of the norm) |
+| `outages` | `GridOutages` (§4): each outage with its charge and load and the grid's voltage of the minute before it and of the first minute after the return, the summary over all |
+| `grid_voltage` | `VoltageBuckets` over `inverter_telemetry` (the minute extremes of §4.4, the last sample in older rows): by time (a step of 1 to 1440 minutes picked to stay within 60 rows, the runs without grid or data merged, the outages of a range up to two days noted), by day, or by hour of the day; optional local hours of every day (through midnight), a moment as ±5 minutes; minutes below 207 V and above 253 V |
 | `battery` | the usable energy learnt from the discharges (`Monitor.BatteryKWh`) and the hours it lasts at the load now, the average of 7 days, the average during the outages of 14 days and a given load |
 | `journal` | `event_log`, by category and type, most recent first |
 | `payments` | the payments for the months asked or paid in them (a bill is paid the month after) |
 | `meter_readings` | the readings by month with the consumption |
-| `about_bot` | the build that runs and the changelog (§14), in the language of the question; prompt version 3 |
+| `about_bot` | the build that runs and the changelog (§14), in the language of the question; prompt version 4 |
 
 The money tools (`payments`, `meter_readings`) are offered only to the roles
 that see the money; the journal hides the finance entries from them and the

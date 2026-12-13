@@ -732,3 +732,7 @@ func TestServerTimeTransport(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func (*memStates) VoltageBuckets(context.Context, int64, domain.VoltageQuery) ([]*domain.VoltageBucket, error) {
+	return nil, nil
+}

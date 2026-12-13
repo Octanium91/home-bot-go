@@ -241,6 +241,45 @@ type GridOutage struct {
 	Samples            int
 	SOCMin             *int
 	LoadAvgW, LoadMaxW *int
+	// VoltageBefore is the grid's voltage of the last minute with the grid
+	// within 5 minutes before Began, VoltageAfter that of the first one
+	// within 5 minutes after Ended (a return seen); nil when not known.
+	VoltageBefore, VoltageAfter *float64
+}
+
+// VoltageQuery asks the minute history for the grid's voltage
+// (InverterStateRepository.VoltageBuckets) in [From, To), grouped By "time"
+// (buckets of Step from From), "day" (the local dates of Zone) or "hour"
+// (the hours of the day across the range). ClockFrom and ClockTo ("HH:MM",
+// local; "" for the whole day) keep only those times of every day, through
+// midnight when ClockTo is earlier. Low and High bound the norm counted in
+// VoltageBucket.Below and Above.
+type VoltageQuery struct {
+	From, To           time.Time
+	Zone               string
+	ClockFrom, ClockTo string
+	By                 string
+	Step               time.Duration
+	Low, High          float64
+}
+
+// VoltageBucket is one group of minutes of the history.
+type VoltageBucket struct {
+	// Start is the start of the bucket ("time"), or the local date at
+	// midnight UTC ("day"); Hour is the hour of the day ("hour").
+	Start time.Time
+	Hour  int
+	// Days is the number of dates in the bucket, Rows its minutes, GridRows
+	// those with the grid, WithExtremes those that keep the extremes of all
+	// their samples (migration 00025; older ones have their last sample
+	// only).
+	Days, Rows, GridRows, WithExtremes int
+	// Min, Avg and Max of the voltage with the grid, and when the lowest
+	// and the highest were; nil without the grid.
+	Min, Avg, Max *float64
+	MinAt, MaxAt  *time.Time
+	// Below and Above are the minutes below Low and above High.
+	Below, Above int
 }
 
 // Minutes returns how long the outage lasted (lasts, when going on).

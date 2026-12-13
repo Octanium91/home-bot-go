@@ -71,6 +71,9 @@ type fakeStates struct {
 	states  map[int64]*domain.InverterState
 	days    []*domain.InverterDay
 	outages []*domain.GridOutage
+	// buckets answer VoltageBuckets by grouping; voltageQ are the asks.
+	buckets  map[string][]*domain.VoltageBucket
+	voltageQ []domain.VoltageQuery
 }
 
 func (f *fakeStates) Get(_ context.Context, id int64) (*domain.InverterState, error) {
@@ -99,6 +102,11 @@ func (f *fakeStates) GridOutages(_ context.Context, _ int64, from, to, _ time.Ti
 		}
 	}
 	return out, nil
+}
+
+func (f *fakeStates) VoltageBuckets(_ context.Context, _ int64, q domain.VoltageQuery) ([]*domain.VoltageBucket, error) {
+	f.voltageQ = append(f.voltageQ, q)
+	return f.buckets[q.By], nil
 }
 
 type fakeSettings struct{ domain.HomeSettingsRepository }
@@ -183,9 +191,9 @@ func newFixture() *fixture {
 			Last: &domain.Telemetry{TakenAt: at(13, 11, 59), BatterySOC: 80, LoadPowerW: 600, GridPresent: true, GridVoltage: 229.6, TempC: 51}}},
 		days: []*domain.InverterDay{
 			{Day: dayUTC(11), Outages: 3, OffGridMinutes: 396, LongestOutageMinutes: 200, Energy: energy(16.7, 20.8, 4.2, 6.7),
-				GridVoltageMin: fp(210), GridVoltageMax: fp(240)},
+				GridVoltageMin: fp(210), GridVoltageAvg: fp(224), GridVoltageMax: fp(240), VoltageEpisodes: 2},
 			{Day: dayUTC(12), Outages: 4, OffGridMinutes: 400, LongestOutageMinutes: 145, Energy: energy(12.1, 15, 4.3, 5.7),
-				GridVoltageMin: fp(215), GridVoltageMax: fp(238)},
+				GridVoltageMin: fp(215), GridVoltageAvg: fp(227), GridVoltageMax: fp(238)},
 			{Day: dayUTC(13), Outages: 1, OffGridMinutes: 60, LongestOutageMinutes: 60, Energy: energy(5, 6, 1, 1.5)},
 		},
 		outages: []*domain.GridOutage{
@@ -340,8 +348,9 @@ func TestEnergyDays(t *testing.T) {
 	for _, want := range []string{
 		"2026-11-11 to 2026-11-13: 3 of 3 days have data. Totals: with grid 45.7 h, without grid 14.3 h, 8 outages, longest 200 min, house 33.8 kWh, from grid 41.8 kWh, battery gave 9.5 kWh, battery took 13.9 kWh.",
 		"| period | weekday | days | grid_h | no_grid_h |",
-		"| 2026-11-11 (the day before yesterday) | Wed | 1 | 17.4 | 6.6 | 3 | 200 | 16.7 | 20.8 | 4.2 | 6.7 | 210 | 240 |",
-		"| 2026-11-13 (today) | Fri | 1 | 11 | 1 | 1 | 60 | 5 | 6 | 1 | 1.5 | — | — |",
+		"| 2026-11-11 (the day before yesterday) | Wed | 1 | 17.4 | 6.6 | 3 | 200 | 16.7 | 20.8 | 4.2 | 6.7 | 210 | 224 | 240 | 2 |",
+		"| 2026-11-13 (today) | Fri | 1 | 11 | 1 | 1 | 60 | 5 | 6 | 1 | 1.5 | — | — | — | 0 |",
+		"Grid voltage 210 to 240 V (average 225.5), left the norm 207-253 V 2 times",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("lacks %q:\n%s", want, out)

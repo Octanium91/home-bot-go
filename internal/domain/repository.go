@@ -237,6 +237,9 @@ type InverterStateRepository interface {
 	// first; now ends one still going on, and grid events stamped after it
 	// (a clock that jumped ahead) are left out, as in RollUpDay.
 	GridOutages(ctx context.Context, inverterID int64, from, to, now time.Time) ([]*GridOutage, error)
+	// VoltageBuckets groups the grid's voltage of the minute history as q
+	// asks, oldest first (hours in order); groups without rows are left out.
+	VoltageBuckets(ctx context.Context, inverterID int64, q VoltageQuery) ([]*VoltageBucket, error)
 	// Discharges returns the history rows since the given time in which the
 	// battery power was below belowW (a negative number: the battery giving
 	// power), oldest first.
