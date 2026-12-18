@@ -83,5 +83,12 @@
   "notify.evening.day": "📆 Завтра: {{.Weekday}}, {{.Date}}",
   "notify.evening.plans": "📅 Завтра у нас: {{.Items}}",
   "notify.evening.nothing": "На завтра ничего — спокойной ночи!",
-  "notify.digest.events": "🏙 В городе: {{.Text}}"
+  "notify.digest.events": "🏙 В городе: {{.Text}}",
+  "notify.plan.title": "🔔 {{.Time}} · {{.Text}}",
+  "notify.plan.until": {"one": "📅 До {{.Date}}: остался {{.Count}} день вместе с сегодняшним.", "few": "📅 До {{.Date}}: осталось {{.Count}} дня вместе с сегодняшним.", "many": "📅 До {{.Date}}: осталось {{.Count}} дней вместе с сегодняшним.", "other": "📅 До {{.Date}}: осталось {{.Count}} дня вместе с сегодняшним."},
+  "notify.plan.last_day": "🏁 Сегодня последний день.",
+  "notify.plan.btn_done": "✅ Сделано",
+  "notify.plan.btn_30": "⏰ +30 мин",
+  "notify.plan.btn_60": "⏰ +1 ч",
+  "notify.plan.btn_change": "✏️ Изменить"
 }

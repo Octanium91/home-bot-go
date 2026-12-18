@@ -83,7 +83,7 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 | `devices` | the devices of a home over MQTT (§18): `device_id` (unique, the MQTT id), `key` (sealed), the last `manifest` and `state` (JSONB, with their times), `online` / `status_at`, `helpers` (the actions helpers may use), `created_by` (migration 00020); `kind` (`mqtt` or the brand of a Wi-Fi device) and `config` (JSONB, what its driver keeps; migration 00022) |
 | `device_schedules` | the schedules of the devices (§18): `device_id` (cascade), `action`, `params` (JSONB), `kind` (`weekly`, `interval`, `monthly`, `sun`, `once`) and `spec` (JSONB, `domain.ScheduleSpec`: `days` a bit per weekday, `times` minutes of the home's day, `date`, `every` / `from` / `to`, `month_days` with -1 the last, `sun` / `offset`), `conditions` (JSONB, `domain.ScheduleCondition`: `grid`, `battery_min` / `battery_max`, `state`), `enabled` / `paused_why`, `report` (`all` / `failures`), `created_by` (whose rights it runs with), `updated_at` (Telegram's time of the last save: occurrences before it are not run, and the runner stops a schedule only if it was not saved since it read it) (migration 00021) |
 | `device_schedule_runs` | an occurrence of a schedule, `(schedule_id, due_at)` unique: claimed (`started`, `missed` or `skipped`) before the command goes out, then `ok` / `failed` / `no_answer` / `unknown` with the device's text (for `missed`, why; for `skipped`, the condition and its value then as JSON); pruned daily after 90 days |
-| `home_items` | the lists of a home (§17): `kind` `plan` (with `due_date` and maybe `due_time`: a plan; without: a note) or `shopping`, `text`, `owner_id` (NULL: the home's, the default; else one person's own), `done` / `done_at`, `created_by`; bought entries go a week after the tick, past plans with the journal (migration 00017) |
+| `home_items` | the lists of a home (§17): `kind` `plan` (with `due_date` and maybe `due_time`: a plan; without: a note) or `shopping`, `text`, `owner_id` (NULL: the home's, the default; else one person's own), `done` / `done_at`, `created_by`; bought entries go a week after the tick, past plans with the journal (migration 00017). A plan's reminder (§17, migration 00027): `notes` (its steps, one per line), `repeat_days` (the weekdays, bit 1 << weekday; 0 once) from `due_date` to `until_date` (inclusive; none: for good, never pruned), `remind` (a message at `due_time`), `last_done`, `snooze_until`, `skip_from` / `skip_until` |
 | `assistant_requests` | every question to the assistant (§16): the home and who asked (role, language of the answer), the question, the answer, the status and error, provider, model, `prompt_version`, rounds, tokens, duration, the 👍/👎 `feedback`; pruned with the journal (`history_months`) (migration 00014) |
 | `assistant_steps` | the tool calls of a question in order: round, tool, arguments (`JSONB`), the result the model got, rows, whether rows were left out, error, duration |
 | `locations` | city + address (1:1 with user; set in `/settings` → More, the wizard does not ask) |
@@ -886,7 +886,8 @@ repository is a no-op, a failure is logged).
 | `inverter` | every `domain.EventType` (`grid_lost`, `grid_restored`, `grid_voltage`, `grid_voltage_normal`, `grid_relay_off`, `grid_relay_on`, `grid_trace`, `grid_trace_paused`, `on_battery`, `battery_low`, `battery_drain`, `charging_started`, `battery_full`, `generator_started`, `full_load`, `pv_started`, `pv_stopped`, `solar_found`, `overheat`, `device_changed`, `offline`, `online`) | monitor (`InverterEventRepository` is backed by the journal) | the event's values; `grid_restored` carries `off_minutes`, how long the grid was gone; `notified` column: whether the alert went out |
 | `connectivity` | `telegram_offline` / `telegram_online` | telegram link watcher | `error` / `since`, `minutes` |
 | `connectivity` | `bot_down` (at the time the bot stopped) | telegram `RecordStartup` | `until`, `minutes` |
-| `reminder` | `reminder_sent` | scheduler | `kind`, `period`, `stage` |
+| `reminder` | `reminder_sent` | scheduler | `kind` (`rent`, `meter`, `plan`, the digests), `period`, `stage` (a plan's `i<id>:<date>:<HH:MM>`) |
+| `reminder` | `plan_done`, `plan_snoozed` | service (`Items.Done`, `Items.Snooze`: ✅ and ⏰ on a plan's reminder, or the assistant) | `item_id`, `text`, `day` / `until`, `by` |
 | `finance` | `rent_paid`, `bill_added`, `payment_changed`, `payment_deleted`, `meter_reading`, `meters_submitted` | services Rent, Bills, Meters | amounts in minor units, currency, period, meter, value, source (`ocr`: confirmed as read from a photo, `manual`: typed); a payment corrected on its card: `payment_id` and the `from` / `to` of what changed (`period`, `paid_at`, `note`); a payment deleted (an undo, a report): its `kind`, `category`, `amount`, `currency`, `period` |
 | `finance` | `photo_read` (every read of a photo or an album, failed ones included), `photo_deleted` | service Photos | `photo_id`, `purpose`, `kind`, `period`, `reader`, `model`, `meter`, `value`, a receipt's `amount`, `currency`, `items` and `photos` (of an album), `failures` (`reader:reason`), `seconds`; `status` of a deleted photo |
 | `settings` | `rent_enabled`, `rent_disabled`, `meters_changed` | service Home (`SaveSettings`) | the rent `amount`, `currency`, `day`; the `meters` of the home |
@@ -1229,7 +1230,7 @@ miscounted the outages; with the tools it got the numbers right. The tools:
 | `journal` | `event_log`, by category and type, most recent first |
 | `payments` | the payments for the months asked or paid in them (a bill is paid the month after) |
 | `meter_readings` | the readings by month with the consumption |
-| `about_bot` | the build that runs and the changelog (§14), in the language of the question; prompt version 5 |
+| `about_bot` | the build that runs and the changelog (§14), in the language of the question; prompt version 6 |
 
 The money tools (`payments`, `meter_readings`) are offered only to the roles
 that see the money; the journal hides the finance entries from them and the
@@ -1335,6 +1336,26 @@ in the new text moves the plan), the day ("-" makes it a note), whose it
 is, or deletes it, with "↩️ Bring it back" for an hour (`undoBox`, kept in
 memory).
 
+**Reminders.** A plan with a time can remind (🔔 on its card, `remind`):
+the scheduler checks every minute (`scheduler/plans.go`, apart from the
+15-minute pass) and sends "🔔 19:00 · the neighbours' plants", its steps (📝, one per
+line) and, for a repeating plan with a last day, how many days are left
+("🏁 Today is the last day" on it), to the plan's owner, or to whoever
+added a plan of the home. Buttons: ✅ Done (`plan:done:<id>:<date>`, that
+day: no more reminders then), ⏰ +30 min / +1 h (`plan:snooze:<id>:<min>`,
+`snooze_until`) and ✏️ Change (the card, `lst:p:<id>`). A plan repeats
+(🔁 on the card: once, every day, on weekdays, at weekends; the assistant
+also any weekdays) from its day up to `until_date` (📅 Until when,
+inclusive) and pauses (⏸ Not tomorrow, `skip_from..skip_until`); the list
+shows it once, "🔁 every day 19:00 until 30.12", the digests on each of its
+days. The reminder log keeps one message per plan, day and time due
+(`reminder_log`, kind `plan`, stage `i<id>:<date>:<HH:MM>`), so one put off
+or moved is told again; a reminder late by more than 3 h (the bot was
+down) is skipped. The reminders wait while the wall clock does not agree
+with Telegram's (`domain.ServerTime`, `ClockGuard`, as the schedules of the
+devices): a clock run ahead would tell the days ahead at once. Nothing
+ends a plan by time: its last day is read, not written.
+
 **Shopping.** Several entries at once (commas, lines, "- " markers), each a
 button: tapped, it is ticked (✅) and stays until "🧹 Remove the bought";
 the ticked ones go anyway a week later (the pruner).
@@ -1345,10 +1366,17 @@ items only to them): the morning one the plans of the day, the evening
 one tomorrow's (`domain.EveningParts`); the tip sees the plans.
 
 **By text and by voice.** The assistant reads and changes the lists
-(`assistant.ListKeeper`, `service.Items`, `SetLists`; prompt version 2):
-`list_items` (with the ids), `add_plan` (the text, the date `YYYY-MM-DD`
-and the time `HH:MM` the model works out from the dates of the prompt),
-`add_shopping`, `update_item` (the text, the day, no day), `mark_bought`,
+(`assistant.ListKeeper`, `service.Items`, `SetLists`; prompt version 6):
+`list_items` (with the ids, the repeat, the last day, the reminder, the
+steps and today's state), `add_plan` (the text, the date `YYYY-MM-DD` and
+the time `HH:MM` the model works out from the dates of the prompt; the
+steps `notes`, `repeat` or `days`, `until`, `remind`: "remind me every
+evening until 30 December to go to the neighbours' plants: feed, clean up, write her
+a report" is one personal plan from today, daily at 19:00 (the evening's
+default, said in the answer), until 30.12, with three steps),
+`add_shopping`, `update_item` (the text, the day, no day; a time alone
+keeps the day; the same fields of a plan, `no_until`, a pause
+`skip_from`/`skip_until`, `resume`, `done_today`), `mark_bought`,
 `delete_item`; for the whole family unless the person says it is just for
 them, only what was asked. Every change is kept in `Result.Changes` (the
 item before and after), and the answer gets "↩️ Undo" (`ask:undo:<token>`,

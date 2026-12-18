@@ -409,6 +409,12 @@ const (
 	CBMeterEnter = "meter:enter:"
 	// CBMeterSubmit + "YYYY-MM": confirm readings were submitted to the provider.
 	CBMeterSubmit = "meter:submit:"
+	// CBPlanDone + "<id>:<YYYY-MM-DD>": a plan's reminder is done for that day.
+	CBPlanDone = "plan:done:"
+	// CBPlanSnooze + "<id>:<minutes>": remind of the plan again later.
+	CBPlanSnooze = "plan:snooze:"
+	// CBPlanCard + id: open the card of a plan (the lists' "lst:p:").
+	CBPlanCard = "lst:p:"
 	// CBInverterStatus + id: show a live status of the inverter.
 	CBInverterStatus = "inv:status:"
 	// CBDevice + id: open the card of a device (internal/devices).

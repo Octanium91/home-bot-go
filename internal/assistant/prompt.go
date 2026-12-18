@@ -11,7 +11,7 @@ import (
 // PromptVersion numbers the system prompt together with the tools: every
 // change to either bumps it, so the log of the questions tells which
 // version answered (assistant_requests.prompt_version).
-const PromptVersion = 5
+const PromptVersion = 6
 
 // noDataMarker ends an answer the model could not give from the data; the
 // assistant strips it and records the question as unanswered.
@@ -84,7 +84,12 @@ func (e *env) systemPrompt() string {
 			"move, tick or delete something there, do it with the tools right away (no need to ask), then confirm in one short " +
 			"sentence what was done. To change or delete, first find the item with list_items. Turn words like \"on Saturday\" or " +
 			"\"tomorrow evening at 7\" into the date and the time from the dates above. Items are for the whole family unless " +
-			"the person says it is just for them. Change only what the person asked for.\n")
+			"the person says it is just for them. Change only what the person asked for.\n" +
+			"- \"Remind me\" means a plan with remind; \"every day/evening\" a repeat, \"until 30 December\" its last day " +
+			"(that day included; this year, or the next when it has passed). A part of the day without an hour takes 09:00 " +
+			"for the morning, 14:00 the afternoon, 19:00 the evening, 22:00 the night: say the time taken. The steps " +
+			"(\"feed, clean up, write a report\") go to notes, one per line, not into the text. A reminder the person asks " +
+			"for themselves (\"remind me\", \"I need to\") is personal. Confirm what, at what time, how often and until when.\n")
 	}
 	return b.String()
 }

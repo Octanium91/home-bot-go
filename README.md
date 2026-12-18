@@ -62,7 +62,9 @@ questions in plain words.
   long it lasts, the load; the rent, the utilities and the readings for
   those who see the money.
 * **📝 Lists.** Plans with a day and a time ("Guests 20.12 18:00"), notes and
-  the shopping list, for the family or just for you.
+  the shopping list, for the family or just for you. A plan can remind you
+  at its time, with its steps, once or every day until a date, with ✅ Done
+  and ⏰ Later on the message.
 * **Digests.** A morning one about today and an evening one about tomorrow,
   each person's own, off by default, at the hour they choose: the weather
   of the city, the power yesterday and now, what is due, the plans and the

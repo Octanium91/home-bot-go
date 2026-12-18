@@ -3,10 +3,13 @@ package telegram
 import (
 	"context"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/go-telegram/bot/models"
 
 	"github.com/Octanium91/home-bot-go/internal/llm"
 	"github.com/Octanium91/home-bot-go/internal/ocr"
@@ -76,13 +79,26 @@ func (m *memItems) List(_ context.Context, f domain.ItemFilter) ([]*domain.HomeI
 			continue
 		}
 		if !f.From.IsZero() || !f.To.IsZero() {
-			inRange := i.HasDate() && (f.From.IsZero() || !i.Date.Before(f.From)) && (f.To.IsZero() || !i.Date.After(f.To))
-			if !inRange && !(f.Undated && !i.HasDate()) {
+			if !i.InRange(f.From, f.To) && !(f.Undated && !i.HasDate()) {
 				continue
 			}
 		}
 		c := *i
 		out = append(out, &c)
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].ID < out[b].ID })
+	return out, nil
+}
+
+func (m *memItems) Reminding(context.Context, time.Time) ([]*domain.HomeItem, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []*domain.HomeItem
+	for _, i := range m.items {
+		if i.Remind {
+			c := *i
+			out = append(out, &c)
+		}
 	}
 	sort.Slice(out, func(a, b int) bool { return out[a].ID < out[b].ID })
 	return out, nil
@@ -213,5 +229,92 @@ func TestAssistantChangesTheListsWithUndo(t *testing.T) {
 	tb.press(t, answer.messageID, cbAsk+"undo:1")
 	if tb.lastAnswer() != "It can no longer be brought back." {
 		t.Errorf("second undo toast = %q", tb.lastAnswer())
+	}
+}
+
+// buttonStarting tells whether a button of m begins with prefix.
+func buttonStarting(m sentMessage, prefix string) bool {
+	kb, _ := m.markup.(*models.InlineKeyboardMarkup)
+	if kb == nil {
+		return false
+	}
+	for _, r := range kb.InlineKeyboard {
+		for _, b := range r {
+			if strings.HasPrefix(b.Text, prefix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func TestListsPlanReminder(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	mem := withLists(tb)
+
+	tb.text(t, "/lists")
+	tb.press(t, tb.api.last().messageID, cbLists+"add:plan:own")
+	tb.text(t, "the neighbours' plants tomorrow 19:00")
+	card := tb.expectLast(t, "✅ Added.")
+	var id string
+	for _, d := range card.inlineData() {
+		if strings.HasPrefix(d, cbLists+"r:") {
+			id = strings.TrimPrefix(d, cbLists+"r:")
+		}
+	}
+	if id == "" || card.hasButton(cbLists+"sk:"+id) {
+		t.Fatalf("buttons of a plan once = %v", card.inlineData())
+	}
+	tb.press(t, card.messageID, cbLists+"r:"+id)
+	tb.expectLast(t, "🔔 A reminder comes at its time.")
+	tb.press(t, card.messageID, cbLists+"rp:"+id)
+	card = tb.expectLast(t, "📅 🔁 every day 19:00 from ")
+	if !card.hasButton(cbLists+"ut:"+id) || !card.hasButton(cbLists+"sk:"+id) {
+		t.Fatalf("buttons of a repeating plan = %v", card.inlineData())
+	}
+
+	tb.press(t, card.messageID, cbLists+"ut:"+id)
+	tb.expectLast(t, "Until which day")
+	tb.text(t, "31.12.2099")
+	tb.expectLast(t, " until 31.12")
+	tb.press(t, tb.api.last().messageID, cbLists+"n:"+id)
+	tb.text(t, "feed\nclean up\nwrite her a report")
+	card = tb.expectLast(t, "📝 Steps:\n• feed\n• clean up\n• write her a report")
+
+	tb.press(t, card.messageID, cbLists+"sk:"+id)
+	tb.expectLast(t, "⏸ Paused")
+	tb.press(t, card.messageID, cbLists+"sk:"+id)
+	if strings.Contains(tb.api.last().text, "⏸ Paused") {
+		t.Errorf("still paused: %q", tb.api.last().text)
+	}
+	tb.press(t, card.messageID, cbLists+"plans")
+	if list := tb.api.last(); !buttonStarting(list, "👤 🔔 🔁 every day 19:00 from ") {
+		t.Errorf("plans = %v", list.markup)
+	}
+
+	// The buttons of the reminder.
+	n, _ := strconv.ParseInt(id, 10, 64)
+	tb.press(t, 500, domain.CBPlanSnooze+id+":30")
+	tb.expectLast(t, "⏰ I'll remind you again at ")
+	if mem.items[n].SnoozeUntil.IsZero() {
+		t.Error("not put off")
+	}
+	tb.press(t, 501, domain.CBPlanDone+id+":2026-12-20")
+	tb.expectLast(t, "✅ Done at ")
+	if got := mem.items[n].LastDone; !got.Equal(time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("done on %v", got)
+	}
+	tb.press(t, 502, domain.CBPlanDone+"999:2026-12-20")
+	if a := tb.api.answers; a[len(a)-1] != "That is no longer there." {
+		t.Errorf("a gone plan answered %q", a[len(a)-1])
+	}
+
+	// A reminder needs a time.
+	tb.press(t, card.messageID, cbLists+"w:"+id)
+	tb.text(t, "-")
+	tb.press(t, card.messageID, cbLists+"r:"+id)
+	if a := tb.api.answers; !strings.Contains(a[len(a)-1], "A reminder needs a time") {
+		t.Errorf("a reminder without a time answered %q", a[len(a)-1])
 	}
 }

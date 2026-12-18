@@ -40,6 +40,8 @@ const (
 	EntryTelegramOnline   = "telegram_online"
 	EntryBotDown          = "bot_down"
 	EntryReminderSent     = "reminder_sent"
+	EntryPlanDone         = "plan_done"
+	EntryPlanSnoozed      = "plan_snoozed"
 	EntryRentPaid         = "rent_paid"
 	EntryBillAdded        = "bill_added"
 	EntryPaymentChanged   = "payment_changed"

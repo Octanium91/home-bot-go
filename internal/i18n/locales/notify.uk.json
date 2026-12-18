@@ -83,5 +83,12 @@
   "notify.evening.day": "📆 Завтра: {{.Weekday}}, {{.Date}}",
   "notify.evening.plans": "📅 Завтра у нас: {{.Items}}",
   "notify.evening.nothing": "На завтра нічого — на добраніч!",
-  "notify.digest.events": "🏙 У місті: {{.Text}}"
+  "notify.digest.events": "🏙 У місті: {{.Text}}",
+  "notify.plan.title": "🔔 {{.Time}} · {{.Text}}",
+  "notify.plan.until": {"one": "📅 До {{.Date}}: лишився {{.Count}} день разом із сьогодні.", "few": "📅 До {{.Date}}: лишилося {{.Count}} дні разом із сьогодні.", "many": "📅 До {{.Date}}: лишилося {{.Count}} днів разом із сьогодні.", "other": "📅 До {{.Date}}: лишилося {{.Count}} дня разом із сьогодні."},
+  "notify.plan.last_day": "🏁 Сьогодні останній день.",
+  "notify.plan.btn_done": "✅ Зроблено",
+  "notify.plan.btn_30": "⏰ +30 хв",
+  "notify.plan.btn_60": "⏰ +1 год",
+  "notify.plan.btn_change": "✏️ Змінити"
 }

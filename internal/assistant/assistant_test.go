@@ -120,6 +120,12 @@ func (fakeSettings) Get(_ context.Context, id int64) (*domain.HomeSettings, erro
 type fakeJournal struct {
 	domain.JournalRepository
 	entries []*domain.JournalEntry
+	added   []*domain.JournalEntry
+}
+
+func (f *fakeJournal) Add(_ context.Context, e *domain.JournalEntry) error {
+	f.added = append(f.added, e)
+	return nil
 }
 
 func (f *fakeJournal) List(_ context.Context, _ int64, from, to time.Time, _ ...string) ([]*domain.JournalEntry, error) {

@@ -28,6 +28,9 @@ const (
 	//   lst:p:<id> (a plan's card) | lst:t:<id> (tick an entry)
 	//   lst:e:<id> | lst:w:<id> (edit the text / the day)
 	//   lst:s:<id> (home's <-> own) | lst:d:<id> (delete) | lst:u:<token> (undo)
+	//   lst:r:<id> (remind on / off) | lst:rp:<id> (the next repeat)
+	//   lst:ut:<id> | lst:n:<id> (edit the last day / the steps)
+	//   lst:sk:<id> (skip tomorrow, or go on)
 	//   lst:clear (the bought entries go)
 	cbLists = "lst:"
 	// maxListButtons bounds the items of a screen.
@@ -38,11 +41,27 @@ const (
 
 // The dialogue states of the lists.
 const (
-	stListAddPlan  fsm.State = "list_add_plan"
-	stListAddShop  fsm.State = "list_add_shop"
-	stListEditText fsm.State = "list_edit_text"
-	stListEditWhen fsm.State = "list_edit_when"
+	stListAddPlan   fsm.State = "list_add_plan"
+	stListAddShop   fsm.State = "list_add_shop"
+	stListEditText  fsm.State = "list_edit_text"
+	stListEditWhen  fsm.State = "list_edit_when"
+	stListEditUntil fsm.State = "list_edit_until"
+	stListEditNotes fsm.State = "list_edit_notes"
 )
+
+// repeatCycle is the order the 🔁 button goes through; any other set of
+// weekdays (from the assistant) goes back to once.
+var repeatCycle = []int{0, domain.EveryDay, domain.RepeatWeekdays, domain.RepeatWeekends}
+
+// nextRepeat is the repeat after r on the 🔁 button.
+func nextRepeat(r int) int {
+	for n, v := range repeatCycle {
+		if v == r {
+			return repeatCycle[(n+1)%len(repeatCycle)]
+		}
+	}
+	return 0
+}
 
 // undoBox keeps the items deleted lately, to bring one back.
 type undoBox struct {
@@ -114,6 +133,9 @@ func (b *Bot) whenText(lang domain.Language, i *domain.HomeItem, today time.Time
 	if !i.HasDate() {
 		return ""
 	}
+	if i.Repeats() {
+		return b.repeatText(lang, i, today)
+	}
 	var day string
 	switch int(i.Date.Sub(today).Hours() / 24) {
 	case 0:
@@ -130,6 +152,43 @@ func (b *Bot) whenText(lang domain.Language, i *domain.HomeItem, today time.Time
 		day += fmt.Sprintf(" %02d:%02d", i.Time/60, i.Time%60)
 	}
 	return day
+}
+
+// repeatRule names the weekdays of a repeating plan ("every day",
+// "on weekdays", "Mon, Thu"); "once" for none.
+func (b *Bot) repeatRule(lang domain.Language, repeat int) string {
+	switch repeat {
+	case 0:
+		return b.t(lang, "lists.rep_once")
+	case domain.EveryDay:
+		return b.t(lang, "lists.rep_daily")
+	case domain.RepeatWeekdays:
+		return b.t(lang, "lists.rep_weekdays")
+	case domain.RepeatWeekends:
+		return b.t(lang, "lists.rep_weekends")
+	}
+	var days []string
+	for d := 1; d <= 7; d++ {
+		if repeat&(1<<(d%7)) != 0 {
+			days = append(days, b.t(lang, "lists.wd_"+strconv.Itoa(d%7)))
+		}
+	}
+	return strings.Join(days, ", ")
+}
+
+// repeatText renders a repeating plan: "🔁 every day 19:00 until 30.12".
+func (b *Bot) repeatText(lang domain.Language, i *domain.HomeItem, today time.Time) string {
+	out := "🔁 " + b.repeatRule(lang, i.Repeat)
+	if i.HasTime() {
+		out += fmt.Sprintf(" %02d:%02d", i.Time/60, i.Time%60)
+	}
+	if i.Date.After(today) {
+		out += " " + b.t(lang, "lists.rep_from", map[string]any{"Date": i.Date.Format("02.01")})
+	}
+	if !i.Until.IsZero() {
+		out += " " + b.t(lang, "lists.rep_until", map[string]any{"Date": i.Until.Format("02.01")})
+	}
+	return out
 }
 
 // ownMark marks a person's own item.
@@ -157,9 +216,13 @@ func (b *Bot) plansScreen(ctx context.Context, c *call) (string, *models.InlineK
 		if n == maxListButtons {
 			break
 		}
-		label := ownMark(i) + i.Text
+		mark := ownMark(i)
+		if i.Remind {
+			mark += "🔔 "
+		}
+		label := mark + i.Text
 		if w := b.whenText(lang, i, today); w != "" {
-			label = ownMark(i) + w + " · " + i.Text
+			label = mark + w + " · " + i.Text
 		}
 		rows = append(rows, row(btn(label, cbLists+"p:"+strconv.FormatInt(i.ID, 10))))
 	}
@@ -204,7 +267,8 @@ func (b *Bot) shopScreen(ctx context.Context, c *call) (string, *models.InlineKe
 func (b *Bot) itemCard(ctx context.Context, c *call, i *domain.HomeItem) (string, *models.InlineKeyboardMarkup) {
 	lang := c.lang
 	id := strconv.FormatInt(i.ID, 10)
-	when := b.whenText(lang, i, b.deps.Items.Today(c.home))
+	today := b.deps.Items.Today(c.home)
+	when := b.whenText(lang, i, today)
 	if when == "" {
 		when = b.t(lang, "lists.no_date")
 	}
@@ -219,15 +283,75 @@ func (b *Bot) itemCard(ctx context.Context, c *call, i *domain.HomeItem) (string
 		}
 	}
 	text := b.t(lang, "lists.card", map[string]any{"Text": i.Text, "When": when, "Whose": whose, "Author": author})
+	text += b.planLines(lang, i, today)
 	share := b.t(lang, "lists.btn_make_own")
 	if !i.Shared() {
 		share = b.t(lang, "lists.btn_make_home")
 	}
-	return text, keyboard(
+	rows := [][]models.InlineKeyboardButton{
 		row(btn(b.t(lang, "lists.btn_edit"), cbLists+"e:"+id), btn(b.t(lang, "lists.btn_when"), cbLists+"w:"+id)),
+		row(toggleButton(i.Remind, b.t(lang, "lists.btn_remind"), cbLists+"r:"+id),
+			btn(b.t(lang, "lists.btn_repeat", map[string]any{"Rule": b.repeatRule(lang, i.Repeat)}), cbLists+"rp:"+id)),
+	}
+	if i.Repeats() {
+		skip := b.t(lang, "lists.btn_skip")
+		if i.Skipped(today) || i.Skipped(today.AddDate(0, 0, 1)) {
+			skip = b.t(lang, "lists.btn_resume")
+		}
+		rows = append(rows, row(btn(b.t(lang, "lists.btn_until"), cbLists+"ut:"+id), btn(skip, cbLists+"sk:"+id)))
+	}
+	rows = append(rows,
+		row(btn(b.t(lang, "lists.btn_steps"), cbLists+"n:"+id)),
 		row(btn(share, cbLists+"s:"+id), btn(b.t(lang, "lists.btn_delete"), cbLists+"d:"+id)),
-		b.backRow(lang, cbLists+"plans"),
-	)
+		b.backRow(lang, cbLists+"plans"))
+	return text, keyboard(rows...)
+}
+
+// planLines are the lines of a plan's card about its reminder, its pause,
+// today's tick and its steps.
+func (b *Bot) planLines(lang domain.Language, i *domain.HomeItem, today time.Time) string {
+	var out []string
+	if i.Remind {
+		out = append(out, b.t(lang, "lists.remind_on"))
+	}
+	if i.Repeats() {
+		switch {
+		case i.DoneOn(today):
+			out = append(out, b.t(lang, "lists.done_today"))
+		case i.Skipped(today) || i.Skipped(today.AddDate(0, 0, 1)):
+			from := i.SkipFrom
+			if from.Before(today) {
+				from = today
+			}
+			out = append(out, b.t(lang, "lists.paused", map[string]any{"From": from.Format("02.01"), "Until": i.SkipUntil.Format("02.01")}))
+		}
+	}
+	if steps := i.Steps(); len(steps) > 0 {
+		out = append(out, b.t(lang, "lists.steps")+"\n• "+strings.Join(steps, "\n• "))
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	return "\n" + strings.Join(out, "\n")
+}
+
+// setPlan applies a change of the reminder of a plan from its card; a
+// refused one is told in an alert.
+func (b *Bot) setPlan(ctx context.Context, c *call, id int64, ch service.ItemPlan) {
+	i, err := b.deps.Items.SetPlan(ctx, c.home, c.actor, id, ch)
+	if err != nil {
+		if service.IsNotFound(err) {
+			text, kb := b.listsHome(ctx, c)
+			b.answer(ctx, c, b.t(c.lang, "lists.gone"), false)
+			b.edit(ctx, c, text, kb)
+			return
+		}
+		b.answer(ctx, c, b.errorMessage(c.lang, err), true)
+		return
+	}
+	text, kb := b.itemCard(ctx, c, i)
+	b.answer(ctx, c, b.t(c.lang, "bot.settings.saved"), false)
+	b.edit(ctx, c, text, kb)
 }
 
 // cbList handles "lst:<arg>".
@@ -295,14 +419,34 @@ func (b *Bot) cbList(ctx context.Context, c *call, arg string) {
 		}
 		text, kb := b.itemCard(ctx, c, i)
 		show(b.t(lang, "bot.settings.saved"), text, kb)
-	case "e", "w":
+	case "r", "rp", "sk":
+		i, err := b.deps.Items.Get(ctx, c.home, c.actor, id)
+		if gone(err) {
+			return
+		}
+		var ch service.ItemPlan
+		switch parts[0] {
+		case "r":
+			on := !i.Remind
+			ch.Remind = &on
+		case "rp":
+			r := nextRepeat(i.Repeat)
+			ch.Repeat = &r
+		case "sk":
+			today := b.deps.Items.Today(c.home)
+			var from, until time.Time
+			if !i.Skipped(today) && !i.Skipped(today.AddDate(0, 0, 1)) {
+				from = today.AddDate(0, 0, 1)
+				until = from
+			}
+			ch.SkipFrom, ch.Skip = &from, &until
+		}
+		b.setPlan(ctx, c, id, ch)
+	case "e", "w", "ut", "n":
 		if _, err := b.deps.Items.Get(ctx, c.home, c.actor, id); gone(err) {
 			return
 		}
-		state := stListEditText
-		if parts[0] == "w" {
-			state = stListEditWhen
-		}
+		state := map[string]fsm.State{"e": stListEditText, "w": stListEditWhen, "ut": stListEditUntil, "n": stListEditNotes}[parts[0]]
 		b.answer(ctx, c, "", false)
 		b.startInput(ctx, c, state, map[string]any{"id": float64(id)})
 	case "d":
@@ -416,6 +560,30 @@ func (b *Bot) registerListStates() {
 		prompt: prompt("lists.prompt_edit"),
 		apply: func(ctx context.Context, c *call, s *fsm.Session, text string) error {
 			_, err := b.deps.Items.SetText(ctx, c.home, c.actor, sessionID(s), text)
+			return err
+		},
+		done: edited,
+	})
+	b.registerTextInput(stListEditUntil, textInput{
+		prompt: prompt("lists.prompt_until"),
+		apply: func(ctx context.Context, c *call, s *fsm.Session, text string) error {
+			var until time.Time
+			if strings.TrimSpace(text) != "-" {
+				_, w := service.ParseWhen(text, b.localNow(c))
+				if w.Date.IsZero() {
+					return &service.ValidationError{Reason: service.ReasonItemUntil}
+				}
+				until = w.Date
+			}
+			_, err := b.deps.Items.SetPlan(ctx, c.home, c.actor, sessionID(s), service.ItemPlan{Until: &until})
+			return err
+		},
+		done: edited,
+	})
+	b.registerTextInput(stListEditNotes, textInput{
+		prompt: prompt("lists.prompt_steps"),
+		apply: func(ctx context.Context, c *call, s *fsm.Session, text string) error {
+			_, err := b.deps.Items.SetPlan(ctx, c.home, c.actor, sessionID(s), service.ItemPlan{Notes: &text})
 			return err
 		},
 		done: edited,

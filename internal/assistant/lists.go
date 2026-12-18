@@ -10,6 +10,7 @@ import (
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/llm"
+	"github.com/Octanium91/home-bot-go/internal/service"
 )
 
 // lists.go gives the assistant the home's lists (📝 Lists): it reads them
@@ -26,6 +27,9 @@ type ListKeeper interface {
 	SetText(ctx context.Context, home, actor *domain.User, id int64, text string) (*domain.HomeItem, error)
 	SetWhen(ctx context.Context, home, actor *domain.User, id int64, text string) (*domain.HomeItem, error)
 	SetShared(ctx context.Context, home, actor *domain.User, id int64, shared bool) (*domain.HomeItem, error)
+	SetPlan(ctx context.Context, home, actor *domain.User, id int64, ch service.ItemPlan) (*domain.HomeItem, error)
+	Done(ctx context.Context, home, actor *domain.User, id int64, day time.Time) (*domain.HomeItem, error)
+	Put(ctx context.Context, home, actor *domain.User, i *domain.HomeItem) error
 	Toggle(ctx context.Context, home, actor *domain.User, id int64) (*domain.HomeItem, error)
 	Delete(ctx context.Context, home, actor *domain.User, id int64) (*domain.HomeItem, error)
 	Shopping(ctx context.Context, home, actor *domain.User, withDone bool) ([]*domain.HomeItem, error)
@@ -59,7 +63,14 @@ func listTools() []*tool {
 	date := map[string]any{"type": "string", "description": "the day, YYYY-MM-DD"}
 	hm := map[string]any{"type": "string", "description": "the time, HH:MM (24 h)"}
 	personal := map[string]any{"type": "boolean",
-		"description": "true only when the person says it is just for them; otherwise it is for the whole family"}
+		"description": "true only when the person says it is just for them (\"remind me\", \"I need to\"); otherwise it is for the whole family"}
+	notes := map[string]any{"type": "string", "description": "the steps of the plan, one per line (\"feed\\nclean up\\nwrite a report\"); \"-\" removes them"}
+	repeat := map[string]any{"type": "string", "enum": []string{"once", "daily", "weekdays", "weekends"},
+		"description": "how the plan repeats (\"every evening\": daily); a repeating plan's date is its first day"}
+	days := map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": weekdayNames},
+		"description": "instead of repeat: the weekdays it repeats on"}
+	until := map[string]any{"type": "string", "description": "the last day of a repeating plan, YYYY-MM-DD, that day included"}
+	remind := map[string]any{"type": "boolean", "description": "send a reminder at the plan's time on each of its days (\"remind me\"); needs a time"}
 	return []*tool{
 		{list: true, def: llm.Tool{Name: "list_items",
 			Description: "The family's lists: plans and notes (with their day and time) or the shopping list. Every row has the id " +
@@ -71,10 +82,11 @@ func listTools() []*tool {
 			run: toolListItems},
 		{list: true, def: llm.Tool{Name: "add_plan",
 			Description: "Adds a plan (with a day and maybe a time) or a note (without them): guests, a birthday, a movie night, " +
-				"a doctor, a holiday at home.",
+				"a doctor, a holiday at home; or a reminder, once or repeating until a day (\"every evening until 30 December\").",
 			Parameters: object(map[string]any{
-				"text": map[string]any{"type": "string", "description": "what is planned, short, without the date and the time"},
-				"date": date, "time": hm, "personal": personal,
+				"text": map[string]any{"type": "string", "description": "what is planned, short, without the date, the time and the steps"},
+				"date": date, "time": hm, "personal": personal, "notes": notes, "repeat": repeat, "days": days, "until": until,
+				"remind": remind,
 			}, "text")},
 			run: toolAddPlan},
 		{list: true, def: llm.Tool{Name: "add_shopping",
@@ -85,10 +97,17 @@ func listTools() []*tool {
 			}, "items")},
 			run: toolAddShopping},
 		{list: true, def: llm.Tool{Name: "update_item",
-			Description: "Changes a plan or a note: its text, its day and time (moving it), or takes the day away (a note).",
+			Description: "Changes a plan or a note: its text, its day and time (moving it; a time alone keeps the day), takes the day " +
+				"away (a note), its steps, how it repeats and until when, its reminder; pauses a repeating plan or marks it done today.",
 			Parameters: object(map[string]any{
 				"id": id, "text": map[string]any{"type": "string", "description": "the new text"}, "date": date, "time": hm,
 				"no_date": map[string]any{"type": "boolean", "description": "true to take the day and the time away"},
+				"notes":   notes, "repeat": repeat, "days": days, "until": until, "remind": remind,
+				"no_until":   map[string]any{"type": "boolean", "description": "true: it repeats for good"},
+				"skip_from":  map[string]any{"type": "string", "description": "pause a repeating plan from this day, YYYY-MM-DD (default today)"},
+				"skip_until": map[string]any{"type": "string", "description": "pause it up to this day, YYYY-MM-DD, that day included"},
+				"resume":     map[string]any{"type": "boolean", "description": "true: end a pause"},
+				"done_today": map[string]any{"type": "boolean", "description": "true: it is done today, no more reminders today"},
 			}, "id")},
 			run: toolUpdateItem},
 		{list: true, def: llm.Tool{Name: "mark_bought",
@@ -147,6 +166,90 @@ func whenArg(args map[string]any) (string, error) {
 	return out, nil
 }
 
+// weekdayNames are the weekdays of the days argument, Sunday first (as
+// time.Weekday).
+var weekdayNames = []string{"sun", "mon", "tue", "wed", "thu", "fri", "sat"}
+
+// itemHeaders are the columns of an item for the model.
+var itemHeaders = []string{"id", "text", "when", "whose", "done", "repeat", "until", "remind", "steps", "today"}
+
+// planArgs reads the steps, the repeat, the last day, the reminder and the
+// pause of a plan; given tells whether any was.
+func (e *env) planArgs(args map[string]any) (ch service.ItemPlan, given bool, err error) {
+	if _, ok := args["notes"]; ok {
+		n := strArg(args, "notes")
+		ch.Notes, given = &n, true
+	}
+	r := -1
+	switch strArg(args, "repeat") {
+	case "":
+	case "once":
+		r = 0
+	case "daily":
+		r = domain.EveryDay
+	case "weekdays":
+		r = domain.RepeatWeekdays
+	case "weekends":
+		r = domain.RepeatWeekends
+	default:
+		return ch, false, argErr("repeat must be once, daily, weekdays or weekends")
+	}
+	if v, ok := args["days"].([]any); ok && len(v) > 0 {
+		r = 0
+		for _, d := range v {
+			n := -1
+			for k, name := range weekdayNames {
+				if strings.EqualFold(fmt.Sprint(d), name) {
+					n = k
+				}
+			}
+			if n < 0 {
+				return ch, false, argErr("days must be of %s", strings.Join(weekdayNames, ", "))
+			}
+			r |= 1 << n
+		}
+	}
+	if r >= 0 {
+		ch.Repeat, given = &r, true
+	}
+	day := func(key string) (*time.Time, error) {
+		v := strArg(args, key)
+		if v == "" {
+			return nil, nil
+		}
+		d, err := time.Parse(time.DateOnly, v)
+		if err != nil {
+			return nil, argErr("%s must be YYYY-MM-DD, got %q", key, v)
+		}
+		return &d, nil
+	}
+	if ch.Until, err = day("until"); err != nil {
+		return ch, false, err
+	}
+	if boolArg(args, "no_until") {
+		ch.Until = &time.Time{}
+	}
+	if _, ok := args["remind"]; ok {
+		on := boolArg(args, "remind")
+		ch.Remind = &on
+	}
+	if ch.Skip, err = day("skip_until"); err != nil {
+		return ch, false, err
+	}
+	if ch.SkipFrom, err = day("skip_from"); err != nil {
+		return ch, false, err
+	}
+	if ch.Skip != nil && ch.SkipFrom == nil {
+		today := e.midnightUTC()
+		ch.SkipFrom = &today
+	}
+	if boolArg(args, "resume") {
+		ch.Skip, ch.SkipFrom = &time.Time{}, nil
+	}
+	given = given || ch.Until != nil || ch.Remind != nil || ch.Skip != nil
+	return ch, given, nil
+}
+
 // itemRow renders an item for the model.
 func (e *env) itemRow(i *domain.HomeItem) []string {
 	when := ""
@@ -164,13 +267,47 @@ func (e *env) itemRow(i *domain.HomeItem) []string {
 	if i.Done {
 		done = "bought"
 	}
-	return []string{strconv.FormatInt(i.ID, 10), i.Text, when, whose, done}
+	repeat, until, remind, today := "", "", "", ""
+	if i.Repeats() {
+		switch i.Repeat {
+		case domain.EveryDay:
+			repeat = "daily"
+		case domain.RepeatWeekdays:
+			repeat = "weekdays"
+		case domain.RepeatWeekends:
+			repeat = "weekends"
+		default:
+			var ds []string
+			for n, name := range weekdayNames {
+				if i.Repeat&(1<<n) != 0 {
+					ds = append(ds, name)
+				}
+			}
+			repeat = strings.Join(ds, ",")
+		}
+		if !i.Until.IsZero() {
+			until = i.Until.Format(time.DateOnly)
+		}
+	}
+	if i.Remind {
+		remind = "yes"
+	}
+	day := e.midnightUTC()
+	switch {
+	case i.DoneOn(day):
+		today = "done"
+	case i.Skipped(day):
+		today = "paused until " + i.SkipUntil.Format(time.DateOnly)
+	case i.Repeats() && !i.SkipUntil.IsZero() && i.SkipUntil.After(day):
+		today = fmt.Sprintf("paused %s..%s", i.SkipFrom.Format(time.DateOnly), i.SkipUntil.Format(time.DateOnly))
+	}
+	return []string{strconv.FormatInt(i.ID, 10), i.Text, when, whose, done, repeat, until, remind, strings.Join(i.Steps(), "; "), today}
 }
 
 // changed reports a change back to the model and keeps it.
 func (e *env) changed(kind ChangeKind, before, after *domain.HomeItem) *table {
 	e.changes = append(e.changes, Change{Kind: kind, Before: before, After: after})
-	t := &table{headers: []string{"id", "text", "when", "whose", "done"}}
+	t := &table{headers: itemHeaders}
 	switch kind {
 	case ChangeDeleted:
 		t.note("Deleted.")
@@ -187,6 +324,14 @@ func listErr(err error) error {
 	if errors.Is(err, domain.ErrNotFound) {
 		return argErr("there is no such item (call list_items for the ids)")
 	}
+	switch service.ValidationReason(err) {
+	case service.ReasonItemRemind:
+		return argErr("a reminder needs a time: give time")
+	case service.ReasonItemUntil:
+		return argErr("until must be on or after the plan's first day, and only for a repeating plan (give repeat)")
+	case service.ReasonItemNotes:
+		return argErr("the steps are too long (up to 1000 characters)")
+	}
 	if errors.Is(err, domain.ErrValidation) {
 		return argErr("the text is empty or too long, or the date is wrong")
 	}
@@ -194,7 +339,7 @@ func listErr(err error) error {
 }
 
 func toolListItems(ctx context.Context, e *env, args map[string]any) (*table, error) {
-	t := &table{headers: []string{"id", "text", "when", "whose", "done"}}
+	t := &table{headers: itemHeaders}
 	var (
 		items []*domain.HomeItem
 		err   error
@@ -232,6 +377,19 @@ func toolAddPlan(ctx context.Context, e *env, args map[string]any) (*table, erro
 	if text == "" {
 		return nil, argErr("text is required")
 	}
+	plan, planned, err := e.planArgs(args)
+	if err != nil {
+		return nil, err
+	}
+	if plan.Remind != nil && *plan.Remind && strArg(args, "time") == "" {
+		return nil, argErr("remind needs a time: take the person's, or the default of the part of the day they said")
+	}
+	if plan.Until != nil && !plan.Until.IsZero() && (plan.Repeat == nil || *plan.Repeat == 0) {
+		return nil, argErr("until is for a repeating plan: give repeat or days too")
+	}
+	if plan.Repeat != nil && *plan.Repeat != 0 && strArg(args, "date") == "" && strArg(args, "time") != "" {
+		args["date"] = e.midnightUTC().Format(time.DateOnly) // a repeating plan starts today
+	}
 	when, err := whenArg(args)
 	if err != nil {
 		return nil, err
@@ -242,6 +400,13 @@ func toolAddPlan(ctx context.Context, e *env, args map[string]any) (*table, erro
 	}
 	if when != "" {
 		if i, err = e.a.lists.SetWhen(ctx, e.home, e.actor, i.ID, when); err != nil {
+			_, _ = e.a.lists.Delete(ctx, e.home, e.actor, i.ID)
+			return nil, listErr(err)
+		}
+	}
+	if planned {
+		if i, err = e.a.lists.SetPlan(ctx, e.home, e.actor, i.ID, plan); err != nil {
+			_, _ = e.a.lists.Delete(ctx, e.home, e.actor, i.ID)
 			return nil, listErr(err)
 		}
 	}
@@ -267,7 +432,7 @@ func toolAddShopping(ctx context.Context, e *env, args map[string]any) (*table, 
 	if err != nil && len(added) == 0 {
 		return nil, listErr(err)
 	}
-	t := &table{headers: []string{"id", "text", "when", "whose", "done"}}
+	t := &table{headers: itemHeaders}
 	t.note("Added %d to the shopping list.", len(added))
 	for _, i := range added {
 		e.changes = append(e.changes, Change{Kind: ChangeAdded, After: i})
@@ -291,7 +456,14 @@ func toolUpdateItem(ctx context.Context, e *env, args map[string]any) (*table, e
 			return nil, listErr(err)
 		}
 	}
+	if strArg(args, "date") == "" && strArg(args, "time") != "" && before.HasDate() {
+		args["date"] = before.Date.Format(time.DateOnly)
+	}
 	when, err := whenArg(args)
+	if err != nil {
+		return nil, err
+	}
+	plan, planned, err := e.planArgs(args)
 	if err != nil {
 		return nil, err
 	}
@@ -301,7 +473,16 @@ func toolUpdateItem(ctx context.Context, e *env, args map[string]any) (*table, e
 	case when != "":
 		after, err = e.a.lists.SetWhen(ctx, e.home, e.actor, id, when)
 	}
+	if err == nil && planned {
+		after, err = e.a.lists.SetPlan(ctx, e.home, e.actor, id, plan)
+	}
+	if err == nil && boolArg(args, "done_today") {
+		after, err = e.a.lists.Done(ctx, e.home, e.actor, id, e.midnightUTC())
+	}
 	if err != nil {
+		if after != before {
+			_ = e.a.lists.Put(ctx, e.home, e.actor, before)
+		}
 		return nil, listErr(err)
 	}
 	return e.changed(ChangeUpdated, before, after), nil

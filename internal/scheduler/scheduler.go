@@ -69,6 +69,14 @@ type Scheduler struct {
 	// advisor writes its tip and its fun (nil: none).
 	weather Weather
 	advisor Advisor
+
+	// The reminders of the plans (plans.go): Telegram's time, and the
+	// check of the wall clock against it, used by their goroutine only.
+	server   *domain.ServerTime
+	guard    domain.ClockGuard
+	started  time.Time
+	trusted  bool
+	clockOff bool
 }
 
 // New creates a Scheduler. The notifier is the Telegram bot; the logger may
@@ -78,11 +86,13 @@ func New(repos *domain.Repositories, tr *i18n.Translator, n domain.Notifier, log
 		logger = slog.Default()
 	}
 	return &Scheduler{
-		repos:  repos,
-		tr:     tr,
-		n:      n,
-		logger: logger.With("component", "scheduler"),
-		now:    time.Now,
+		repos:   repos,
+		tr:      tr,
+		n:       n,
+		logger:  logger.With("component", "scheduler"),
+		now:     time.Now,
+		guard:   domain.ClockGuard{Tolerance: planClockTolerance},
+		started: time.Now(),
 	}
 }
 
@@ -103,8 +113,14 @@ func (s *Scheduler) Run(ctx context.Context) error {
 	}
 
 	c.Start()
+	plans := make(chan struct{})
+	go func() {
+		defer close(plans)
+		s.runPlans(ctx)
+	}()
 	s.logger.Info("scheduler started", "spec", cronSpec)
 	<-ctx.Done()
+	<-plans
 
 	// Stop only waits for the job goroutine to return; it does nothing to
 	// shield the job's ctx, which is the one cancelled above. The pass itself

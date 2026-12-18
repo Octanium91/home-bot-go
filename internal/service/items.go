@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
+	"github.com/Octanium91/home-bot-go/internal/journal"
 )
 
 // Items keeps the lists of a home: plans and notes, the shopping list. An
@@ -23,8 +24,18 @@ func NewItems(repos *domain.Repositories) *Items {
 	return &Items{repos: repos, now: time.Now}
 }
 
-// ReasonItemText: an empty or too long text of an item.
-const ReasonItemText = "item_text"
+// The reasons a change of an item is refused.
+const (
+	// ReasonItemText: an empty or too long text of an item.
+	ReasonItemText = "item_text"
+	// ReasonItemNotes: too long steps.
+	ReasonItemNotes = "item_notes"
+	// ReasonItemUntil: a last day before the first, or of a plan that does
+	// not repeat.
+	ReasonItemUntil = "item_until"
+	// ReasonItemRemind: a reminder of a plan without a time.
+	ReasonItemRemind = "item_remind"
+)
 
 // maxShoppingAtOnce bounds the entries one message adds to the shopping list.
 const maxShoppingAtOnce = 30
@@ -136,15 +147,115 @@ func (s *Items) SetWhen(ctx context.Context, home, actor *domain.User, id int64,
 	return s.change(ctx, home, actor, id, func(i *domain.HomeItem) error {
 		if strings.TrimSpace(text) == "-" {
 			i.Date, i.Time = time.Time{}, -1
+			i.Repeat, i.Until, i.SkipFrom, i.SkipUntil, i.Remind = 0, time.Time{}, time.Time{}, time.Time{}, false
+			i.SnoozeUntil = time.Time{}
 			return nil
 		}
 		_, w := ParseWhen(text, s.now().In(home.Location()))
 		if w.Date.IsZero() {
 			return invalid(ReasonDate)
 		}
-		i.Date, i.Time = w.Date, w.Minutes
+		if i.Repeats() && !i.Until.IsZero() && w.Date.After(i.Until) {
+			return invalid(ReasonItemUntil)
+		}
+		i.Date, i.Time, i.SnoozeUntil = w.Date, w.Minutes, time.Time{}
+		if w.Minutes < 0 {
+			i.Remind = false
+		}
 		return nil
 	})
+}
+
+// ItemPlan is a change of the steps, the repeat and the reminder of a plan;
+// nil fields stay.
+type ItemPlan struct {
+	Notes *string
+	// Repeat: the weekdays (domain.EveryDay, RepeatWeekdays), 0 for once. A
+	// plan without a day that starts to repeat starts today.
+	Repeat *int
+	// Until: the last day (zero: for good).
+	Until  *time.Time
+	Remind *bool
+	// SkipFrom..Skip: the days skipped (Skip zero: none; SkipFrom zero:
+	// from now on).
+	SkipFrom, Skip *time.Time
+}
+
+// SetPlan changes the steps, the repeat and the reminder of a plan.
+func (s *Items) SetPlan(ctx context.Context, home, actor *domain.User, id int64, ch ItemPlan) (*domain.HomeItem, error) {
+	return s.change(ctx, home, actor, id, func(i *domain.HomeItem) error {
+		if ch.Notes != nil {
+			n := strings.TrimSpace(*ch.Notes)
+			if n == "-" {
+				n = ""
+			}
+			if len([]rune(n)) > domain.MaxItemNotes {
+				return invalid(ReasonItemNotes)
+			}
+			i.Notes = n
+		}
+		if ch.Repeat != nil {
+			i.Repeat = *ch.Repeat & domain.EveryDay
+			if i.Repeat != 0 && !i.HasDate() {
+				i.Date, i.Time = s.Today(home), -1
+			}
+			if i.Repeat == 0 {
+				i.Until, i.SkipFrom, i.SkipUntil = time.Time{}, time.Time{}, time.Time{}
+			}
+		}
+		if ch.Until != nil {
+			if !ch.Until.IsZero() && (!i.Repeats() || ch.Until.Before(i.Date)) {
+				return invalid(ReasonItemUntil)
+			}
+			i.Until = *ch.Until
+		}
+		if ch.Remind != nil {
+			if *ch.Remind && !i.HasTime() {
+				return invalid(ReasonItemRemind)
+			}
+			i.Remind = *ch.Remind
+		}
+		if ch.Skip != nil {
+			i.SkipFrom, i.SkipUntil = time.Time{}, *ch.Skip
+			if ch.SkipFrom != nil && !ch.Skip.IsZero() {
+				i.SkipFrom = *ch.SkipFrom
+			}
+		}
+		return nil
+	})
+}
+
+// Done marks a plan done on day (its reminder says no more that day).
+func (s *Items) Done(ctx context.Context, home, actor *domain.User, id int64, day time.Time) (*domain.HomeItem, error) {
+	i, err := s.change(ctx, home, actor, id, func(i *domain.HomeItem) error {
+		if day.After(i.LastDone) {
+			i.LastDone = day
+		}
+		i.SnoozeUntil = time.Time{}
+		return nil
+	})
+	if err == nil {
+		journal.Record(ctx, s.repos.Journal, domain.JournalEntry{
+			UserID: home.ID, Category: domain.JournalReminder, Type: domain.EntryPlanDone,
+			Details: map[string]any{"item_id": i.ID, "text": i.Text, "day": day.Format(time.DateOnly), "by": actor.ID},
+		})
+	}
+	return i, err
+}
+
+// Snooze moves the reminder of a plan to at.
+func (s *Items) Snooze(ctx context.Context, home, actor *domain.User, id int64, at time.Time) (*domain.HomeItem, error) {
+	i, err := s.change(ctx, home, actor, id, func(i *domain.HomeItem) error {
+		i.SnoozeUntil = at
+		return nil
+	})
+	if err == nil {
+		journal.Record(ctx, s.repos.Journal, domain.JournalEntry{
+			UserID: home.ID, Category: domain.JournalReminder, Type: domain.EntryPlanSnoozed,
+			Details: map[string]any{"item_id": i.ID, "text": i.Text, "until": at.UTC().Format(time.RFC3339), "by": actor.ID},
+		})
+	}
+	return i, err
 }
 
 // SetShared makes an item the home's or the actor's own.

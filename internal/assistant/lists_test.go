@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/llm"
@@ -65,7 +66,8 @@ func (m *memItems) List(_ context.Context, f domain.ItemFilter) ([]*domain.HomeI
 	defer m.mu.Unlock()
 	var out []*domain.HomeItem
 	for _, i := range m.items {
-		if i.Kind == f.Kind && i.VisibleTo(f.Viewer) && (f.WithDone || !i.Done) {
+		if i.Kind == f.Kind && i.VisibleTo(f.Viewer) && (f.WithDone || !i.Done) &&
+			(f.From.IsZero() && f.To.IsZero() || i.InRange(f.From, f.To) || f.Undated && !i.HasDate()) {
 			c := *i
 			out = append(out, &c)
 		}
@@ -73,6 +75,8 @@ func (m *memItems) List(_ context.Context, f domain.ItemFilter) ([]*domain.HomeI
 	sort.Slice(out, func(a, b int) bool { return out[a].ID < out[b].ID })
 	return out, nil
 }
+
+func (m *memItems) Reminding(context.Context, time.Time) ([]*domain.HomeItem, error) { return nil, nil }
 
 func (m *memItems) ClearDone(context.Context, int64, int64, domain.ItemKind) (int, error) {
 	return 0, nil
@@ -138,4 +142,55 @@ func slicesHas(s []string, v string) bool {
 		}
 	}
 	return false
+}
+
+func TestListToolsReminder(t *testing.T) {
+	f := newFixture()
+	mem := &memItems{}
+	f.a.repos.Items = mem
+	f.a.SetLists(service.NewItems(f.a.repos))
+	m := &scripted{replies: []llm.Message{
+		call("add_plan", map[string]any{"text": "the neighbours' plants", "repeat": "daily", "time": "19:00", "until": "2026-11-30",
+			"remind": true, "notes": "feed\nclean up\nwrite her a report", "personal": true}),
+		{ToolCalls: []llm.ToolCall{
+			{Name: "update_item", Args: map[string]any{"id": 1.0, "time": "20:00"}},
+			{Name: "update_item", Args: map[string]any{"id": 1.0, "until": "2026-11-28", "skip_until": "2026-11-14"}},
+			{Name: "update_item", Args: map[string]any{"id": 1.0, "done_today": true}},
+		}},
+		{ToolCalls: []llm.ToolCall{
+			{Name: "add_plan", Args: map[string]any{"text": "Gym", "date": "2026-11-14", "remind": true}},
+			{Name: "add_plan", Args: map[string]any{"text": "Gym", "date": "2026-11-14", "until": "2026-11-30"}},
+			{Name: "add_plan", Args: map[string]any{"text": "Gym", "days": []any{"mon", "thu"}, "time": "08:00"}},
+		}},
+		{Content: "Done."},
+	}}
+	r := f.ask(m, f.home, "remind me every evening until 30 November to go to the neighbours' plants: feed, clean up, write her a report")
+	if r.Status != StatusOK {
+		t.Fatalf("status %s: %+v", r.Status, r.Err)
+	}
+	if !strings.Contains(m.sent[0][0].Content, "\"Remind me\" means a plan with remind") {
+		t.Error("the prompt has no rule of the reminders")
+	}
+	if s := r.Steps[0].Result; !strings.Contains(s, "| 1 | the neighbours' plants | 2026-11-13 Fri 19:00 | personal |  | daily | 2026-11-30 | yes | feed; clean up; write her a report |") {
+		t.Errorf("add_plan = %s", s)
+	}
+	cats := mem.items[1]
+	if cats.Time != 20*60 || !cats.Date.Equal(dayUTC(13)) || !cats.Until.Equal(dayUTC(28)) || !cats.Remind ||
+		cats.Repeat != domain.EveryDay || !cats.SkipFrom.Equal(dayUTC(13)) || !cats.SkipUntil.Equal(dayUTC(14)) ||
+		!cats.LastDone.Equal(dayUTC(13)) || len(cats.Steps()) != 3 || cats.Shared() {
+		t.Errorf("cats = %+v", cats)
+	}
+	if s := r.Steps[4].Result; !strings.Contains(s, "remind needs a time") {
+		t.Errorf("a reminder without a time = %s", s)
+	}
+	if s := r.Steps[5].Result; !strings.Contains(s, "until is for a repeating plan") {
+		t.Errorf("a last day without a repeat = %s", s)
+	}
+	gym := mem.items[2]
+	if len(mem.items) != 2 || gym.Repeat != 1<<time.Monday|1<<time.Thursday || !gym.Date.Equal(dayUTC(13)) || gym.Time != 8*60 {
+		t.Errorf("items = %d, gym = %+v", len(mem.items), gym)
+	}
+	if n := len(r.Changes); n != 5 {
+		t.Errorf("changes = %d", n)
+	}
 }

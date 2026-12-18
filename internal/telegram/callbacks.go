@@ -91,6 +91,8 @@ func (b *Bot) registerCallbacks() {
 	b.callbacks.add(domain.CBRentLater, b.cbRentLater, permRecord, false)
 	b.callbacks.add(domain.CBMeterEnter, b.cbMeterEnter, permRecord, false)
 	b.callbacks.add(domain.CBMeterSubmit, b.cbMeterSubmit, permRecord, false)
+	b.callbacks.add(domain.CBPlanDone, b.cbPlanDone, permAll, false)
+	b.callbacks.add(domain.CBPlanSnooze, b.cbPlanSnooze, permAll, false)
 
 	// Menus owned by this package.
 	b.callbacks.add(cbSet, b.cbSettings, permConfigure, false)

@@ -83,5 +83,12 @@
   "notify.evening.day": "📆 Tomorrow: {{.Weekday}}, {{.Date}}",
   "notify.evening.plans": "📅 Tomorrow: {{.Items}}",
   "notify.evening.nothing": "Nothing for tomorrow — good night!",
-  "notify.digest.events": "🏙 In the city: {{.Text}}"
+  "notify.digest.events": "🏙 In the city: {{.Text}}",
+  "notify.plan.title": "🔔 {{.Time}} · {{.Text}}",
+  "notify.plan.until": {"one": "📅 Until {{.Date}}: {{.Count}} day left, today included.", "other": "📅 Until {{.Date}}: {{.Count}} days left, today included."},
+  "notify.plan.last_day": "🏁 Today is the last day.",
+  "notify.plan.btn_done": "✅ Done",
+  "notify.plan.btn_30": "⏰ +30 min",
+  "notify.plan.btn_60": "⏰ +1 h",
+  "notify.plan.btn_change": "✏️ Change"
 }

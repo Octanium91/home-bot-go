@@ -146,6 +146,8 @@ type ReminderKind string
 const (
 	ReminderRent  ReminderKind = "rent"
 	ReminderMeter ReminderKind = "meter"
+	// ReminderPlan: a plan of the lists at its time (stage i<id>:<date>:<HH:MM>).
+	ReminderPlan ReminderKind = "plan"
 	// ReminderDigest is the morning digest, ReminderEvening the evening
 	// one; their stage is the local date.
 	ReminderDigest  ReminderKind = "digest"
