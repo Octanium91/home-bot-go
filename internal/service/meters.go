@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
@@ -251,4 +252,81 @@ func (m *Meters) DueDate(settings *domain.HomeSettings, p domain.Period, loc *ti
 // settings.MeterRemindDays.
 func (m *Meters) RemindDate(settings *domain.HomeSettings, p domain.Period, loc *time.Location) time.Time {
 	return settings.MeterDueDate(p, loc).AddDate(0, 0, -settings.MeterRemindDays)
+}
+
+// ReadingDoubt tells why a reading looks wrong: the consumption since the
+// previous reading (Delta, over Months months) is far beyond what the
+// meter used to show (Limit). Suggest, when not 0, is the reading with its
+// decimal point back: a photo read 01234,567 as 1234567.
+type ReadingDoubt struct {
+	Prev    *domain.MeterReading
+	Delta   float64
+	Limit   float64
+	Months  int
+	Suggest float64
+}
+
+// readingFloor is the consumption of a month no home of the meter's kind
+// reaches: below it a reading is never doubted, whatever the history.
+var readingFloor = map[domain.MeterType]float64{
+	domain.MeterElectricity: 3000, domain.MeterElectricityDay: 3000, domain.MeterElectricityNight: 3000,
+	domain.MeterGas: 2000, domain.MeterColdWater: 100, domain.MeterHotWater: 100, domain.MeterHeating: 30,
+}
+
+// doubtFactor is how many times the largest monthly consumption of the
+// history a month may use before the reading is doubted.
+const doubtFactor = 5
+
+// Doubt checks value as the reading of the meter for period p against the
+// readings before it. It returns nil when the reading looks right, when it
+// is lower than the previous one (a replaced meter, asked about apart) and
+// when there is nothing before it to compare with.
+func (m *Meters) Doubt(ctx context.Context, userID int64, meter domain.MeterType, p domain.Period, value float64) (*ReadingDoubt, error) {
+	hist, err := m.History(ctx, userID, meter, historyDepth)
+	if err != nil {
+		return nil, err
+	}
+	return readingDoubt(meter, p, value, hist), nil
+}
+
+// readingDoubt is Doubt on the history (newest first; the latest reading
+// of a period counts).
+func readingDoubt(meter domain.MeterType, p domain.Period, value float64, hist []*domain.MeterReading) *ReadingDoubt {
+	var before []*domain.MeterReading // one per period, newest first
+	for _, r := range hist {
+		if r.Period.Before(p) && (len(before) == 0 || before[len(before)-1].Period != r.Period) {
+			before = append(before, r)
+		}
+	}
+	if len(before) == 0 || value < before[0].Value {
+		return nil
+	}
+	monthly := 0.0
+	for i := 0; i+1 < len(before); i++ {
+		months := monthsBetween(before[i+1].Period, before[i].Period)
+		if d := (before[i].Value - before[i+1].Value) / float64(months); d > monthly {
+			monthly = d
+		}
+	}
+	prev := before[0]
+	months := monthsBetween(prev.Period, p)
+	limit := max(doubtFactor*monthly, readingFloor[meter]) * float64(months)
+	if limit <= 0 || value-prev.Value <= limit {
+		return nil
+	}
+	d := &ReadingDoubt{Prev: prev, Delta: value - prev.Value, Limit: limit, Months: months}
+	for k, div := 1, 10.0; k <= 4; k, div = k+1, div*10 {
+		v := math.Round(value/div*1000) / 1000
+		if v >= prev.Value && v-prev.Value <= limit {
+			d.Suggest = v
+			break
+		}
+	}
+	return d
+}
+
+// monthsBetween counts the months from a to b, at least 1.
+func monthsBetween(a, b domain.Period) int {
+	n := (b.Year-a.Year)*12 + int(b.Month) - int(a.Month)
+	return max(n, 1)
 }

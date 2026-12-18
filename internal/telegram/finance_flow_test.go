@@ -688,6 +688,20 @@ func TestMetersFlow(t *testing.T) {
 		t.Errorf("checklist after the record = %+v", more)
 	}
 
+	// Far more than the meter uses: asked, with the decimal point put back.
+	tb.press(t, more.messageID, cbMtr+"pick:electricity")
+	before = len(tb.readings(t))
+	tb.text(t, "1120500")
+	ask = tb.expectLast(t, "⚠️ 1,120,500 kWh: are you sure?\n⚠️ That is +1,119,500 kWh since February")
+	if !ask.hasButton(cbMtr+"sugg") || !ask.hasButton(cbMtr+"lowok") || len(tb.readings(t)) != before {
+		t.Fatalf("doubt = %q %v", ask.text, ask.inlineData())
+	}
+	if got := tb.buttonText(t, ask, cbMtr+"sugg"); got != "✏️ It is 1,120.5 kWh" {
+		t.Errorf("suggest = %q", got)
+	}
+	tb.press(t, ask.messageID, cbMtr+"sugg")
+	tb.expectLast(t, "✅ ⚡ Electricity for March: 1,120.5")
+
 	// Back from a value prompt returns to the checklist without recording.
 	tb.press(t, more.messageID, cbMtr+"pick:gas")
 	tb.expectLast(t, "This is the first reading of this meter.")
@@ -714,7 +728,7 @@ func TestMetersFlow(t *testing.T) {
 		t.Errorf("state after finish = %q", tb.state(t))
 	}
 	rs := tb.readings(t)
-	if len(rs) != 4 { // Feb seed + 900 + 1120.5 + gas
+	if len(rs) != 5 { // Feb seed + 900 + 1120.5 + 1120.5 (the doubted one put right) + gas
 		t.Fatalf("readings = %d", len(rs))
 	}
 

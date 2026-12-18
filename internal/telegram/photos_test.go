@@ -880,3 +880,34 @@ func TestTwoZoneMeter(t *testing.T) {
 	tb.press(t, tb.api.last().messageID, cbSet+"meters:zones")
 	tb.expectLast(t, "🧮 Meters of your home: ⚡ Electricity, 🔥 Gas")
 }
+
+// The case that made the check: the photo of a gas meter showing
+// 01234,567 read as 1234567. The card doubts it and offers the reading with
+// its decimal point back.
+func TestPhotoMeterDoubted(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	ctx := context.Background()
+	for m, v := range map[time.Month]float64{time.January: 1000, time.February: 1150.5} {
+		if _, err := tb.deps.Meters.Record(ctx, tb.user(t).ID, period(m), domain.MeterGas, v, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setupOCR(t, tb, meterExt(1234567, domain.MeterGas), nil)
+	progress := tb.sendPhoto(t, "file-g", "")
+	p := tb.lastPhoto(t)
+	tb.readPhotos()
+	card := tb.cardOf(t, progress)
+	if !strings.Contains(card.text, "far more than this meter uses (up to 2,000 m³). The decimal point may be lost: 8,427.924 m³?") {
+		t.Errorf("card =\n%s", card.text)
+	}
+	suggest := photoData("okv", p.ID, "1234.567")
+	if got := tb.buttonText(t, card, suggest); got != "✏️ It is 8,427.924 m³" || !card.hasButton(photoData("ok", p.ID)) {
+		t.Errorf("suggest button = %q, %v", got, card.inlineData())
+	}
+	tb.press(t, card.messageID, suggest)
+	rs := tb.readings(t)
+	if last := rs[len(rs)-1]; last.Value != 1234.567 || last.Period != period(time.March) || last.PhotoFileID != "file-g" {
+		t.Errorf("recorded = %+v", last)
+	}
+}

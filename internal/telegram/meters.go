@@ -42,6 +42,9 @@ import (
 // is asked whether it is right.
 const keyLowValue = "low_value"
 
+// keySuggest is the reading a doubted one may have meant (service.ReadingDoubt).
+const keySuggest = "suggest"
+
 // cmdMeters starts the dialogue for the current month.
 func (b *Bot) cmdMeters(ctx context.Context, c *call) {
 	b.startMeters(ctx, c, b.currentPeriod(c), false, false)
@@ -349,9 +352,11 @@ func (b *Bot) stMeterValue(ctx context.Context, c *call, s *fsm.Session, ev fsm.
 	case ev.Kind == fsm.EventCallback && ev.Data == cbMtr+"back":
 		s.Del(keyMeter)
 		s.Del(keyLowValue)
+		s.Del(keySuggest)
 		return b.showOverview(ctx, c, s, "")
 	case ev.Kind == fsm.EventCallback && ev.Data == cbMtr+"retype":
 		s.Del(keyLowValue)
+		s.Del(keySuggest)
 		text, kb, err := b.meterValuePrompt(ctx, c, s)
 		if err != nil {
 			return s.State, err
@@ -362,11 +367,14 @@ func (b *Bot) stMeterValue(ctx context.Context, c *call, s *fsm.Session, ev fsm.
 		return s.State, nil
 	case ev.Kind == fsm.EventCallback && ev.Data == cbMtr+"lowok" && s.Has(keyLowValue):
 		value, confirmed = s.Float(keyLowValue), true
+	case ev.Kind == fsm.EventCallback && ev.Data == cbMtr+"sugg" && s.Has(keySuggest):
+		value, confirmed = s.Float(keySuggest), true
 	case ev.Kind == fsm.EventPhoto:
 		b.clearPrompt(ctx, c, s)
 		b.saveMeterPhoto(ctx, c, p, m)
 		s.Del(keyMeter)
 		s.Del(keyLowValue)
+		s.Del(keySuggest)
 		text, kb, err := b.meterOverview(ctx, c, s, "")
 		if err != nil {
 			return stMeterPick, err
@@ -409,6 +417,32 @@ func (b *Bot) stMeterValue(ctx context.Context, c *call, s *fsm.Session, ev fsm.
 		s.Set(keyPromptMsg, id)
 		return s.State, nil
 	}
+	if !confirmed {
+		// Far more than the meter ever used: a lost decimal point, most
+		// likely; asked before it spoils the consumption and the reports.
+		d, err := b.deps.Meters.Doubt(ctx, c.home.ID, m, p, value)
+		if err != nil {
+			return s.State, err
+		}
+		if d != nil {
+			b.clearPrompt(ctx, c, s)
+			s.Set(keyLowValue, value)
+			var rows [][]models.InlineKeyboardButton
+			if d.Suggest > 0 {
+				s.Set(keySuggest, d.Suggest)
+				rows = append(rows, row(btn(b.t(lang, "finance.btn_reading_suggest", map[string]any{"Value": b.readingValue(lang, m, d.Suggest)}), cbMtr+"sugg")))
+			} else {
+				s.Del(keySuggest)
+			}
+			rows = append(rows, row(btn(b.t(lang, "finance.btn_meter_lower_ok"), cbMtr+"lowok"), btn(b.t(lang, "finance.btn_meter_retype"), cbMtr+"retype")))
+			id, err := b.sendTextID(ctx, c.chatID, b.t(lang, "finance.meter_doubt_confirm", map[string]any{"Value": b.readingValue(lang, m, value)})+"\n"+b.doubtLine(lang, m, d), keyboard(rows...))
+			if err != nil {
+				return s.State, err
+			}
+			s.Set(keyPromptMsg, id)
+			return s.State, nil
+		}
+	}
 	r, err := b.deps.Meters.Record(ctx, c.home.ID, p, m, value, domain.SourceManual, "")
 	if err != nil {
 		return s.State, err
@@ -420,6 +454,7 @@ func (b *Bot) stMeterValue(ctx context.Context, c *call, s *fsm.Session, ev fsm.
 	}
 	s.Del(keyMeter)
 	s.Del(keyLowValue)
+	s.Del(keySuggest)
 	s.Del(keyPromptMsg)
 	return b.afterReading(ctx, c, s, b.readingText(lang, r, prev))
 }

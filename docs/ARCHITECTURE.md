@@ -688,7 +688,13 @@ and Done. A meter's prompt shows the previous reading and the one of the
 month when there is one; the value typed comes back as one message, what
 was recorded with the checklist (the summary once every meter has a
 reading). A value lower than the previous reading is asked about before it
-is recorded (`mtr:lowok`, `mtr:retype`). Done with meters missing says how
+is recorded (`mtr:lowok`, `mtr:retype`), and so is one far above what
+the meter uses (`service.Meters.Doubt`: more since the previous reading
+than five times its largest month, or than a floor per meter kind, 2000 m³
+of gas, 3000 kWh, 100 m³ of water, 30 Gcal, times the months between):
+the question offers the reading with its decimal point moved back 1 to 4
+places when that fits (`mtr:sugg`). The photo card says the same and
+records the suggestion with `pho:okv:<id>:<value>`. Done with meters missing says how
 many are in; the submission ("📨 Readings submitted") stops the reminders.
 Values are written the way the language writes numbers ("12 345,6" /
 "12,345.6"), with the unit of the meter (kWh, m³; none for heating). A

@@ -473,3 +473,18 @@ func part(parts []string, i int) string {
 	}
 	return ""
 }
+
+// doubtLine tells why a reading looks wrong (service.ReadingDoubt): the
+// consumption since the previous reading, far beyond the meter's, and the
+// reading it may have meant.
+func (b *Bot) doubtLine(lang domain.Language, m domain.MeterType, d *service.ReadingDoubt) string {
+	data := map[string]any{
+		"Delta": b.deltaValue(lang, m, d.Delta), "Period": b.monthName(lang, d.Prev.Period),
+		"Limit": b.readingValue(lang, m, math.Round(d.Limit)),
+	}
+	if d.Suggest > 0 {
+		data["Suggest"] = b.readingValue(lang, m, d.Suggest)
+		return b.t(lang, "finance.reading_doubt_suggest", data)
+	}
+	return b.t(lang, "finance.reading_doubt", data)
+}

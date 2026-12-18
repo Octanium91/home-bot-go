@@ -1061,6 +1061,7 @@ func (b *Bot) reviewCard(ctx context.Context, lang domain.Language, user *domain
 	month := b.monthName(lang, p.Period)
 	var lines []string
 	replace := false
+	suggest := 0.0
 	if p.Meter == "" {
 		lines = append(lines, b.t(lang, "finance.photo_review_nometer", map[string]any{"Value": readingNumber(lang, value), "Period": month}))
 	} else {
@@ -1075,6 +1076,10 @@ func (b *Bot) reviewCard(ctx context.Context, lang domain.Language, user *domain
 			if value < prev.Value {
 				lines = append(lines, b.t(lang, "finance.photo_lower"))
 			}
+		}
+		if d, err := b.deps.Meters.Doubt(ctx, user.ID, p.Meter, p.Period, value); err == nil && d != nil {
+			lines = append(lines, b.doubtLine(lang, p.Meter, d))
+			suggest = d.Suggest
 		}
 		if rs, err := b.deps.Meters.Readings(ctx, user.ID, p.Period); err == nil {
 			if r, ok := latestByMeter(rs)[p.Meter]; ok {
@@ -1099,6 +1104,10 @@ func (b *Bot) reviewCard(ctx context.Context, lang domain.Language, user *domain
 			ok = "finance.btn_photo_replace"
 		}
 		lines = append(lines, "", b.t(lang, "finance.photo_check"))
+		if suggest > 0 {
+			rows = append(rows, row(btn(b.t(lang, "finance.btn_reading_suggest", map[string]any{"Value": b.readingValue(lang, p.Meter, suggest)}),
+				cbPhoto+"okv:"+id+":"+formatReading(suggest))))
+		}
 		rows = append(rows,
 			row(btn(b.t(lang, ok), cbPhoto+"ok:"+id)),
 			row(btn(b.t(lang, "finance.btn_photo_fix"), cbPhoto+"fix:"+id), btn(b.t(lang, "finance.btn_photo_meter"), cbPhoto+"meters:"+id)))
@@ -1326,6 +1335,13 @@ func (b *Bot) photoAction(ctx context.Context, c *call, action string, id int64,
 			return invalidChoice()
 		}
 		return nil, b.confirmPhoto(ctx, c, settings, p, *p.Value, false)
+	case "okv":
+		// The value of the card with its decimal point back (reviewCard).
+		v, err := strconv.ParseFloat(arg, 64)
+		if receipt || p.Status != domain.PhotoReview || p.Meter == "" || err != nil || !validReading(v) {
+			return invalidChoice()
+		}
+		return nil, b.confirmPhoto(ctx, c, settings, p, v, false)
 	case "fix":
 		if receipt {
 			return invalidChoice()

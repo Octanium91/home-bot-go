@@ -235,3 +235,37 @@ func TestMetersUpcoming(t *testing.T) {
 		})
 	}
 }
+
+func TestReadingDoubt(t *testing.T) {
+	month := func(m time.Month) domain.Period { return domain.Period{Year: 2026, Month: m} }
+	gas := []*domain.MeterReading{ // newest first
+		{Period: month(time.October), Value: 1150.5},
+		{Period: month(time.September), Value: 1000},
+	}
+	d := readingDoubt(domain.MeterGas, month(time.November), 1234567, gas)
+	if d == nil || d.Suggest != 1234.567 || d.Months != 1 || d.Limit != 2000 {
+		t.Fatalf("1234567 = %+v", d)
+	}
+	for _, v := range []float64{1234.567, 9600, 1150.5} {
+		if d := readingDoubt(domain.MeterGas, month(time.November), v, gas); d != nil {
+			t.Errorf("%v doubted: %+v", v, d)
+		}
+	}
+	// Lower readings are asked about apart; nothing before, nothing to say.
+	if readingDoubt(domain.MeterGas, month(time.November), 7000, gas) != nil || readingDoubt(domain.MeterGas, month(time.September), 1e7, gas) != nil {
+		t.Error("doubted without a reason")
+	}
+	// A meter that used much gets a larger limit: five times its most;
+	// two months since the previous reading, twice that.
+	big := []*domain.MeterReading{{Period: month(time.March), Value: 5000}, {Period: month(time.February), Value: 4000}, {Period: month(time.February), Value: 3999}, {Period: month(time.January), Value: 3500}}
+	if d := readingDoubt(domain.MeterGas, month(time.May), 14000, big); d != nil {
+		t.Errorf("within 2×5×1000: %+v", d)
+	}
+	if d := readingDoubt(domain.MeterGas, month(time.April), 50001, big); d == nil || d.Limit != 5000 || d.Suggest != 5000.1 {
+		t.Errorf("50001 = %+v", d)
+	}
+	// No point to move: doubted without a suggestion.
+	if d := readingDoubt(domain.MeterColdWater, month(time.November), 400, []*domain.MeterReading{{Period: month(time.October), Value: 120}}); d == nil || d.Suggest != 0 {
+		t.Errorf("water = %+v", d)
+	}
+}
