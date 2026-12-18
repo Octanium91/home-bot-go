@@ -25,7 +25,7 @@ SELECT user_id, rent_amount, rent_currency, rent_day, rent_remind_days, rent_ena
        meter_day, meter_remind_days, notify_hour, history_months, meters,
        ocr_ollama_enabled, ocr_ollama_url, ocr_ollama_model,
        ocr_gemini_enabled, ocr_gemini_key, ocr_gemini_model,
-       assistant_enabled, assistant_provider, assistant_model, updated_at
+       assistant_enabled, assistant_provider, assistant_model, utilities_day, utilities_repeat_days, updated_at
   FROM home_settings
  WHERE user_id = $1`
 
@@ -35,8 +35,8 @@ INSERT INTO home_settings (user_id, rent_amount, rent_currency, rent_day, rent_r
                            ocr_ollama_enabled, ocr_ollama_url, ocr_ollama_model,
                            ocr_gemini_enabled, ocr_gemini_key, ocr_gemini_model,
                            rent_enabled, utilities_enabled, rent_since, meters_since,
-                           assistant_enabled, assistant_provider, assistant_model)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
+                           assistant_enabled, assistant_provider, assistant_model, utilities_day, utilities_repeat_days)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
 ON CONFLICT (user_id) DO UPDATE
    SET rent_amount        = EXCLUDED.rent_amount,
        rent_currency      = EXCLUDED.rent_currency,
@@ -60,6 +60,8 @@ ON CONFLICT (user_id) DO UPDATE
        assistant_enabled  = EXCLUDED.assistant_enabled,
        assistant_provider = EXCLUDED.assistant_provider,
        assistant_model    = EXCLUDED.assistant_model,
+       utilities_day      = EXCLUDED.utilities_day,
+       utilities_repeat_days = EXCLUDED.utilities_repeat_days,
        updated_at         = now()
 RETURNING updated_at`
 )
@@ -78,7 +80,7 @@ func (r *HomeSettings) Get(ctx context.Context, userID int64) (*domain.HomeSetti
 		&s.MeterDay, &s.MeterRemindDays, &s.NotifyHour, &s.HistoryMonths, &meters,
 		&o.OllamaEnabled, &o.OllamaURL, &o.OllamaModel,
 		&o.GeminiEnabled, &o.GeminiKey, &o.GeminiModel,
-		&s.Assistant.Enabled, &s.Assistant.Provider, &s.Assistant.Model, &s.UpdatedAt,
+		&s.Assistant.Enabled, &s.Assistant.Provider, &s.Assistant.Model, &s.UtilitiesDay, &s.UtilitiesRepeatDays, &s.UpdatedAt,
 	)
 	if err != nil {
 		return nil, wrapErr("get home settings", err)
@@ -114,6 +116,10 @@ func (r *HomeSettings) Upsert(ctx context.Context, s *domain.HomeSettings) error
 	for _, m := range s.Meters {
 		meters = append(meters, string(m))
 	}
+	repeat := s.UtilitiesRepeatDays
+	if repeat == 0 {
+		repeat = domain.DefaultUtilitiesRepeat
+	}
 	o := s.OCR
 	ast := s.Assistant
 	if ast.Provider == "" {
@@ -129,13 +135,14 @@ func (r *HomeSettings) Upsert(ctx context.Context, s *domain.HomeSettings) error
 		o.OllamaEnabled, o.OllamaURL, o.OllamaModel,
 		o.GeminiEnabled, key, o.GeminiModel,
 		s.RentEnabled, s.UtilitiesEnabled, nullableTime(s.RentSince), nullableTime(s.MetersSince),
-		ast.Enabled, ast.Provider, ast.Model,
+		ast.Enabled, ast.Provider, ast.Model, s.UtilitiesDay, repeat,
 	).Scan(&s.UpdatedAt)
 	if err != nil {
 		return wrapErr("upsert home settings", err)
 	}
 	s.RentCurrency = currency
 	s.HistoryMonths = history
+	s.UtilitiesRepeatDays = repeat
 	s.Assistant.Provider = ast.Provider
 	return nil
 }

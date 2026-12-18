@@ -409,6 +409,12 @@ const (
 	CBMeterEnter = "meter:enter:"
 	// CBMeterSubmit + "YYYY-MM": confirm readings were submitted to the provider.
 	CBMeterSubmit = "meter:submit:"
+	// CBUtilPaid + "YYYY-MM": record the utilities of the period from their
+	// reminder; CBUtilLater: the reminder comes again in a few days;
+	// CBUtilSkip: no more reminders for the period.
+	CBUtilPaid  = "util:paid:"
+	CBUtilLater = "util:later:"
+	CBUtilSkip  = "util:skip:"
 	// CBPlanDone + "<id>:<YYYY-MM-DD>": a plan's reminder is done for that day.
 	CBPlanDone = "plan:done:"
 	// CBPlanSnooze + "<id>:<minutes>": remind of the plan again later.

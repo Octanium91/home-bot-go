@@ -131,7 +131,9 @@ func (f *fakeSettings) Upsert(context.Context, *domain.HomeSettings) error { ret
 // by pretending they were paid.
 type fakePayments struct {
 	rentPaid map[string]bool // key: userID/period
-	err      error
+	// utilities: the periods with a utility bill (key: userID/period).
+	utilities map[string]bool
+	err       error
 }
 
 func paidKey(userID int64, p domain.Period) string { return fmt.Sprintf("%d/%s", userID, p) }
@@ -143,8 +145,14 @@ func (f *fakePayments) markPaid(userID int64, p domain.Period) {
 	f.rentPaid[paidKey(userID, p)] = true
 }
 func (f *fakePayments) Create(context.Context, *domain.Payment) error { return errNotImplemented }
-func (f *fakePayments) List(context.Context, domain.PaymentFilter) ([]*domain.Payment, error) {
-	return nil, errNotImplemented
+func (f *fakePayments) List(_ context.Context, pf domain.PaymentFilter) ([]*domain.Payment, error) {
+	if pf.Kind != domain.PaymentUtility || pf.From != pf.To {
+		return nil, errNotImplemented
+	}
+	if f.utilities[paidKey(pf.UserID, pf.From)] {
+		return []*domain.Payment{{Kind: domain.PaymentUtility, Period: pf.From}}, nil
+	}
+	return nil, nil
 }
 func (f *fakePayments) HasRentForPeriod(_ context.Context, userID int64, p domain.Period) (bool, error) {
 	if f.err != nil {

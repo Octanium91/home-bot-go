@@ -40,7 +40,9 @@ questions in plain words.
 
 * **Rent and utilities.** Rent reminders some days before, on the day and
   when overdue, with ✅ Paid, ✏️ another amount and ⏰ tomorrow; meter
-  reminders before and on the last day of handing them over.
+  reminders before and on the last day of handing them over; a utilities
+  reminder on the day you usually pay them, again every few days until the
+  bill is recorded. The evening digest tells what is due tomorrow.
 * **Meter readings.** A checklist of the month (`/meters`), or just photos
   of the meters: they are read in the background and each gets a card to
   confirm, correct or move to another meter or month. Electricity (with day

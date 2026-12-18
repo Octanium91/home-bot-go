@@ -148,6 +148,9 @@ const (
 	ReminderMeter ReminderKind = "meter"
 	// ReminderPlan: a plan of the lists at its time (stage i<id>:<date>:<HH:MM>).
 	ReminderPlan ReminderKind = "plan"
+	// ReminderUtility: the utilities of a month, due around a day of the
+	// next one (stages due, repeat:<date>; skip marks "not this month").
+	ReminderUtility ReminderKind = "utility"
 	// ReminderDigest is the morning digest, ReminderEvening the evening
 	// one; their stage is the local date.
 	ReminderDigest  ReminderKind = "digest"
@@ -164,7 +167,15 @@ const (
 	StageBefore  ReminderStage = "before"
 	StageDue     ReminderStage = "due"
 	StageOverdue ReminderStage = "overdue"
+	StageRepeat  ReminderStage = "repeat"
+	StageSkip    ReminderStage = "skip"
 )
+
+// UtilityRepeatStage returns the stage of the utilities reminder repeated
+// on day.
+func UtilityRepeatStage(day time.Time) ReminderStage {
+	return ReminderStage(string(StageRepeat) + ":" + day.Format("2006-01-02"))
+}
 
 // OverdueStage returns the per-day stage key for overdue reminders.
 func OverdueStage(day time.Time) ReminderStage {

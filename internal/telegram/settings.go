@@ -93,8 +93,12 @@ func (b *Bot) moreMenu(ctx context.Context, c *call) (string, *models.InlineKeyb
 	rows := [][]models.InlineKeyboardButton{
 		row(btn(b.t(lang, "bot.settings.btn_location"), cbSet+"location")),
 		row(toggleButton(st.UtilitiesEnabled, b.t(lang, "bot.settings.btn_utilities"), cbSet+"utilities")),
-		row(btn(b.t(lang, "bot.settings.btn_ocr", map[string]any{"Readers": b.ocrSummary(lang, st)}), cbSet+"ocr")),
 	}
+	if st.UtilitiesEnabled {
+		rows = append(rows, row(btn(b.t(lang, "bot.settings.btn_util_remind", map[string]any{"State": b.utilityRemindState(lang, st)}), cbSet+"util")))
+	}
+	rows = append(rows,
+		row(btn(b.t(lang, "bot.settings.btn_ocr", map[string]any{"Readers": b.ocrSummary(lang, st)}), cbSet+"ocr")))
 	if b.deps.Assistant != nil {
 		rows = append(rows, row(btn(b.t(lang, "assistant.settings.btn_more", map[string]any{"State": b.assistantSummary(lang, st)}), cbSet+"ast")))
 	}
@@ -110,6 +114,48 @@ func (b *Bot) moreMenu(ctx context.Context, c *call) (string, *models.InlineKeyb
 	}
 	rows = append(rows, row(btn(b.t(lang, "bot.settings.btn_reset"), cbSet+"reset")), b.backRow(lang, cbSet+"menu"))
 	return b.t(lang, "bot.settings.more_title", map[string]any{"Location": location}), keyboard(rows...)
+}
+
+// utilityRemindState names the utilities reminder: off, or its day and
+// how often it comes again.
+func (b *Bot) utilityRemindState(lang domain.Language, st *domain.HomeSettings) string {
+	if st.UtilitiesDay <= 0 {
+		return b.t(lang, "bot.settings.util_off")
+	}
+	return b.t(lang, "bot.settings.util_on", map[string]any{"Day": st.UtilitiesDay, "Every": st.UtilitiesRepeatDays})
+}
+
+// utilityMenu sets the utilities reminder: the day of the month (or off)
+// and every how many days it comes again while the bill is not recorded.
+func (b *Bot) utilityMenu(ctx context.Context, c *call) (string, *models.InlineKeyboardMarkup) {
+	lang := c.lang
+	st, err := b.deps.Home.Settings(ctx, c.home.ID)
+	if err != nil {
+		return b.t(lang, "core.error_generic"), nil
+	}
+	mark := func(on bool, label string) string {
+		if on {
+			return markOn + " " + label
+		}
+		return label
+	}
+	rows := [][]models.InlineKeyboardButton{row(btn(mark(st.UtilitiesDay == 0, b.t(lang, "bot.settings.util_btn_off")), cbSet+"util:d:0"))}
+	var days []models.InlineKeyboardButton
+	for d := 1; d <= 31; d++ {
+		days = append(days, btn(mark(st.UtilitiesDay == d, strconv.Itoa(d)), cbSet+"util:d:"+strconv.Itoa(d)))
+		if len(days) == 7 || d == 31 {
+			rows, days = append(rows, days), nil
+		}
+	}
+	if st.UtilitiesDay > 0 {
+		var every []models.InlineKeyboardButton
+		for _, n := range domain.UtilitiesRepeatChoices {
+			every = append(every, btn(mark(st.UtilitiesRepeatDays == n, b.t(lang, "bot.settings.util_every", map[string]any{"Days": n})), cbSet+"util:r:"+strconv.Itoa(n)))
+		}
+		rows = append(rows, every)
+	}
+	rows = append(rows, b.backRow(lang, cbSet+"more"))
+	return b.t(lang, "bot.settings.util_title", map[string]any{"State": b.utilityRemindState(lang, st)}), keyboard(rows...)
 }
 
 // hourMenu offers the common reminder hours, the current one ticked, and a
@@ -422,6 +468,29 @@ func (b *Bot) cbSettings(ctx context.Context, c *call, arg string) {
 		}
 		b.answer(ctx, c, b.t(lang, "bot.settings.saved"), false)
 		show(b.moreMenu(ctx, c))
+	case "util":
+		n, err := strconv.Atoi(part(parts, 2))
+		switch {
+		case part(parts, 1) == "":
+			b.answer(ctx, c, "", false)
+			show(b.utilityMenu(ctx, c))
+			return
+		case err != nil || (part(parts, 1) == "d" && (n < 0 || n > 31)) || (part(parts, 1) == "r" && !slices.Contains(domain.UtilitiesRepeatChoices, n)):
+			b.answer(ctx, c, b.t(lang, "core.invalid_choice"), false)
+			return
+		}
+		if err := b.updateSettings(ctx, c, func(st *domain.HomeSettings) {
+			if part(parts, 1) == "d" {
+				st.UtilitiesDay = n
+			} else {
+				st.UtilitiesRepeatDays = n
+			}
+		}); err != nil {
+			b.reportError(ctx, c, err)
+			return
+		}
+		b.answer(ctx, c, b.t(lang, "bot.settings.saved"), false)
+		show(b.utilityMenu(ctx, c))
 	case "inv":
 		show(b.inverterList(ctx, c))
 	case "bot":

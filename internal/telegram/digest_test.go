@@ -113,7 +113,7 @@ func TestEveningSettings(t *testing.T) {
 	tb.press(t, screen.messageID, cbMe+"eg:h:22")
 	tb.press(t, screen.messageID, cbMe+"eg:p:events")
 	u := tb.user(t)
-	want := []domain.DigestPart{domain.DigestWeather, domain.DigestPlans, domain.DigestShopping, domain.DigestEvents}
+	want := []domain.DigestPart{domain.DigestWeather, domain.DigestPlans, domain.DigestShopping, domain.DigestToday, domain.DigestEvents}
 	if !u.EveningEnabled || u.EveningHour != 22 || !slices.Equal(u.EveningParts, want) || u.DigestEnabled {
 		t.Errorf("stored = %v %d %v (morning %v)", u.EveningEnabled, u.EveningHour, u.EveningParts, u.DigestEnabled)
 	}

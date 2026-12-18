@@ -37,6 +37,31 @@ func meterStages(settings *domain.HomeSettings, loc *time.Location, today time.T
 	return stagesFor(due, settings.MeterRemindDays, today, false)
 }
 
+// utilityStages returns the utilities reminder that applies on today for
+// the bills of period: StageDue from their due day (the day after when the
+// bot was down), then UtilityRepeatStage of every UtilitiesRepeatDays-th
+// day after it. Only the month before the current one is evaluated (the
+// caller), so the reminder ends with the month after the due day. None
+// without a utilities day.
+func utilityStages(settings *domain.HomeSettings, loc *time.Location, today time.Time, period domain.Period) []domain.ReminderStage {
+	due := settings.UtilitiesDueDate(period, loc)
+	if due.IsZero() {
+		return nil
+	}
+	days := daysBetween(due, today)
+	if days < 0 {
+		return nil
+	}
+	every := settings.UtilitiesRepeatDays
+	if every <= 0 {
+		every = domain.DefaultUtilitiesRepeat
+	}
+	if k := days / every; k > 0 {
+		return []domain.ReminderStage{domain.UtilityRepeatStage(due.AddDate(0, 0, k*every))}
+	}
+	return []domain.ReminderStage{domain.StageDue}
+}
+
 // trackingSince returns local midnight (in loc) of the day the user first
 // talked to the bot: the earliest day the bot can know anything about the
 // tenancy, and the lower bound of when the onboarding wizard completed. Rent

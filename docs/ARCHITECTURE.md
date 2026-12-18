@@ -87,7 +87,7 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 | `assistant_requests` | every question to the assistant (§16): the home and who asked (role, language of the answer), the question, the answer, the status and error, provider, model, `prompt_version`, rounds, tokens, duration, the 👍/👎 `feedback`; pruned with the journal (`history_months`) (migration 00014) |
 | `assistant_steps` | the tool calls of a question in order: round, tool, arguments (`JSONB`), the result the model got, rows, whether rows were left out, error, duration |
 | `locations` | city + address (1:1 with user; set in `/settings` → More, the wizard does not ask) |
-| `home_settings` | whether the home is rented (`rent_enabled`; an own home has no rent, `rent_currency` stays the household currency) and since when (`rent_since`: months due before are never overdue), rent amount (minor units) / currency / due day / remind-days, `utilities_enabled` (the utilities line of the home status), meter day / remind-days, the meters of the home (`meters`, all five by default; empty: no readings; a day/night electricity meter is `electricity_day` and `electricity_night` in place of `electricity`; `meters_since`: when a home without meters got some), notify hour, history retention (`history_months`, 1..24, default 3), the photo readers (`ocr_ollama_*`, `ocr_gemini_*`: switches, address, models, the Gemini key), the assistant (`assistant_enabled`, `assistant_provider` `ollama`/`gemini`, `assistant_model`, empty: the photo reader's model; migration 00015) |
+| `home_settings` | whether the home is rented (`rent_enabled`; an own home has no rent, `rent_currency` stays the household currency) and since when (`rent_since`: months due before are never overdue), rent amount (minor units) / currency / due day / remind-days, `utilities_enabled` (the utilities line of the home status), `utilities_day` / `utilities_repeat_days` (the utilities reminder: 0 is off; again every 2, 3, 5 or 7 days), meter day / remind-days, the meters of the home (`meters`, all five by default; empty: no readings; a day/night electricity meter is `electricity_day` and `electricity_night` in place of `electricity`; `meters_since`: when a home without meters got some), notify hour, history retention (`history_months`, 1..24, default 3), the photo readers (`ocr_ollama_*`, `ocr_gemini_*`: switches, address, models, the Gemini key), the assistant (`assistant_enabled`, `assistant_provider` `ollama`/`gemini`, `assistant_model`, empty: the photo reader's model; migration 00015) |
 | `dialog_states` | persisted FSM session (`state`, `data JSONB`) — the "onboarding params" while the wizard runs |
 | `payments` | rent payments and utility bills; `period` = first day of covered month; `created_by` who recorded it |
 | `meter_readings` | one row per meter per period; `submitted_at` set on confirmation (`submitted_by` who confirmed); `created_by` who recorded it |
@@ -462,6 +462,22 @@ missed while it was down), it evaluates:
   marked submitted. Buttons:
   "Enter readings" (`meter:enter:<YYYY-MM>`) and "Already submitted"
   (`meter:submit:<YYYY-MM>`).
+* **Utilities** — in a home with the utilities line and a utilities day
+  (`utilities_day`, 0: off), for the previous period (the bill of November
+  is paid in December): `due` on the day (the 31st is the last day of a
+  shorter month), then `repeat:<date>` every `utilities_repeat_days` days
+  (2, 3, 5 or 7; 3 by default) until the end of the month, while no utility
+  payment of the period exists and the home did not put the period aside.
+  Buttons: "Paid, record it" (`util:paid:<YYYY-MM>`: the bill dialogue with
+  the utilities category and the period chosen, source `reminder`),
+  "Later" (`util:later:<YYYY-MM>`: drops the keyboard, its toast tells in
+  how many days it comes again) and "Not this month"
+  (`util:skip:<YYYY-MM>`: the `skip` stage in `reminder_log` for the home,
+  journaled `utilities_skipped`).
+
+The pass does nothing while the wall clock is not confirmed
+(`domain.ClockGuard`, as for the plans): a clock that jumped years ahead
+would mark every reminder of the months between as sent.
 
 `reminder_log` guarantees at-most-once delivery per `(user, kind, period, stage)`,
 which is what makes the at-or-after rule and the repeated passes safe.
@@ -516,8 +532,11 @@ or when it fails, the digest goes without those lines.
 each with its switch, hour, parts and reminder kind, `digest` / `evening`):
 on or off, the hour (18 to 23, default 21) and the parts of
 `domain.EveningParts` (tomorrow's weather, plans and the shopping list by
-default; the tip, the holidays, the events of the city and the fun to
-choose), never the power of yesterday or now or what is due today. The
+default, and what is due tomorrow; the tip, the holidays, the events of
+the city and the fun to choose), never the power of yesterday or now. Its
+`today` part ("📌 Tomorrow:") tells the rent due tomorrow, the utilities due
+tomorrow and the last day of the meter readings; the morning one also tells
+the rent overdue and the utilities not recorded since their day. The
 title names tomorrow, the plans line says "Tomorrow", the weather is
 tomorrow's (`weather.Client.Day(city, 1)`: the forecast asks for two days
 at once), and the facts for the model start with "The digest is about

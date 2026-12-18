@@ -1092,3 +1092,81 @@ func TestDeletePayment(t *testing.T) {
 		t.Errorf("bad month = %q", got)
 	}
 }
+
+func TestUtilityReminderButtons(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	ctx := context.Background()
+	if err := tb.Send(ctx, tgChat, "🧾 The utilities for February", [][]domain.InlineButton{
+		{{Text: "Paid", Data: domain.CBUtilPaid + "2026-02"}},
+		{{Text: "Later", Data: domain.CBUtilLater + "2026-02"}, {Text: "Skip", Data: domain.CBUtilSkip + "2026-02"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reminder := tb.api.last()
+
+	tb.pressOn(t, reminder, domain.CBUtilLater+"2026-02")
+	if got := tb.lastAnswer(); got != "I'll remind you in 3 days" {
+		t.Errorf("later = %q", got)
+	}
+	tb.pressOn(t, reminder, domain.CBUtilSkip+"2026-02")
+	tb.expectLast(t, "🚫 No more reminders of the utilities for February 2026.")
+	home := tb.user(t)
+	if skipped, _ := tb.deps.Repos.ReminderLog.WasSent(ctx, home.ID, domain.ReminderUtility, period(time.February), domain.StageSkip); !skipped {
+		t.Error("not this month is not kept")
+	}
+
+	// Paid: the bill of February, the utilities chosen; paid 3 days ago.
+	tb.pressOn(t, reminder, domain.CBUtilPaid+"2026-02")
+	tb.expectLast(t, "the bill for February")
+	if tb.state(t) != string(stBillAmount) {
+		t.Fatalf("state = %q", tb.state(t))
+	}
+	tb.text(t, "1500")
+	pays := tb.payments(t)
+	if len(pays) != 1 {
+		t.Fatalf("payments = %+v", pays)
+	}
+	id := strconv.FormatInt(pays[0].ID, 10)
+	tb.press(t, tb.api.last().messageID, cbPay+"fix:date:"+id)
+	dates := tb.expectLast(t, "When did you pay?")
+	want := tb.now().In(home.Location()).AddDate(0, 0, -6)
+	if got := tb.buttonText(t, dates, cbPay+"day:"+id+":6"); got != tb.shortDate(domain.LangEN, time.Date(want.Year(), want.Month(), want.Day(), 0, 0, 0, 0, home.Location())) {
+		t.Errorf("6 days ago = %q", got)
+	}
+	tb.press(t, dates.messageID, cbPay+"day:"+id+":6")
+	pays = tb.payments(t)
+	p := pays[0]
+	if p.Category != string(domain.CategoryUtilities) || p.Period != period(time.February) || p.Source != domain.SourceReminder ||
+		p.Amount != 150000 || p.PaidAt.In(home.Location()).Day() != want.Day() {
+		t.Errorf("payment = %+v", p)
+	}
+}
+
+func TestUtilityReminderSettings(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	tb.text(t, "/settings")
+	tb.press(t, tb.api.last().messageID, cbSet+"more")
+	more := tb.api.last()
+	if got := tb.buttonText(t, more, cbSet+"util"); got != "🧾 Utilities reminder: off" {
+		t.Fatalf("button = %q", got)
+	}
+	tb.press(t, more.messageID, cbSet+"util")
+	screen := tb.expectLast(t, "🧾 Utilities reminder: off")
+	if !screen.hasButton(cbSet+"util:d:31") || screen.hasButton(cbSet+"util:r:3") {
+		t.Fatalf("screen = %v", screen.inlineData())
+	}
+	tb.press(t, screen.messageID, cbSet+"util:d:12")
+	screen = tb.expectLast(t, "🧾 Utilities reminder: on the 12, then every 3 d")
+	tb.press(t, screen.messageID, cbSet+"util:r:5")
+	tb.expectLast(t, "every 5 d")
+	tb.press(t, screen.messageID, cbSet+"util:r:4")
+	if got := tb.lastAnswer(); !strings.Contains(got, "pick one") {
+		t.Errorf("4 days = %q", got)
+	}
+	st, err := tb.deps.Home.Settings(context.Background(), tb.user(t).ID)
+	if err != nil || st.UtilitiesDay != 12 || st.UtilitiesRepeatDays != 5 {
+		t.Errorf("settings = %+v, %v", st, err)
+	}
+}

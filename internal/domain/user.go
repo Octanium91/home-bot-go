@@ -134,6 +134,12 @@ type HomeSettings struct {
 	// UtilitiesEnabled shows the utility payments of the month in the home
 	// status.
 	UtilitiesEnabled bool
+	// UtilitiesDay is the day of the month the utilities of the month before
+	// are usually paid (1..31, clamped per month), 0 for no reminder; while
+	// they are not recorded the reminder comes again every
+	// UtilitiesRepeatDays days (DefaultUtilitiesRepeat).
+	UtilitiesDay        int
+	UtilitiesRepeatDays int
 	// RentSince and MetersSince are when the rent was switched on and when
 	// the home got its first meter after having none (zero: since the user
 	// registered): months due before that are never overdue.
@@ -253,8 +259,8 @@ var (
 	DigestParts        = []DigestPart{DigestWeather, DigestPlans, DigestShopping, DigestYesterday, DigestNow, DigestToday, DigestTip, DigestHolidays, DigestEvents, DigestFun}
 	DefaultDigestParts = []DigestPart{DigestWeather, DigestPlans, DigestShopping, DigestYesterday, DigestNow, DigestToday}
 	// EveningParts are the parts of the evening digest, about tomorrow.
-	EveningParts        = []DigestPart{DigestWeather, DigestPlans, DigestShopping, DigestTip, DigestHolidays, DigestEvents, DigestFun}
-	DefaultEveningParts = []DigestPart{DigestWeather, DigestPlans, DigestShopping}
+	EveningParts        = []DigestPart{DigestWeather, DigestPlans, DigestShopping, DigestToday, DigestTip, DigestHolidays, DigestEvents, DigestFun}
+	DefaultEveningParts = []DigestPart{DigestWeather, DigestPlans, DigestShopping, DigestToday}
 )
 
 // Valid reports whether p is a known part.
@@ -297,19 +303,20 @@ const (
 // DefaultHomeSettings returns the settings used before the wizard completes.
 func DefaultHomeSettings(userID int64) *HomeSettings {
 	return &HomeSettings{
-		UserID:           userID,
-		RentCurrency:     CurrencyUAH,
-		RentDay:          1,
-		RentRemindDays:   3,
-		RentEnabled:      true,
-		UtilitiesEnabled: true,
-		MeterDay:         31,
-		MeterRemindDays:  3,
-		NotifyHour:       9,
-		HistoryMonths:    DefaultHistoryMonths,
-		Meters:           append([]MeterType(nil), MeterTypes...),
-		OCR:              OCRSettings{OllamaEnabled: true},
-		Assistant:        AssistantSettings{Provider: "gemini"},
+		UserID:              userID,
+		RentCurrency:        CurrencyUAH,
+		RentDay:             1,
+		RentRemindDays:      3,
+		RentEnabled:         true,
+		UtilitiesEnabled:    true,
+		MeterDay:            31,
+		MeterRemindDays:     3,
+		NotifyHour:          9,
+		UtilitiesRepeatDays: DefaultUtilitiesRepeat,
+		HistoryMonths:       DefaultHistoryMonths,
+		Meters:              append([]MeterType(nil), MeterTypes...),
+		OCR:                 OCRSettings{OllamaEnabled: true},
+		Assistant:           AssistantSettings{Provider: "gemini"},
 	}
 }
 
@@ -424,6 +431,21 @@ func (s *HomeSettings) SetTwoZone(on bool) {
 // RentDueDate returns the rent due date for the period in loc.
 func (s *HomeSettings) RentDueDate(p Period, loc *time.Location) time.Time {
 	return p.DayInLocation(s.RentDay, loc)
+}
+
+// DefaultUtilitiesRepeat is how often the utilities reminder comes again;
+// UtilitiesRepeatChoices are the choices of the settings.
+const DefaultUtilitiesRepeat = 3
+
+var UtilitiesRepeatChoices = []int{2, 3, 5, 7}
+
+// UtilitiesDueDate returns the day the utilities of period p are due in loc:
+// UtilitiesDay of the month after it. Zero without a reminder.
+func (s *HomeSettings) UtilitiesDueDate(p Period, loc *time.Location) time.Time {
+	if s.UtilitiesDay <= 0 {
+		return time.Time{}
+	}
+	return p.Next().DayInLocation(s.UtilitiesDay, loc)
 }
 
 // MeterDueDate returns the meter submission date for the period in loc.

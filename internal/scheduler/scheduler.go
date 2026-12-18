@@ -34,6 +34,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -70,13 +71,14 @@ type Scheduler struct {
 	weather Weather
 	advisor Advisor
 
-	// The reminders of the plans (plans.go): Telegram's time, and the
-	// check of the wall clock against it, used by their goroutine only.
+	// Telegram's time, and the check of the wall clock against it
+	// (clockOK, plans.go), shared by the two passes under clockMu.
 	server   *domain.ServerTime
 	guard    domain.ClockGuard
 	started  time.Time
 	trusted  bool
 	clockOff bool
+	clockMu  sync.Mutex
 }
 
 // New creates a Scheduler. The notifier is the Telegram bot; the logger may
@@ -162,6 +164,11 @@ func (s *Scheduler) tick(ctx context.Context) {
 // after the notifier accepted it, so a failed send is retried on the next
 // pass.
 func (s *Scheduler) RunOnce(ctx context.Context, now time.Time) error {
+	// A wall clock run ahead would remind of months to come and fill the
+	// reminder log with them: nothing goes while it is not confirmed.
+	if !s.clockOK(now) {
+		return nil
+	}
 	users, err := s.repos.Users.ListHomes(ctx)
 	if err != nil {
 		return fmt.Errorf("scheduler: list homes: %w", err)
@@ -234,6 +241,12 @@ func (s *Scheduler) processUser(ctx context.Context, u *domain.User, now time.Ti
 			errs = append(errs, err)
 		}
 	}
+	// The utilities of the month before, around their day of this one.
+	if settings.UtilitiesEnabled && settings.UtilitiesDay > 0 {
+		if err := s.remindUtilities(ctx, u, to, settings, loc, today, current.Prev()); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	// A home without meters submits no readings.
 	for _, p := range []domain.Period{current, current.Next()} {
 		if len(settings.Meters) == 0 {
@@ -285,6 +298,55 @@ func (s *Scheduler) remindRent(ctx context.Context, u *domain.User, to []*domain
 			text := s.rentText(lang, settings, today, due, p, stage)
 			if err := s.deliver(ctx, u, r, domain.ReminderRent, p, stage, text, s.rentButtons(lang, settings, p, stage)); err != nil {
 				errs = append(errs, fmt.Errorf("rent %s to user %d: %w", p, r.ID, err))
+				break
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// remindUtilities sends the utilities reminder due today for the bills of
+// period to everybody in to, unless a utility bill of the period is
+// recorded or the reminder was put aside for it (StageSkip, kept for the
+// home).
+func (s *Scheduler) remindUtilities(ctx context.Context, u *domain.User, to []*domain.User, settings *domain.HomeSettings, loc *time.Location, today time.Time, p domain.Period) error {
+	stages := utilityStages(settings, loc, today, p)
+	if len(stages) == 0 {
+		return nil
+	}
+	bills, err := s.repos.Payments.List(ctx, domain.PaymentFilter{UserID: u.ID, From: p, To: p, Kind: domain.PaymentUtility})
+	if err != nil {
+		return fmt.Errorf("utilities %s: check the bills: %w", p, err)
+	}
+	if len(bills) > 0 {
+		return nil
+	}
+	skipped, err := s.repos.ReminderLog.WasSent(ctx, u.ID, domain.ReminderUtility, p, domain.StageSkip)
+	if err != nil {
+		return fmt.Errorf("utilities %s: check the skip: %w", p, err)
+	}
+	if skipped {
+		return nil
+	}
+	due := settings.UtilitiesDueDate(p, loc)
+	var errs []error
+	for _, r := range to {
+		lang := r.Lang()
+		data := map[string]any{"Period": s.periodName(lang, p), "DueDate": s.formatDate(lang, due)}
+		buttons := [][]domain.InlineButton{
+			{{Text: s.tr.T(lang, "notify.btn_util_paid"), Data: domain.CBUtilPaid + p.String()}},
+			{
+				{Text: s.tr.T(lang, "notify.btn_util_later"), Data: domain.CBUtilLater + p.String()},
+				{Text: s.tr.T(lang, "notify.btn_util_skip"), Data: domain.CBUtilSkip + p.String()},
+			},
+		}
+		for _, stage := range stages {
+			id := "notify.utility_repeat"
+			if stage == domain.StageDue {
+				id = "notify.utility_due"
+			}
+			if err := s.deliver(ctx, u, r, domain.ReminderUtility, p, stage, s.tr.T(lang, id, data), buttons); err != nil {
+				errs = append(errs, fmt.Errorf("utilities %s to user %d: %w", p, r.ID, err))
 				break
 			}
 		}

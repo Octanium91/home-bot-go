@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -128,8 +129,17 @@ func (b *Bot) billDatePrompt(c *call, s *fsm.Session) (string, *models.InlineKey
 	text := b.t(lang, "finance.bill_date_prompt", map[string]any{
 		"Amount": money(lang, s.Int64(keyBillAmount), domain.Currency(s.String(keyBillCurrency))),
 	})
+	// Today, yesterday, the day before, and the four days before them by
+	// their dates: a bill is often recorded days after it was paid.
+	today := b.today(c)
+	var earlier []models.InlineKeyboardButton
+	for n := 3; n <= 6; n++ {
+		earlier = append(earlier, btn(b.shortDate(lang, today.AddDate(0, 0, -n)), cbPay+"date:ago:"+strconv.Itoa(n)))
+	}
 	rows := [][]models.InlineKeyboardButton{
 		row(btn(b.t(lang, "finance.btn_today"), cbPay+"date:today")),
+		row(btn(b.t(lang, "finance.btn_yesterday"), cbPay+"date:ago:1"), btn(b.t(lang, "finance.btn_day_before"), cbPay+"date:ago:2")),
+		earlier,
 	}
 	if d, ok := parseISODate(s.String(keyBillDate), c.home.Location()); s.Bool(keyBillPrefilled) && ok {
 		rows = append(rows, row(btn(b.t(lang, "finance.btn_keep", map[string]any{
@@ -317,6 +327,12 @@ func (b *Bot) stBillDate(ctx context.Context, c *call, s *fsm.Session, ev fsm.Ev
 	switch {
 	case ev.Kind == fsm.EventCallback && ev.Data == cbPay+"date:today":
 		date = b.today(c)
+	case ev.Kind == fsm.EventCallback && strings.HasPrefix(ev.Data, cbPay+"date:ago:"):
+		n, err := strconv.Atoi(strings.TrimPrefix(ev.Data, cbPay+"date:ago:"))
+		if err != nil || n < 1 || n > 31 {
+			return b.billRepeat(ctx, c, s)
+		}
+		date = b.today(c).AddDate(0, 0, -n)
 	case keepPressed(s, ev):
 		d, ok := parseISODate(s.String(keyBillDate), loc)
 		if !ok {

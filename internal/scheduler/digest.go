@@ -220,6 +220,12 @@ type digestFacts struct {
 	rentDue         bool
 	rentOverdueDays int
 	metersDue       bool
+	// utilitiesDue: the utilities of utilitiesPeriod are due on the day;
+	// utilitiesLate: they are not recorded since utilitiesDate (morning).
+	utilitiesDue    bool
+	utilitiesLate   bool
+	utilitiesPeriod domain.Period
+	utilitiesDate   time.Time
 }
 
 type inverterDay struct {
@@ -257,7 +263,8 @@ func (s *Scheduler) digestFacts(ctx context.Context, u *domain.User, local time.
 	}
 	if k.evening() {
 		// The evening digest is about tomorrow: no power of yesterday or
-		// now, nothing due today.
+		// now; what is due tomorrow.
+		s.dueFacts(ctx, u, &f)
 		return f
 	}
 	invs, err := s.repos.Inverters.ListByUser(ctx, u.ID)
@@ -290,25 +297,51 @@ func (s *Scheduler) digestFacts(ctx context.Context, u *domain.User, local time.
 				gridSince: st.OffGridSince, inverterOf: len(invs)})
 		}
 	}
+	s.dueFacts(ctx, u, &f)
+	return f
+}
+
+// dueFacts reads what is due on the day of the digest (f.day): the rent,
+// the last day of the meters, the utilities; the morning one also what is
+// overdue (the evening one tells tomorrow only).
+func (s *Scheduler) dueFacts(ctx context.Context, u *domain.User, f *digestFacts) {
 	settings, err := s.repos.HomeSettings.Get(ctx, u.ID)
 	if err != nil {
-		return f
+		return
 	}
-	p := domain.PeriodOf(local)
+	loc := f.day.Location()
+	p := domain.PeriodOf(f.day)
 	if settings.TracksRent() {
 		due := settings.RentDueDate(p, loc)
-		if days := daysBetween(dateOf(due), dateOf(local)); days >= 0 {
+		if days := daysBetween(dateOf(due), f.day); days == 0 || (days > 0 && !f.evening) {
 			if paid, err := s.repos.Payments.HasRentForPeriod(ctx, u.ID, p); err == nil && !paid {
 				f.rentDue, f.rentOverdueDays = days == 0, days
 			}
 		}
 	}
-	if len(settings.Meters) > 0 && dateOf(settings.MeterDueDate(p, loc)).Equal(dateOf(local)) {
+	if len(settings.Meters) > 0 && sameDate(settings.MeterDueDate(p, loc), f.day) {
 		if done, err := s.repos.MeterReadings.HasSubmittedForPeriod(ctx, u.ID, p); err == nil && !done {
 			f.metersDue = true
 		}
 	}
-	return f
+	bills := p.Prev()
+	due := settings.UtilitiesDueDate(bills, loc)
+	if !settings.UtilitiesEnabled || due.IsZero() {
+		return
+	}
+	days := daysBetween(due, f.day)
+	if days < 0 || (days > 0 && f.evening) {
+		return
+	}
+	paid, err := s.repos.Payments.List(ctx, domain.PaymentFilter{UserID: u.ID, From: bills, To: bills, Kind: domain.PaymentUtility})
+	if err != nil || len(paid) > 0 {
+		return
+	}
+	if skipped, err := s.repos.ReminderLog.WasSent(ctx, u.ID, domain.ReminderUtility, bills, domain.StageSkip); err != nil || skipped {
+		return
+	}
+	f.utilitiesDue, f.utilitiesLate = days == 0, days > 0
+	f.utilitiesPeriod, f.utilitiesDate = bills, due
 }
 
 // digestText renders the digest for one person, with the parts they chose
@@ -402,8 +435,15 @@ func (s *Scheduler) digestText(r *domain.User, f digestFacts, l personLists, wri
 		if f.metersDue {
 			todo = append(todo, t("notify.digest.todo_meters"))
 		}
+		util := map[string]any{"Period": s.periodName(lang, f.utilitiesPeriod), "DueDate": s.formatDate(lang, f.utilitiesDate)}
+		switch {
+		case f.utilitiesDue:
+			todo = append(todo, t("notify.digest.todo_utilities", util))
+		case f.utilitiesLate:
+			todo = append(todo, t("notify.digest.todo_utilities_late", util))
+		}
 		if len(todo) > 0 {
-			lines = append(lines, t("notify.digest.today", map[string]any{"Items": strings.Join(todo, "; ")}))
+			lines = append(lines, t(area+"today", map[string]any{"Items": strings.Join(todo, "; ")}))
 		}
 	}
 	block()

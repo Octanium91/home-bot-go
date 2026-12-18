@@ -160,7 +160,8 @@ func (s *Scheduler) planButtons(lang domain.Language, i *domain.HomeItem, day ti
 	}
 }
 
-// clockOK reports whether the wall clock may run the reminders: it agrees
+// clockOK reports whether the wall clock may run the reminders (both
+// passes): it agrees
 // with Telegram's time, or, while that is not known, it has not jumped
 // since Telegram last confirmed it. Before the first confirmation after a
 // start nothing is told. Without Telegram's time the wall clock is trusted.
@@ -168,6 +169,8 @@ func (s *Scheduler) clockOK(now time.Time) bool {
 	if s.server == nil {
 		return true
 	}
+	s.clockMu.Lock()
+	defer s.clockMu.Unlock()
 	agrees, known := s.server.Check(now, planClockTolerance)
 	mono := time.Since(s.started)
 	ok := false

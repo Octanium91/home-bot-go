@@ -339,10 +339,17 @@ func (b *Bot) cbPaymentCard(ctx context.Context, c *call, parts []string) {
 				return
 			}
 			b.answer(ctx, c, "", false)
+			// A bill is often recorded days after it was paid: the four
+			// days before by their dates too.
+			var earlier []models.InlineKeyboardButton
+			for n := 3; n <= 6; n++ {
+				earlier = append(earlier, btn(b.shortDate(lang, b.today(c).AddDate(0, 0, -n)), cbPay+"day:"+idArg+":"+strconv.Itoa(n)))
+			}
 			b.edit(ctx, c, text+"\n\n"+b.t(lang, "finance.fix_date_prompt"), keyboard(
 				row(btn(b.t(lang, "finance.btn_today_short"), cbPay+"day:"+idArg+":0"),
 					btn(b.t(lang, "finance.btn_yesterday"), cbPay+"day:"+idArg+":1"),
 					btn(b.t(lang, "finance.btn_day_before"), cbPay+"day:"+idArg+":2")),
+				earlier,
 				back,
 			))
 		case "note":

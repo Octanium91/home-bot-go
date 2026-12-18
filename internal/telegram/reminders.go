@@ -6,6 +6,7 @@ import (
 	"github.com/go-telegram/bot/models"
 
 	"github.com/Octanium91/home-bot-go/internal/domain"
+	"github.com/Octanium91/home-bot-go/internal/journal"
 	"github.com/Octanium91/home-bot-go/internal/service"
 )
 
@@ -17,7 +18,10 @@ import (
 //     and finishes the reminder message with a "paid" line;
 //   - rent:later:<period>   dismisses the reminder for today;
 //   - meter:enter:<period>  starts the meter reading dialogue (meters.go);
-//   - meter:submit:<period> marks the readings of the period as submitted.
+//   - meter:submit:<period> marks the readings of the period as submitted;
+//   - util:paid:<period>    records the utilities of the period (bills.go);
+//   - util:later:<period>   dismisses the reminder until it comes again;
+//   - util:skip:<period>    no more reminders of the period.
 //
 // The "meter:submit:" button is reused by the meter summary and the /pay
 // rent status records the rent through the same recordRentPaid (with its
@@ -156,4 +160,52 @@ func (b *Bot) cbMeterSubmit(ctx context.Context, c *call, arg string) {
 // summary.
 func (b *Bot) submitKeyboard(lang domain.Language, p domain.Period) *models.InlineKeyboardMarkup {
 	return keyboard(row(btn(b.t(lang, "finance.btn_meters_submit"), domain.CBMeterSubmit+p.String())))
+}
+
+// cbUtilPaid handles domain.CBUtilPaid + "YYYY-MM": the utilities bill of
+// the period is recorded from its reminder, the month and the category
+// already chosen.
+func (b *Bot) cbUtilPaid(ctx context.Context, c *call, arg string) {
+	p, ok := b.parsePeriodArg(ctx, c, arg)
+	if !ok {
+		return
+	}
+	b.startBill(ctx, c, map[string]any{
+		keyBillCategory: string(domain.CategoryUtilities), keyBillPeriod: p.String(), keyBillPeriodSet: true,
+		keyBillSource: string(domain.SourceReminder),
+	})
+}
+
+// cbUtilLater handles domain.CBUtilLater + "YYYY-MM": the reminder goes, and
+// comes again in the days of the settings.
+func (b *Bot) cbUtilLater(ctx context.Context, c *call, arg string) {
+	if _, ok := b.parsePeriodArg(ctx, c, arg); !ok {
+		return
+	}
+	days := domain.DefaultUtilitiesRepeat
+	if settings, err := b.deps.Home.Settings(ctx, c.home.ID); err == nil && settings.UtilitiesRepeatDays > 0 {
+		days = settings.UtilitiesRepeatDays
+	}
+	b.answer(ctx, c, b.tr.N(c.lang, "finance.util_later", days), false)
+	b.dropKeyboard(ctx, c)
+}
+
+// cbUtilSkip handles domain.CBUtilSkip + "YYYY-MM": no more reminders of the
+// utilities of the period (paid elsewhere, or nothing to pay), kept in the
+// reminder log of the home and journaled.
+func (b *Bot) cbUtilSkip(ctx context.Context, c *call, arg string) {
+	p, ok := b.parsePeriodArg(ctx, c, arg)
+	if !ok {
+		return
+	}
+	if err := b.deps.Repos.ReminderLog.MarkSent(ctx, c.home.ID, domain.ReminderUtility, p, domain.StageSkip); err != nil {
+		b.reportError(ctx, c, err)
+		return
+	}
+	journal.Record(ctx, b.deps.Repos.Journal, domain.JournalEntry{
+		UserID: c.home.ID, Category: domain.JournalReminder, Type: domain.EntryUtilitiesSkipped,
+		Details: map[string]any{"period": p.String(), "by": c.actor.ID},
+	})
+	b.answer(ctx, c, "", false)
+	b.edit(ctx, c, appendLine(c.in.cbText, b.t(c.lang, "finance.util_skipped", map[string]any{"Period": b.periodName(c.lang, p)})), nil)
 }

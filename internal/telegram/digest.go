@@ -262,7 +262,11 @@ func (b *Bot) digestMenu(ctx context.Context, c *call, d digestSide) (string, *m
 		if x == domain.DigestToday && !u.Role.Records() {
 			continue // nothing is due today for whoever does not record
 		}
-		rows = append(rows, row(toggleButton(d.has(u, x), b.t(lang, "bot.me.part."+string(x)), p+"p:"+string(x))))
+		label := "bot.me.part." + string(x)
+		if ev := "bot.me.evpart." + string(x); d.prefix == eveningSide.prefix && b.tr.Has(domain.DefaultLanguage, ev) {
+			label = ev // the evening one is about tomorrow
+		}
+		rows = append(rows, row(toggleButton(d.has(u, x), b.t(lang, label), p+"p:"+string(x))))
 	}
 	rows = append(rows, b.backRow(lang, cbMe+"menu"))
 	return text, keyboard(rows...)
