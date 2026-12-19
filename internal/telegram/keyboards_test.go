@@ -167,11 +167,13 @@ func TestPeopleButton(t *testing.T) {
 	}
 	tb.text(t, "/settings")
 	settings := tb.api.last()
-	if !settings.hasButton(cbUsers + "list") {
+	if !settings.hasButton(cbUsers + "open") {
 		t.Fatalf("settings buttons = %v", settings.inlineData())
 	}
-	tb.press(t, settings.messageID, cbUsers+"list")
-	if got := tb.api.last(); got.text != people.text {
-		t.Errorf("from the settings = %q, want the people list %q", got.text, people.text)
+	// The people open as a message of their own: the settings stay.
+	tb.press(t, settings.messageID, cbUsers+"open")
+	got := tb.api.last()
+	if got.text != people.text || got.messageID == settings.messageID {
+		t.Errorf("from the settings = %q (message %d), want the people list %q in a new message", got.text, got.messageID, people.text)
 	}
 }

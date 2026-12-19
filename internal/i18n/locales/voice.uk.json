@@ -39,7 +39,7 @@
   "voice.settings.btn_model": "🧠 Модель",
   "voice.settings.btn_language": "🌐 Мова: {{.Language}}",
   "voice.settings.btn_fallback": "☁️ Google, якщо не вийде",
-  "voice.settings.btn_check": "🔎 Перевірити",
+  "voice.settings.btn_check": "🩺 Перевірити",
   "voice.settings.check_unready": "⚠️ {{.Provider}} ще не налаштовано: потрібна адреса або модель.",
   "voice.settings.check_failed": "⚠️ {{.Provider}}: {{.Reason}}.",
   "voice.settings.check_ok": "✅ {{.Provider}} чує ({{.Model}}): {{.Seconds}} с на одну секунду звуку.",

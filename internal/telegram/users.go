@@ -139,6 +139,11 @@ func (b *Bot) cbUsers(ctx context.Context, c *call, arg string) {
 	switch parts[0] {
 	case "", "list":
 		showList()
+	case "open":
+		// From another section (the settings): a message of its own, so
+		// that the screen it was opened from stays.
+		b.answer(ctx, c, "", false)
+		b.cmdUsers(ctx, c)
 	case "close":
 		b.answer(ctx, c, "", false)
 		b.dropKeyboard(ctx, c)

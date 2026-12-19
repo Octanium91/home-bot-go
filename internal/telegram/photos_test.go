@@ -623,7 +623,7 @@ func TestSettingsPhotoRecognition(t *testing.T) {
 	// A custom Ollama address, in the advanced menu; "-" goes back to the
 	// default one.
 	tb.press(t, menu.messageID, cbSet+"ocr:adv")
-	adv := tb.expectLast(t, "🛠 For specialists\n\n🏠 Ollama: http://ollama.test:11434 · model vision-test\n☁️ Gemini: key AIza…nopq · model gemini-3.5-flash")
+	adv := tb.expectLast(t, "🛠 For technicians\n\n🏠 Ollama: http://ollama.test:11434 · model vision-test\n☁️ Gemini: key AIza…nopq · model gemini-3.5-flash")
 	tb.press(t, adv.messageID, cbSet+"ocr:url")
 	tb.text(t, "192.168.1.5:11434")
 	tb.expectLast(t, "not an http:// or https:// address")

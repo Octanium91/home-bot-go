@@ -23,7 +23,7 @@ import (
 
 const (
 	// cbLists prefixes the buttons of the lists:
-	//   lst:home | lst:plans | lst:shop
+	//   lst:home | lst:plans | lst:shop | lst:close
 	//   lst:add:<plan|shop>:<home|own>
 	//   lst:p:<id> (a plan's card) | lst:t:<id> (tick an entry)
 	//   lst:e:<id> | lst:w:<id> (edit the text / the day)
@@ -124,6 +124,7 @@ func (b *Bot) listsHome(ctx context.Context, c *call) (string, *models.InlineKey
 	return b.t(lang, "lists.title"), keyboard(
 		row(btn(b.t(lang, "lists.btn_plans", map[string]any{"Count": len(plans)}), cbLists+"plans")),
 		row(btn(b.t(lang, "lists.btn_shop", map[string]any{"Count": len(shop)}), cbLists+"shop")),
+		row(btn(b.t(lang, "bot.settings.btn_close"), cbLists+"close")),
 	)
 }
 
@@ -383,6 +384,9 @@ func (b *Bot) cbList(ctx context.Context, c *call, arg string) {
 	case "home":
 		text, kb := b.listsHome(ctx, c)
 		show("", text, kb)
+	case "close":
+		b.answer(ctx, c, "", false)
+		b.dropKeyboard(ctx, c)
 	case "plans":
 		text, kb := b.plansScreen(ctx, c)
 		show("", text, kb)

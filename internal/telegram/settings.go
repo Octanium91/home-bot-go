@@ -67,7 +67,7 @@ func (b *Bot) settingsMenu(ctx context.Context, c *call) (string, *models.Inline
 		row(btn(b.digestButton(c, morningSide), cbMe+"digest")),
 		row(btn(b.digestButton(c, eveningSide), cbMe+"evening")),
 		row(toggleButton(!c.actor.NewsOff, b.t(lang, "bot.me.btn_news"), cbMe+"news")),
-		row(btn(b.t(lang, "bot.settings.btn_users"), cbUsers+"list")),
+		row(btn(b.t(lang, "bot.settings.btn_users"), cbUsers+"open")),
 		row(btn(languageName(lang), cbSet+"lang"), btn("🕒 "+c.home.Timezone, cbSet+"tz")),
 		row(btn(b.t(lang, "bot.settings.btn_more"), cbSet+"more")),
 		row(btn(b.t(lang, "bot.settings.btn_close"), cbSet+"close")),
@@ -332,7 +332,9 @@ func (b *Bot) cbSettings(ctx context.Context, c *call, arg string) {
 		}
 		show(b.t(lang, "core.cancelled"), nil)
 	case "lang":
-		show(b.t(lang, "bot.lang.choose"), languageKeyboard(cbLang))
+		kb := languageKeyboard(cbLang)
+		kb.InlineKeyboard = append(kb.InlineKeyboard, b.backRow(lang, cbSet+"menu"))
+		show(b.t(lang, "bot.lang.choose"), kb)
 	case "more":
 		show(b.moreMenu(ctx, c))
 	case "reset":
@@ -405,7 +407,9 @@ func (b *Bot) cbSettings(ctx context.Context, c *call, arg string) {
 		case "amount":
 			b.startInput(ctx, c, stSettingsRentAmount, nil)
 		case "currency":
-			show(b.t(lang, "bot.settings.prompt.rent_currency"), b.currencyKeyboard(lang, cbSet+"cur:"))
+			kb := b.currencyKeyboard(lang, cbSet+"cur:")
+			kb.InlineKeyboard = append(kb.InlineKeyboard, b.backRow(lang, cbSet+"rent"))
+			show(b.t(lang, "bot.settings.prompt.rent_currency"), kb)
 		case "day":
 			b.startInput(ctx, c, stSettingsRentDay, nil)
 		case "remind":

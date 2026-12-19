@@ -39,7 +39,7 @@
   "voice.settings.btn_model": "🧠 Model",
   "voice.settings.btn_language": "🌐 Language: {{.Language}}",
   "voice.settings.btn_fallback": "☁️ Google if it fails",
-  "voice.settings.btn_check": "🔎 Check",
+  "voice.settings.btn_check": "🩺 Check",
   "voice.settings.check_unready": "⚠️ {{.Provider}} is not set up yet: it needs its address or its model.",
   "voice.settings.check_failed": "⚠️ {{.Provider}}: {{.Reason}}.",
   "voice.settings.check_ok": "✅ {{.Provider}} hears ({{.Model}}): {{.Seconds}} s for one second of sound.",

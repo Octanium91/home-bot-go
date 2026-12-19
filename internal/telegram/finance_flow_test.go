@@ -1072,7 +1072,7 @@ func TestDeletePayment(t *testing.T) {
 
 	tb.text(t, "/current_month")
 	month := tb.expectLast(t, "📊 March 2026")
-	if got := tb.buttonText(t, month, cbReport+"del:2026-03"); got != "✏️ Fix a record" {
+	if got := tb.buttonText(t, month, cbReport+"del:2026-03"); got != "🗑 Delete a record" {
 		t.Fatalf("fix button = %q (%v)", got, month.inlineData())
 	}
 	tb.press(t, month.messageID, cbReport+"del:2026-03")

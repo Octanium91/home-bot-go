@@ -178,7 +178,7 @@
   "finance.report_category": "{{.Category}}: {{.Amount}}",
   "finance.report_total": "💰 Total: {{.Amount}}",
   "finance.report_no_payments": "Nothing recorded for this month.",
-  "finance.btn_delete_payment": "✏️ Fix a record",
+  "finance.btn_delete_payment": "🗑 Delete a record",
   "finance.delete_pick": "✏️ Which record for {{.Period}} to fix?",
   "finance.delete_confirm": "🗑 Delete «{{.Line}}»?\nIf the amount or the month is wrong, delete it and record it again.",
   "finance.btn_delete_yes": "🗑 Delete",

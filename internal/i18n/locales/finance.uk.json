@@ -178,7 +178,7 @@
   "finance.report_category": "{{.Category}} — {{.Amount}}",
   "finance.report_total": "💰 Усього: {{.Amount}}",
   "finance.report_no_payments": "Записів за цей місяць немає.",
-  "finance.btn_delete_payment": "✏️ Виправити запис",
+  "finance.btn_delete_payment": "🗑 Видалити запис",
   "finance.delete_pick": "✏️ Який запис за {{.Period}} виправити?",
   "finance.delete_confirm": "🗑 Видалити «{{.Line}}»?\nЯкщо помилилися в сумі чи місяці — видаліть і запишіть заново.",
   "finance.btn_delete_yes": "🗑 Видалити",

@@ -564,7 +564,7 @@ func TestAssistantContextSettings(t *testing.T) {
 	tb.text(t, "/settings")
 	tb.press(t, tb.api.last().messageID, cbSet+"more")
 	tb.press(t, tb.api.last().messageID, cbSet+"ast")
-	menu := tb.expectLast(t, "🧠 Memory: short\n🔗 Opens links: ✅ on")
+	menu := tb.expectLast(t, "💭 Memory: short\n🔗 Opens links: ✅ on")
 	if !strings.Contains(menu.text, "Only public web pages, never addresses of the home network") ||
 		!menu.hasButton(cbSet+"ast:urlctx") || strings.Contains(menu.text, "fetched by Google") {
 		t.Errorf("menu = %q %v", menu.text, menu.inlineData())
@@ -576,7 +576,7 @@ func TestAssistantContextSettings(t *testing.T) {
 	}
 
 	tb.press(t, menu.messageID, cbSet+"ast:mem")
-	mem := tb.expectLast(t, "🧠 Memory of the assistant")
+	mem := tb.expectLast(t, "💭 Memory of the assistant")
 	for _, want := range []string{"the last 4 questions of the last 20 minutes", "the last 6 questions of the last 12 hours",
 		"survives a restart", "a small model on the home server answers worse", "nobody sees another's", "Now: short"} {
 		if !strings.Contains(mem.text, want) {
@@ -602,7 +602,7 @@ func TestAssistantContextSettings(t *testing.T) {
 	// switch either.
 	tb.press(t, mem.messageID, cbSet+"ast")
 	tb.press(t, mem.messageID, cbSet+"ast:ollama")
-	menu = tb.expectLast(t, "🧠 Memory: off")
+	menu = tb.expectLast(t, "💭 Memory: off")
 	if menu.hasButton(cbSet+"ast:urlctx") || strings.Contains(menu.text, "fetched by Google") {
 		t.Errorf("the home server's menu = %q %v", menu.text, menu.inlineData())
 	}

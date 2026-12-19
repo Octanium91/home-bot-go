@@ -92,7 +92,7 @@ func (b *Bot) ocrMenu(ctx context.Context, c *call, note string) (string, *model
 		// The PDF receipt layouts the home has learned (settings_receipts.go).
 		rows = append(rows, row(btn(b.t(lang, "bot.settings.ocr.btn_templates", map[string]any{"Count": n}), cbSet+"ocr:tpl")))
 	}
-	rows = append(rows, row(btn(b.t(lang, "bot.settings.ocr.btn_advanced"), cbSet+"ocr:adv")), b.backRow(lang, cbSet+"menu"))
+	rows = append(rows, row(btn(b.t(lang, "bot.settings.ocr.btn_advanced"), cbSet+"ocr:adv")), b.backRow(lang, cbSet+"more"))
 	return text, keyboard(rows...)
 }
 

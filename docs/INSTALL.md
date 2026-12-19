@@ -193,7 +193,7 @@ model `qwen2.5vl`. Download it once on the Ollama machine:
 ollama pull qwen2.5vl
 ```
 
-The address and the model are changed in 📷 Photos → 🛠 For specialists.
+The address and the model are changed in 📷 Photos → 🛠 For technicians.
 
 * On Linux, Ollama listens on `127.0.0.1` only, while the container comes
   through the Docker bridge. Either run the bot with host networking (above)
@@ -254,7 +254,7 @@ The assistant does not have to be on for voice to work.
 | 🏠 Ollama | a model that takes sound, e.g. `ollama pull gemma4:e4b`, on the Ollama of 📷 Photos | stays at home |
 | ☁️ Google | the Google key of 📷 Photos | to Google; spends tokens |
 
-🔎 Check on that screen asks the chosen one with a second of a tone the bot
+🩺 Check on that screen asks the chosen one with a second of a tone the bot
 makes itself and tells how long it took; for Ollama it first asks whether
 the model takes sound. 🌐 Language is the hint the model gets: the language
 of who speaks (the default: a Whisper model that guesses mixes Ukrainian
@@ -315,7 +315,7 @@ its transcription path, and the model if it wants one (speaches does:
 first with `opusdec`, which the Docker image carries. The plain binary needs
 it on the machine: `opus-tools` (or `ffmpeg`) from the system's packages;
 without one the bot says so instead of listening. An Ollama from before its
-transcription API answers "too old" in 🔎 Check: update it. One voice
+transcription API answers "too old" in 🩺 Check: update it. One voice
 message at a time, and never together with a photo or an answer of the
 assistant on the same Ollama.
 

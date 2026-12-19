@@ -785,7 +785,7 @@ the Google key (its message is deleted as soon as it is read, it is only
 shown masked) and checks the readers (`Reader.Check`: the Ollama model is
 pulled, the key is accepted), with what to do about a failure; a reader
 switched on and a key entered are checked at once. The address and the
-models are in "🛠 For specialists" (`set:ocr:adv`).
+models are in "🛠 For technicians" (`set:ocr:adv`).
 
 ### 6.1 PDF receipts (`internal/pdfreceipt`, `internal/telegram/documents.go`)
 
@@ -1244,7 +1244,7 @@ and what the money went on.
 
 **Correcting the records.** The month report (`/current_month`, the months
 of the reports menu) offers whoever records to delete a payment of the
-month entered by mistake ("✏️ Fix a record"), a bill or a rent payment (the
+month entered by mistake ("🗑 Delete a record"), a bill or a rent payment (the
 month is due again): the list of them (`report:del:<YYYY-MM>`), the question
 (`report:delp:<id>:<YYYY-MM>`, the way back first), the deletion
 (`report:delok:...`, journaled with what it was), the month again

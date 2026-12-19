@@ -20,7 +20,7 @@ import (
 //   - a month (and /current_month): the rent and the bills, each payment on
 //     its own line under the sum it belongs to, the total and what was paid
 //     in other currencies; ◀️ and ▶️ walk to the neighbouring months, and
-//     "✏️ Fix a record" deletes one recorded by mistake ("report:del:<YYYY-MM>"
+//     "🗑 Delete a record" deletes one recorded by mistake ("report:del:<YYYY-MM>"
 //     lists them, "report:delp:<id>:<YYYY-MM>" asks, "report:delok:<id>:<YYYY-MM>"
 //     deletes);
 //   - a range (and /report 3|6|12): one line per month, the total, the
