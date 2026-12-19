@@ -993,7 +993,8 @@ repository is a no-op, a failure is logged).
 | `inverter` | every `domain.EventType` (`grid_lost`, `grid_restored`, `grid_voltage`, `grid_voltage_normal`, `grid_relay_off`, `grid_relay_on`, `grid_trace`, `grid_trace_paused`, `on_battery`, `battery_low`, `battery_drain`, `charging_started`, `battery_full`, `generator_started`, `full_load`, `pv_started`, `pv_stopped`, `solar_found`, `overheat`, `device_changed`, `offline`, `online`) | monitor (`InverterEventRepository` is backed by the journal) | the event's values; `grid_restored` carries `off_minutes`, how long the grid was gone; `notified` column: whether the alert went out |
 | `connectivity` | `telegram_offline` / `telegram_online` | telegram link watcher | `error` / `since`, `minutes` |
 | `connectivity` | `bot_down` (at the time the bot stopped) | telegram `RecordStartup` | `until`, `minutes` |
-| `reminder` | `reminder_sent` | scheduler | `kind` (`rent`, `meter`, `plan`, the digests), `period`, `stage` (a plan's `i<id>:<date>:<HH:MM>`) |
+| `reminder` | `reminder_sent` | scheduler | `kind` (`rent`, `meter`, `utility`, `plan`, the digests `digest` / `evening`), `period`, `stage` (a plan's `i<id>:<date>:<HH:MM>`; the utilities' `due`, `repeat:<date>`) |
+| `reminder` | `utilities_skipped` | telegram (reminders.go: "Not this month" on the utilities reminder, §5) | `period`, `by` |
 | `reminder` | `plan_done`, `plan_snoozed` | service (`Items.Done`, `Items.Snooze`: ✅ and ⏰ on a plan's reminder, or the assistant) | `item_id`, `text`, `day` / `until`, `by` |
 | `finance` | `rent_paid`, `bill_added`, `payment_changed`, `payment_deleted`, `meter_reading`, `meters_submitted` | services Rent, Bills, Meters | amounts in minor units, currency, period, meter, value, source (`ocr`: confirmed as read from a photo, `manual`: typed); a payment corrected on its card: `payment_id` and the `from` / `to` of what changed (`period`, `paid_at`, `note`); a payment deleted (an undo, a report): its `kind`, `category`, `amount`, `currency`, `period` |
 | `finance` | `receipt_template_learned`, `receipt_template_used`, `receipt_template_discarded`, `receipt_template_missed`, `receipt_template_deleted` | telegram (`documents.go`, `settings_receipts.go`; §6.1) | `photo_id`, `template_id`, `template` (its name), `model`, `labels` (how many), `pages`, `hits`, `builtin`, the `reason` a description was thrown away or a file was not read, `by` who forgot a layout |
@@ -1080,13 +1081,15 @@ or the currency (`pay:cur:`); the answered prompt loses its buttons. A bill
 like one recorded already (the utility, month and amount) is asked about
 first (`bill_duplicate`). The card of the payment corrects the rest: another
 month (`pay:fix:month:<id>`, three a page), another date (`pay:fix:date:<id>`:
-today, yesterday, the day before, or typed, "5.10" this year or the last),
+today, yesterday, the day before, the four days before them by their dates
+(`pay:day:<id>:<n>`), or typed, "5.10" this year or the last),
 a note (`pay:fix:note:<id>`), the undo (`pay:undo:<id>`) and another payment
 (`pay:new`). A date corrected into another month than the bill's asks
 whether the bill is for it (`pay:mon:<id>:<YYYY-MM>`). `Bills.Change`
 stores a correction (`Payments.Update`: period, date and note) and
 journals it. A rent recorded tells the others who record. The receipts keep
-their step-by-step dialogue (`bill_date`, `bill_period`, `bill_note`).
+their step-by-step dialogue (`bill_date`, `bill_period`, `bill_note`); its
+date step offers the same days (`pay:date:today`, `pay:date:ago:<n>`).
 
 **Reports.** The menu names the current and the previous month
 (`report:m:<YYYY-MM>`) and offers 3, 6 and 12 months (`report:3|6|12`). A
@@ -1139,7 +1142,7 @@ reminders only to those who still record.
 | Role | Can | Cannot |
 |------|-----|--------|
 | `superuser` | everything: the settings, the inverters, the devices and their broker, `/users`, `/reset` | — (one, the first user; no role leads to it) |
-| `admin` | see the money (`/pay`, reports, rent and utilities in the status), record payments, meter readings, photos and receipts, get the rent and meter reminders; use the device actions the owner allows helpers, and schedule them | change the settings, the inverters, the devices or the people |
+| `admin` | see the money (`/pay`, reports, rent and utilities in the status), record payments, meter readings, photos and receipts, get the rent, utilities and meter reminders; use the device actions the owner allows helpers, and schedule them | change the settings, the inverters, the devices or the people |
 | `observer` | read the home status without the money, get the inverter alerts, see the devices and their schedules | see money, record anything, send photos, use a device action |
 
 Every role keeps 📝 Lists (§17), asks the assistant while it is on (§16)
@@ -1196,9 +1199,12 @@ home who wants them (§4.4, "Who hears what").
 is set to: the rent, the meters, the hour of the reminders and the time
 zone (buttons, or typed), the inverters, the person's own alerts, the
 morning and evening digests (§5.1) and the update news (§14), the people,
-the language, and 🧰 More (the address, the utilities line, photo
-recognition, 🤖 Assistant (§16), 📡 Devices (§18), the history, About,
-🛠 For technicians, the reset). A change typed comes back to the screen it
+the language, and 🧰 More (the address, the utilities line and, while it
+is on, 🧾 the utilities reminder (`set:util`: the day of the month or off,
+and again every 2, 3, 5 or 7 days; §5), photo recognition with the learned
+PDF layouts (§6.1), 🤖 Assistant (§16), 🎙 Speech recognition (§16), 📊 AI
+usage (§16.1), 📡 Devices (§18), the history, About, 🛠 For technicians,
+the reset). A change typed comes back to the screen it
 was opened from; the time zone of the home is the people's too. A member's
 `/settings` is their own: their alerts, the morning and evening digests,
 the update news and the language (`me:`).
@@ -1230,7 +1236,8 @@ compose file rendered) and `e2e` for every push and pull request; a push to
 amd64 and arm64 (the bare files), the image of all three pushed as one to
 `ghcr.io/octanium91/home-bot-go` (`build-N`, `latest`), the docker compose
 zip (one `docker-compose.yml` for every platform, with the image in place of
-the build, `scripts/release/compose.py`, `.env.example`, `docs/INSTALL.md`:
+the build, `scripts/release/compose.py`, `.env.example`, `docs/INSTALL.md`
+and the optional `docker-compose.voice.yml`, the speech server of §16:
 Docker pulls the variant of the machine), `SHA256SUMS`, and the GitHub
 release `build-N` at the commit. The images stay on ghcr.io (the package is
 public), so the compose file of a release keeps pulling.

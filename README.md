@@ -46,10 +46,13 @@ questions in plain words.
 * **Meter readings.** A checklist of the month (`/meters`), or just photos
   of the meters: they are read in the background and each gets a card to
   confirm, correct or move to another meter or month. Electricity (with day
-  and night zones), gas, cold and hot water, heating.
+  and night zones), gas, cold and hot water, heating. A reading lower than
+  the previous one, or far above what the meter uses (a lost decimal
+  point), is asked about before it is recorded.
 * **Payments and reports.** The amount is all it takes ("850", "20$"); a
   photo or a screenshot of a receipt is read as one bill or one per service,
-  and so is a PDF receipt from the bank, which the bot reads by itself.
+  and so is a PDF receipt from the bank, which the bot reads by itself. A
+  receipt for a bill already typed by hand can replace it.
   The current month, reports for 3, 6 or 12 months, who recorded what.
 * **The inverter.** Deye, through its Solarman Wi-Fi logger or Modbus TCP,
   found on the home network by itself. Alerts: the
@@ -149,7 +152,7 @@ instead: it is for development.
 
 [docs/INSTALL.md](docs/INSTALL.md) is the whole guide: Docker Compose or the
 bare binary with systemd, host networking for inverter discovery, Ollama,
-devices, updates, backups, and what to do when something does not work.
+voice messages, devices, updates, backups, and what to do when something does not work.
 
 ## Documentation
 
@@ -181,10 +184,10 @@ people use; the rest answer when typed.
 | `/status` | the home: the power (how long it has been out) and the battery (how long it lasts), the house load, then the rent, the utilities of the previous month, the meter readings and the last internet outage, with a Refresh button |
 | `/lists` | 📝 the home's plans and notes (a date and a time in the text: "Guests 20.12 18:00", "Movie tomorrow 19:00") and the shopping list, ticked when bought; for everybody or just for you; the digest reminds of them |
 | `/pay` | record the rent (a rented home only), the utilities as one sum, or a utility bill: the amount is all it takes ("850", "20$"), the card that follows changes the month, the date or the note, or undoes it |
-| `/meters` | a checklist of the month's meter readings (or the previous month's): tap a meter and type its value, or send its photo; a value lower than last month's is asked about first |
+| `/meters` | a checklist of the month's meter readings (or the previous month's): tap a meter and type its value, or send its photo; a value lower than last month's, or far above what the meter uses, is asked about first |
 | `/current_month` | the current month: the rent, the bills with their dates, the total; ◀️ / ▶️ walk the months, and a payment entered by mistake can be deleted there |
 | `/report [3\|6\|12]` | the reports menu; with a number, the last N months: per month, the total, the monthly average and what it went on |
-| `/settings` | the owner: the rent, the meters, the hour of the reminders, the inverters and their alerts, their own alerts, the digests, the update news, the people, the language and the time zone; 🧰 More: the address, the utilities line of the home status, photo recognition, the assistant, 📊 AI usage, 📡 devices, the event history, About, the settings of the bot, the reset. Everybody else: their alerts, the digests, the update news and the language |
+| `/settings` | the owner: the rent, the meters, the hour of the reminders, the inverters and their alerts, their own alerts, the digests, the update news, the people, the language and the time zone; 🧰 More: the address, the utilities line of the home status, 🧾 the utilities reminder, photo recognition (with the learned PDF receipt layouts), the assistant, 🎙 speech recognition, 📊 AI usage, 📡 devices, the event history, About, the settings of the bot, the reset. Everybody else: their alerts, the digests, the update news and the language |
 | `/users` | the people of the home: invite somebody with a one-time link, change a role, block or remove a member, withdraw an unused link |
 | `/devices` | the devices of the home (MQTT and Wi-Fi): their states and actions, schedules, adding and searching, the broker |
 | `/rescan` | rescan the network for inverters |
@@ -200,7 +203,7 @@ people use; the rest answer when typed.
 The bot serves one home. Its first user is the **owner**: everything, the
 settings and the people included. The others come in with the owner's
 invitations, as a **helper** (sees the money, records payments, meter
-readings, photos and receipts, gets the rent and meter reminders, does not
+readings, photos and receipts, gets the rent, utilities and meter reminders, does not
 change the settings) or a **viewer** (reads the home status without the
 money, keeps the lists, gets the inverter alerts and the digests). Each
 command, button and the menu follow the role; a stranger who finds the bot
@@ -216,7 +219,11 @@ attached, ✏️ corrects it, and the meter, the month or a second opinion from
 Gemini are a button away. With both readers off you type the values. A
 photo or a screenshot of a receipt is saved as one utility bill, or one per
 service when it lists several, in its currency and for the month printed on
-it.
+it. When such a bill (the same utility, amount and month) is recorded
+already, the card says so and offers 🔄 Replace the recorded one: the
+receipt is saved and the old bill deleted. A printed payment date later than
+tomorrow, or over 13 months old, is not trusted: the bill is put down
+as paid today and the card says what was printed.
 
 **PDF receipts** from the bank (sent as files, one or several at once) need
 no reader at all: the bot takes the text out of the file and reads a layout
@@ -241,7 +248,7 @@ question is logged with what it took, with 👍 / 👎 under each answer.
 
 **Voice messages** (up to 90 s) become text first, so they work wherever
 text does: a question, an entry for a list, the value a dialogue waits for,
-with or without the assistant. Who listens is the owner's choice (🧰 More →
+with or without the assistant (only a question needs it on). Who listens is the owner's choice (🧰 More →
 🎙 Speech recognition), off until made: a speech server of your own
 (whisper.cpp from the optional `docker-compose.voice.yml`, or any server
 with the OpenAI-style transcription API), a model of your Ollama that takes
@@ -261,7 +268,8 @@ talks to:
   yet, so leave it unset if you want none of this.
 * **Google Gemini**, only if you give it an API key: the photos it is asked
   to read, the text of the first page of a PDF receipt of a kind the bot
-  does not know yet (once per kind), the assistant's questions with the data each needs, voice
+  does not know yet (once per kind) and the name of a service on it that
+  the bot cannot place, the assistant's questions with the data each needs, voice
   messages (only if speech recognition is set to Google, or allowed to fall
   back to it), and the city for its events. The assistant starts set to
   Google, but without a key it does not answer and sends nothing: switch it
@@ -271,6 +279,9 @@ talks to:
   cloud controls them. Only when a Xiaomi device is added, the bot fetches
   the description of its model from miot-spec.org (the model name, nothing
   of the home).
+* **Hugging Face**, only with the optional speech server
+  (`docker-compose.voice.yml`): its container downloads the speech model
+  once, at its first start (nothing of the home).
 * **GitHub**, once a day: the latest release of the bot and its
   changelog, to tell the owner about a new version (nothing of the home).
   The owner turns it off in ℹ️ About → 🔕 Stop looking for new versions.
@@ -288,7 +299,8 @@ released as `build-<N>` on the
   static binary (`./homebot -settings ./settings.json`, then the web panel
   on port 8080; `./homebot -version` prints the build);
 * `homebot-build-N-docker-compose.zip`: `docker-compose.yml` with
-  `.env.example` and `INSTALL.md`, one for every platform. It runs
+  `.env.example`, `INSTALL.md` and the optional `docker-compose.voice.yml`
+  (a speech server for voice messages), one for every platform. It runs
   `ghcr.io/octanium91/home-bot-go:build-N` (linux/386, amd64 and arm64:
   Docker pulls the variant of the machine);
 * `SHA256SUMS` of the files.

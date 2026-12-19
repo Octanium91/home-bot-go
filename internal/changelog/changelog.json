@@ -85,7 +85,7 @@
     "date": "2026-12-19",
     "lines": {
       "en": [
-        "🔢 A meter reading far above what the meter uses is questioned, from a photo or typed: a photo of 01234,567 m³ read as 1 234 567 now shows ⚠️ and a ✏️ It is 1 234,567 m³ button that saves the right number."
+        "🔢 A meter reading far above what the meter uses is questioned, from a photo or typed: a photo of 01234,567 m³ read as 8,427,924 now shows ⚠️ and a ✏️ It is 8,427.924 m³ button that saves the right number."
       ],
       "uk": [
         "🔢 Показник, набагато більший за звичне споживання лічильника, бот перепитує — з фото чи введений вручну: фото 01234,567 м³, прочитане як 1 234 567, тепер показує ⚠️ і кнопку ✏️ Це 1 234,567 м³, що зберігає правильне число."
