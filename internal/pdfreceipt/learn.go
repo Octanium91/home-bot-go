@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -130,7 +131,12 @@ func (d *Draft) Template(page Page) (*Template, error) {
 		if i < 0 || i >= n {
 			return bad("label %d is off the page", i)
 		}
-		isLabel[i] = true
+		// A piece that is a value (the number of the document, an account,
+		// a code) differs from file to file: kept as a label, the layout
+		// would match the very file it was learned from and no other.
+		if LabelLike(page.Lines[i]) {
+			isLabel[i] = true
+		}
 	}
 	fields := []*DraftField{d.Date, d.Total, d.Amount, d.Fee, d.Purpose}
 	for _, f := range fields {
@@ -139,6 +145,9 @@ func (d *Draft) Template(page Page) (*Template, error) {
 		}
 		if f.Label < 0 || f.Label >= n || f.Value <= f.Label || f.Value >= n || isLabel[f.Value] {
 			return bad("field with caption %d and value %d", f.Label, f.Value)
+		}
+		if !LabelLike(page.Lines[f.Label]) {
+			return bad("the caption %d is a value", f.Label)
 		}
 		// The caption of a field is a label, named among them or not.
 		isLabel[f.Label] = true
@@ -176,6 +185,16 @@ func (d *Draft) Template(page Page) (*Template, error) {
 		return nil, err
 	}
 	return t, nil
+}
+
+// longDigits is a run of digits no caption carries: a document number, an
+// account, a postcode.
+var longDigits = regexp.MustCompile(`[0-9]{5,}`)
+
+// LabelLike reports whether a piece of a page can be a label: it has a word
+// of letters and no long run of digits.
+func LabelLike(s string) bool {
+	return hasLetterWord(s) && !longDigits.MatchString(s)
 }
 
 // PaidMinor is the amount the model read from the page, in minor units; ok

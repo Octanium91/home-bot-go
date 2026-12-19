@@ -267,6 +267,39 @@ func TestLearnTemplate(t *testing.T) {
 	}
 }
 
+// TestLearnDropsValues: a piece the model names as a label but that is a
+// value (the number of the document) is left out, or every next file of
+// the layout would be learned again; a field whose caption is a value is
+// no field.
+func TestLearnDropsValues(t *testing.T) {
+	page := pagesOf(t, pdftest.OtherPage(pay("ГАЗ", "110,00", "100,00", "10,00")))[0]
+	d, err := ParseDraft(strings.Replace(otherDraft, `"labels": [0, 1, 2, 4,`, `"labels": [0, 1, 2, 3, 4,`, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl, err := d.Template(page)
+	if err != nil || slices.Contains(tpl.Labels, "TB-000001") || len(tpl.Labels) != 9 {
+		t.Fatalf("template = %+v %v", tpl, err)
+	}
+	d, _ = ParseDraft(strings.Replace(otherDraft, `"date": {"label": 4, "value": 5}`, `"date": {"label": 3, "value": 5}`, 1))
+	if _, err := d.Template(page); !errors.Is(err, ErrTemplate) {
+		t.Errorf("a value as a caption: %v", err)
+	}
+	for s, want := range map[string]bool{
+		"Призначення платежу":                       true,
+		"Тел.: 3700  E-mail: help@testbank.example": true,
+		"0.0.1234567890.1":                          false,
+		"UA000000000000000000000000000":             false,
+		"TB-000001":                                 false,
+		"вул. Вигадана, 1, м. Тестоград, 00000":     false,
+		"1 500,25 UAH":                              false,
+	} {
+		if LabelLike(s) != want {
+			t.Errorf("LabelLike(%q) = %v", s, !want)
+		}
+	}
+}
+
 // TestLearnNotUtility: a page the model calls no receipt of a utility
 // payment is no layout to learn, whatever else the answer says; an answer
 // that does not say is no template either.
@@ -299,7 +332,7 @@ func TestLearnInvalid(t *testing.T) {
 		"broken JSON":                `{"receipt": true, "labels": [0, 1,`,
 		"a label off the page":       `{"receipt": true, "labels": [0, 1, 2, 99], "date": {"label": 4, "value": 5}, "total": {"label": 14, "value": 15}, "service": "Gas"}`,
 		"a value before its caption": `{"receipt": true, "labels": [0, 1, 2, 4, 14], "date": {"label": 4, "value": 3}, "total": {"label": 14, "value": 15}, "service": "Gas"}`,
-		"a value that is a label":    `{"receipt": true, "labels": [0, 1, 2, 4, 5, 14], "date": {"label": 4, "value": 5}, "total": {"label": 14, "value": 15}, "service": "Gas"}`,
+		"a value that is a label":    `{"receipt": true, "labels": [0, 1, 2, 4, 8, 9, 14], "date": {"label": 4, "value": 5}, "total": {"label": 14, "value": 15}, "purpose": {"label": 8, "value": 9}}`,
 		"no date":                    `{"receipt": true, "labels": [0, 1, 2, 4, 14], "total": {"label": 14, "value": 15}, "service": "Gas"}`,
 		"no amount":                  `{"receipt": true, "labels": [0, 1, 2, 4, 14], "date": {"label": 4, "value": 5}, "service": "Gas"}`,
 		"no purpose":                 `{"receipt": true, "labels": [0, 1, 2, 4, 14], "date": {"label": 4, "value": 5}, "total": {"label": 14, "value": 15}}`,

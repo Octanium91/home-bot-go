@@ -760,7 +760,10 @@ for every use of a model in the bot (the assistant computes in SQL and Go,
    file, more than 60 pages: the file is not read, and says why.
 2. **A layout the home has learned is read in Go** (`pdfreceipt.Template`). A template is
    data, never code: the labels of the layout (the pieces that are the same
-   on every receipt of the kind: field captions, headers, the issuer), in
+   on every receipt of the kind: field captions, headers, the issuer; a
+   piece the model names that has no word of letters or carries five digits
+   in a row, such as the document's own number or an account, is left out
+   by `pdfreceipt.LabelLike`, else no other file would match), in
    the order of the page, and for each field (date, total, amount,
    commission, purpose) the label it belongs to and how many pieces after
    it the value stands. A page has the layout only when the labels it

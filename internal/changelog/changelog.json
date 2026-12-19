@@ -1,5 +1,20 @@
 [
   {
+    "id": 45,
+    "date": "2026-12-19",
+    "lines": {
+      "en": [
+        "📄 A learned PDF receipt layout no longer keeps the document's own number as part of it: receipts of the same kind are now read without asking the model again, every page of a file included."
+      ],
+      "uk": [
+        "📄 Вивчений вид PDF-квитанції більше не містить власного номера документа: квитанції того самого виду тепер читаються без нового запиту до моделі, з усіма сторінками файлу."
+      ],
+      "ru": [
+        "📄 Изученный вид PDF-квитанции больше не содержит собственного номера документа: квитанции того же вида теперь читаются без нового запроса к модели, со всеми страницами файла."
+      ]
+    }
+  },
+  {
     "id": 44,
     "date": "2026-12-19",
     "lines": {
