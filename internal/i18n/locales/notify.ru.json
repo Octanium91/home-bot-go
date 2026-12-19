@@ -75,6 +75,7 @@
   "notify.utility_due": "🧾 Коммуналка за {{.Period}}: обычно её оплачивают около {{.DueDate}}. Уже оплатили?",
   "notify.utility_repeat": "🧾 Коммуналка за {{.Period}} всё ещё не внесена (срок {{.DueDate}}). Уже оплатили?",
   "notify.btn_util_paid": "✅ Оплатил, внести",
+  "notify.btn_util_receipt": "📄 Загрузить квитанцию",
   "notify.btn_util_later": "💤 Позже",
   "notify.btn_util_skip": "🚫 Не в этом месяце",
   "notify.evening.today": "📌 Завтра: {{.Items}}",

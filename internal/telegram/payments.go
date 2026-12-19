@@ -28,8 +28,11 @@ import (
 //	pay:rent:amount:<YYYY-MM>   ask for the amount actually paid
 //	pay:total                   the utilities of the month as one amount
 //	pay:utility                 start the utility bill dialogue
+//	pay:receipt                 wait for the receipt of a utilities payment
+//	                            (receipt_upload.go)
 //	pay:cancel                  abort the running finance dialogue
-//	pay:cat:<category> / pay:date:today / pay:note:skip / pay:keep
+//	pay:cat:<category> / pay:date:today / pay:note:skip / pay:keep /
+//	pay:upload / pay:back / pay:done
 //	                            dialogue-only presses handled by bills.go
 
 // cmdPay shows what may be recorded (bill_card.go: payScreen).
@@ -85,6 +88,8 @@ func (b *Bot) cbPay(ctx context.Context, c *call, arg string) {
 		b.startBill(ctx, c, map[string]any{keyBillCategory: string(domain.CategoryUtilities)})
 	case "utility":
 		b.startBill(ctx, c, nil)
+	case "receipt":
+		b.startReceiptUpload(ctx, c, nil)
 	case "cancel":
 		b.cancelDialogue(ctx, c)
 	default:

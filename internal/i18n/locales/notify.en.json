@@ -75,6 +75,7 @@
   "notify.utility_due": "🧾 The utilities for {{.Period}}: they are usually paid around {{.DueDate}}. Paid already?",
   "notify.utility_repeat": "🧾 The utilities for {{.Period}} are still not recorded (due {{.DueDate}}). Paid already?",
   "notify.btn_util_paid": "✅ Paid, record it",
+  "notify.btn_util_receipt": "📄 Upload receipt",
   "notify.btn_util_later": "💤 Later",
   "notify.btn_util_skip": "🚫 Not this month",
   "notify.evening.today": "📌 Tomorrow: {{.Items}}",

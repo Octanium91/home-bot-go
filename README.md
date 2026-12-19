@@ -52,7 +52,9 @@ questions in plain words.
 * **Payments and reports.** The amount is all it takes ("850", "20$"); a
   photo or a screenshot of a receipt is read as one bill or one per service,
   and so is a PDF receipt from the bank, which the bot reads by itself. A
-  receipt for a bill already typed by hand can replace it.
+  receipt for a bill already typed by hand can replace it. 📄 Upload receipt
+  (in /pay and under the utilities reminder) tells the bot beforehand that
+  the files are the receipt of a utilities payment, and for which month.
   The current month, reports for 3, 6 or 12 months, who recorded what.
 * **The inverter.** Deye, through its Solarman Wi-Fi logger or Modbus TCP,
   found on the home network by itself. Alerts: the
@@ -242,6 +244,18 @@ by all of its labels in the same order and every reading is checked, so a
 changed receipt is never half-read. A service in the wrong category is put
 right on the card and remembered. The learned layouts are listed in
 `/settings` → 🧰 More → 📷 Photos, where each can be forgotten.
+
+**📄 Upload receipt** saves the guessing: press it in `/pay` (on the first
+screen, or after choosing the utilities and the month) or under the
+utilities reminder, then send the bank's PDF files or photos, several at
+once if you like, and press ✅ That is all. The bot then knows that these
+are receipts of a utilities payment: it does not check whether a file looks
+like one, the AI that has to describe a new layout is told so and cannot
+turn the file away, and a photo is never taken for a meter. The bill is for
+the month of the reminder or the one you picked; otherwise for the month
+before the payment date, as usual. The card, the check for a bill recorded
+already and 🔄 Replace work as for any receipt. Files sent without the
+button are handled as before.
 
 **The assistant** (/settings → 🧰 More → 🤖 Assistant): once the owner
 switches it on, anybody in the home can ask in their own words ("how much

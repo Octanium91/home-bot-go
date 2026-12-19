@@ -53,6 +53,10 @@ type Request struct {
 	// Meters are the meters of the home; a meter photo shows one of them.
 	// Empty means any meter type.
 	Meters []domain.MeterType
+	// Receipt tells the reader that the photo shows the receipt of a
+	// payment for home utilities (the sender said so): it is never a meter,
+	// and whatever the reader calls it, it is read as a receipt.
+	Receipt bool
 }
 
 // HasImages reports whether the request carries at least one image and no
@@ -152,7 +156,13 @@ func ReadChainNotify(ctx context.Context, readers []Reader, req Request, next fu
 		}
 		res.Calls = append(res.Calls, call)
 		res.Last = ext
-		if !ext.Usable(req.Meter) {
+		if req.Receipt {
+			// What the photo is was said by its sender, not by the reader.
+			if _, ok := ext.TotalMinor(); ok {
+				ext.Kind = KindReceipt
+			}
+		}
+		if !ext.Usable(req.Meter) || (req.Receipt && !ext.IsReceipt()) {
 			res.Failures = append(res.Failures, Failure{Reader: r.Name(), Err: ErrNothingRead})
 			continue
 		}

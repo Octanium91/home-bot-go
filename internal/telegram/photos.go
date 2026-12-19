@@ -269,8 +269,9 @@ func (b *Bot) saveMeterPhoto(ctx context.Context, c *call, p domain.Period, m do
 // its card is. The photos of an album share the progress message of the
 // first one (it counts them) and are held until the album is complete;
 // they arrive as separate updates handled in parallel, so the photos of a
-// user are stored one at a time (the per-user lock).
-func (b *Bot) savePhoto(ctx context.Context, c *call, settings *domain.HomeSettings, purpose domain.PhotoPurpose, period domain.Period, meter domain.MeterType) {
+// user are stored one at a time (the per-user lock). said sets what the
+// sender said about the photo before sending it (receipt_upload.go).
+func (b *Bot) savePhoto(ctx context.Context, c *call, settings *domain.HomeSettings, purpose domain.PhotoPurpose, period domain.Period, meter domain.MeterType, said ...func(*domain.Photo)) {
 	if b.deps.Photos == nil {
 		b.replyT(ctx, c, "bot.err.feature_disabled")
 		return
@@ -281,6 +282,9 @@ func (b *Bot) savePhoto(ctx context.Context, c *call, settings *domain.HomeSetti
 		UserID: c.home.ID, ChatID: c.chatID, MessageID: c.in.messageID,
 		FileID: c.in.fileID, FileUniqueID: c.in.fileUniqueID, Caption: truncateRunes(c.in.text, service.MaxTextLen),
 		GroupID: c.in.groupID, Purpose: purpose, Period: period, Meter: meter, MeterChosen: meter != "", SentBy: c.actor.ID,
+	}
+	for _, set := range said {
+		set(p)
 	}
 	var (
 		holder, lead *domain.Photo
@@ -552,7 +556,7 @@ func (b *Bot) readOne(ctx context.Context, user *domain.User, settings *domain.H
 	start := time.Now()
 	var res ocr.Result
 	if readers := b.photoReaders(settings, p.Readers); len(readers) > 0 {
-		res = b.readWith(ctx, user, p.SentBy, readers, ocr.Request{Images: [][]byte{img}, Meter: p.MeterPhoto(), Meters: settings.Meters},
+		res = b.readWith(ctx, user, p.SentBy, readers, ocr.Request{Images: [][]byte{img}, Meter: p.MeterPhoto(), Meters: settings.Meters, Receipt: p.AsReceipt},
 			b.fallbackProgress(ctx, lang, p))
 		if ctx.Err() != nil {
 			return true
@@ -605,12 +609,12 @@ func (b *Bot) readAlbum(ctx context.Context, unit []*domain.Photo) (retry bool) 
 	if len(ps) > 1 && !slices.ContainsFunc(ps, (*domain.Photo).MeterPhoto) {
 		if readers := b.photoReaders(settings, albumReaders(ps)); len(readers) > 0 {
 			start := time.Now()
-			res := b.readWith(ctx, user, ps[0].SentBy, readers, ocr.Request{Images: images, Meters: settings.Meters},
+			res := b.readWith(ctx, user, ps[0].SentBy, readers, ocr.Request{Images: images, Meters: settings.Meters, Receipt: knownReceipts(ps)},
 				b.fallbackProgress(ctx, lang, albumLead(ps, nil)))
 			if ctx.Err() != nil {
 				return true
 			}
-			if rc := b.receiptOf(user, settings, res.Extraction); rc != nil {
+			if rc := sentAs(b.receiptOf(user, settings, res.Extraction), ps...); rc != nil {
 				b.finishAlbum(ctx, user, settings, lang, ps, res, rc, failureCodes(res.Failures), start)
 				return false
 			}
@@ -780,7 +784,7 @@ func (b *Bot) requeueLater(ctx context.Context, ps []*domain.Photo, err error) b
 // finishRead applies the outcome of reading p, stores and journals it and
 // shows the card.
 func (b *Bot) finishRead(ctx context.Context, user *domain.User, settings *domain.HomeSettings, lang domain.Language, p *domain.Photo, res ocr.Result, failures []string, start time.Time) {
-	b.finishReceipt(ctx, user, settings, lang, p, res, b.receiptOf(user, settings, res.Extraction), failures, start)
+	b.finishReceipt(ctx, user, settings, lang, p, res, sentAs(b.receiptOf(user, settings, res.Extraction), p), failures, start)
 }
 
 // finishReceipt is finishRead with the receipt rc that was read (nil for
@@ -1170,6 +1174,9 @@ func (b *Bot) reviewCard(ctx context.Context, lang domain.Language, user *domain
 // photo, why it failed (for the owner, who can do something about it), the
 // meter to pick or the value to type, the month and another read.
 func (b *Bot) manualCard(lang domain.Language, user *domain.User, s *domain.HomeSettings, p *domain.Photo) (string, *models.InlineKeyboardMarkup) {
+	if p.AsReceipt {
+		return b.receiptUnread(lang, user, s, p)
+	}
 	lines := []string{b.t(lang, "finance.photo_manual")}
 	readers := b.photoReaders(s, nil)
 	for _, f := range p.Failures {
@@ -1200,6 +1207,26 @@ func (b *Bot) manualCard(lang domain.Language, user *domain.User, s *domain.Home
 		lines = append(lines, b.t(lang, "finance.photo_receipt_hint"))
 	}
 	rows = append(rows, b.photoMoreRows(lang, user, s, p)...)
+	return strings.Join(lines, "\n"), keyboard(rows...)
+}
+
+// receiptUnread is the card of a photo sent as a receipt that nobody could
+// read: there is no meter to pick and no value to type, only why (for the
+// owner), another read and the bill dialogue.
+func (b *Bot) receiptUnread(lang domain.Language, user *domain.User, s *domain.HomeSettings, p *domain.Photo) (string, *models.InlineKeyboardMarkup) {
+	lines := []string{b.t(lang, "finance.receipt_unread")}
+	switch notes := b.failureNotes(lang, user, p); {
+	case notes != "":
+		lines = append(lines, notes)
+	case len(b.photoReaders(s, nil)) == 0:
+		lines = append(lines, b.t(lang, "finance.photo_no_readers"))
+	}
+	lines = append(lines, b.t(lang, "finance.pdf_manual_hint"))
+	var rows [][]models.InlineKeyboardButton
+	if again, ok := b.rereadButton(lang, s, p); ok {
+		rows = append(rows, row(again))
+	}
+	rows = append(rows, row(btn(b.t(lang, "finance.btn_photo_delete"), cbPhoto+"del:"+strconv.FormatInt(p.ID, 10))))
 	return strings.Join(lines, "\n"), keyboard(rows...)
 }
 
@@ -1640,7 +1667,7 @@ func (b *Bot) startPhotoValue(ctx context.Context, c *call, p *domain.Photo) {
 	data := map[string]any{keyPhoto: p.ID}
 	if sess != nil {
 		switch sess.State {
-		case fsm.StateIdle:
+		case fsm.StateIdle, stBillReceipt:
 		case stMeterPick, stMeterValue:
 			data[keyReturnPeriod] = b.sessionPeriod(c, sess).String()
 			data[keyReturnSubmit] = sess.Bool(keyAutoSubmit)

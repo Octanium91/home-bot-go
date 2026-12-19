@@ -29,14 +29,21 @@ func TestPhotos(t *testing.T) {
 	second := &domain.Photo{UserID: u.ID, ChatID: 1, FileID: "f2", Period: p, Purpose: domain.PhotoMeter,
 		Meter: domain.MeterGas, MeterChosen: true}
 	mustNoErr(t, "create second", photos.Create(ctx, second))
-	mustNoErr(t, "create other", photos.Create(ctx, &domain.Photo{UserID: other.ID, ChatID: 2, FileID: "f3", Period: p}))
+	// A photo sent as the receipt of a utilities payment keeps that, and
+	// the month chosen for the bill.
+	sent := &domain.Photo{UserID: other.ID, ChatID: 2, FileID: "f3", Period: p, AsReceipt: true, BillPeriod: p.Prev()}
+	mustNoErr(t, "create other", photos.Create(ctx, sent))
+	if asSent, err := photos.Get(ctx, other.ID, sent.ID); err != nil || !asSent.AsReceipt || asSent.BillPeriod != p.Prev() {
+		t.Errorf("a photo sent as a receipt = %+v, %v", asSent, err)
+	}
 
 	_, err := photos.Get(ctx, other.ID, first.ID)
 	mustErrIs(t, "someone else's photo", err, domain.ErrNotFound)
 	got, err := photos.Get(ctx, u.ID, first.ID)
 	mustNoErr(t, "get", err)
 	if got.FileUniqueID != "u1" || got.Caption != "kitchen" || got.Period != p || got.Image != nil || got.Value != nil ||
-		len(got.Readers) != 0 || got.ReadingID != 0 || got.Receipt != nil || got.GroupID != "" || got.LeadID != 0 || !got.RetryAt.IsZero() {
+		len(got.Readers) != 0 || got.ReadingID != 0 || got.Receipt != nil || got.GroupID != "" || got.LeadID != 0 || !got.RetryAt.IsZero() ||
+		got.AsReceipt || !got.BillPeriod.IsZero() {
 		t.Errorf("get (the image is loaded on its own) = %+v", got)
 	}
 	img, err := photos.Image(ctx, first.ID)

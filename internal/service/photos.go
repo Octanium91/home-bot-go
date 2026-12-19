@@ -208,6 +208,9 @@ func (s *Photos) RecordRead(ctx context.Context, p *domain.Photo, elapsed time.D
 	if p.Value != nil {
 		details["value"] = *p.Value
 	}
+	if p.AsReceipt {
+		details["as_receipt"] = true
+	}
 	if r := p.Receipt; r != nil {
 		details["amount"], details["currency"] = r.Amount, string(r.Currency)
 		if len(r.Items) > 0 {

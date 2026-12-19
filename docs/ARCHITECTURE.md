@@ -95,7 +95,7 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 | `dialog_states` | persisted FSM session (`state`, `data JSONB`) — the "onboarding params" while the wizard runs |
 | `payments` | rent payments and utility bills; `period` = first day of covered month; `created_by` who recorded it |
 | `meter_readings` | one row per meter per period; `submitted_at` set on confirmation (`submitted_by` who confirmed); `created_by` who recorded it |
-| `photos` | every photo sent to the bot with its downloaded copy, the queue of the background reader (`status`, `retry_at`, `attempts`), the value or the receipt (`receipt JSONB`) read and by whom, whether its card still has to reach the user (`card_pending`), its album (`group_id`, `lead_id`: the photo whose card carries the album's receipt), the reading recorded from it, when its card waiting for a check was last brought back (`nudged_at`, `nudges`, migration 00012) (§6); the copy goes once the photo is recorded, and with the journal after `history_months` |
+| `photos` | every photo sent to the bot with its downloaded copy, the queue of the background reader (`status`, `retry_at`, `attempts`), the value or the receipt (`receipt JSONB`) read and by whom, whether its card still has to reach the user (`card_pending`), its album (`group_id`, `lead_id`: the photo whose card carries the album's receipt), the reading recorded from it, when its card waiting for a check was last brought back (`nudged_at`, `nudges`, migration 00012), what its sender said it is before sending it (`as_receipt`: the receipt of a utilities payment; `bill_period`: the month chosen for that bill, NULL for none; migration 00032, §6.2) (§6); the copy goes once the photo is recorded, and with the journal after `history_months` |
 | `receipt_templates` | the layouts of PDF receipts a home has learned (§6.1, migration 00029): `name` (the issuer), `signature` (the hash of its labels in order, unique per home), `spec` (JSONB: a `pdfreceipt.Template`, data and no code), the `model` that described it, `created_by`, `hits` and `last_used_at` |
 | `receipt_services` | the utility of a service named on receipts, per home (§6.1): `service` (the name folded), `category`, `source` (`user`: set on a card; `model`: a model's answer, never over a person's) |
 | `reminder_log` | idempotency ledger `(user, kind, period, stage)` for the scheduler |
@@ -221,7 +221,10 @@ Other dialogues reuse the same machine: `meter_input_*`, `bill_*`,
 `settings_inv_*`. A photo sent in a dialogue other than the meter one is
 stored like any other (§6) and the dialogue goes on; a card button that
 would start a dialogue does not replace one in progress (the value prompt of
-a photo gives way, and the meter dialogue it interrupts goes on afterwards).
+a photo gives way, and the meter dialogue it interrupts goes on afterwards;
+the wait for the files of a receipt, `bill_receipt`, gives way too). The
+photos and the PDF files sent in `bill_receipt` are the receipt it waits
+for (§6.2).
 
 ## 4. Inverter monitoring
 
@@ -476,6 +479,8 @@ missed while it was down), it evaluates:
   payment of the period exists and the home did not put the period aside.
   Buttons: "Paid, record it" (`util:paid:<YYYY-MM>`: the bill dialogue with
   the utilities category and the period chosen, source `reminder`),
+  "Upload receipt" (`util:receipt:<YYYY-MM>`: the receipts of that payment
+  are sent next and read for the period of the reminder, §6.2),
   "Later" (`util:later:<YYYY-MM>`: drops the keyboard, its toast tells in
   how many days it comes again) and "Not this month"
   (`util:skip:<YYYY-MM>`: the `skip` stage in `reminder_log` for the home,
@@ -581,7 +586,9 @@ happens: the Telegram file id, the user's message and the bot's progress
 message (a reply to the photo), the purpose (`auto`: meter or receipt, the
 reader tells; `meter`: sent in the meter dialogue, with its meter when the
 dialogue asked for one; `document`: a PDF file, §6.1) and the month (the
-current one; the dialogue's month in `/meters`). Images sent as files count
+current one; the dialogue's month in `/meters`). A photo or a file sent
+after "Upload receipt" also keeps that it is a receipt and the month of its
+bill (§6.2). Images sent as files count
 as photos (JPEG, PNG, WebP; other formats are refused with a hint). A meter reading and a receipt
 always wait for the user's check.
 
@@ -821,6 +828,63 @@ first receipt of a bank therefore asks a model once; nothing is read until
 a layout has been learned. The
 questions to a model are logged with the assistant's (`assistant_requests`,
 "[receipt] layout" / "[receipt] services", with their tokens).
+
+**Which sum is which.** The instructions of step 4 name the three sums of a
+page: the total is what the payer was charged in all, the commission
+included; the amount is the payment itself, without the commission; the
+fee is the commission. A page that prints the amount sent and a separate
+commission, and no sum of the two, has an amount and a fee and no total (an
+amount printed next to a commission is never the total), and what the model
+gives as paid is then their sum. The template adds or subtracts
+accordingly (`Template.payment`), and it is kept only when it reads the
+very sum the model gave as paid: a description that names the amount as
+the total while giving their sum as paid, or names it right and leaves the
+commission out of what was paid, contradicts itself and is thrown away.
+Go cannot tell more than that from the page alone: a model that takes the
+amount for the total and is consistent about it would be believed, which
+is what the wording of the instructions is there to prevent.
+
+### 6.2 "Upload receipt" (`internal/telegram/receipt_upload.go`)
+
+The person can say what the files are before sending them: "📄 Upload
+receipt" on the `/pay` screen (`pay:receipt`), at the amount step of the
+bill dialogue (`pay:upload`) and under the utilities reminder
+(`util:receipt:<YYYY-MM>`). The bot asks for the receipt ("PDF files from
+the bank or photos, several at once is fine") and waits in `bill_receipt`:
+every photo and PDF file sent there is stored as the receipt of a utilities
+payment (`photos.as_receipt`), for the month of the reminder or the one
+picked at the amount step (`photos.bill_period`; none chosen: the month
+before the payment date, as for any receipt). Once a file came the prompt
+keeps one button, "That is all" (`pay:done`); before that "Back" leads to
+the amount of the bill (to the `/pay` screen when the button was pressed
+there) and Cancel ends it. The wait also ends by itself: a file that comes
+more than 30 minutes after the button (after the latest file) is an
+ordinary one again. A card button that starts a dialogue (editing the
+receipt just read) takes the place of the wait.
+
+Since the bot knows what it was sent, nothing has to guess:
+
+* a PDF file is not checked for looking like a receipt (step 3 of §6.1 is
+  left out), and the model that describes an unknown layout gets other
+  instructions (`pdfreceipt.LearnSystemKnown`): it is told that the page is
+  the receipt of a payment for home utilities and is not asked whether it
+  is one. An answer that says it is none is as invalid as any other that
+  makes no sense (`Draft.KnownTemplate`; `receipt_template_discarded`, the
+  file is not read), never "not a utility receipt". The layout learned is
+  the home's like any other: later files of the kind need neither the
+  button nor a model;
+* a photo is read with `ocr.Request.Receipt`: the reader is told that it is
+  a receipt (and nothing about meters), and what it answers is taken as a
+  receipt whatever it calls it; an answer with no amount is no answer. A
+  photo nobody could read says so and points at `/pay`: it never asks for a
+  meter or a value;
+* the month chosen wins over the one worked out from the payment date or
+  printed on the receipt (`sentAs`).
+
+Everything else is as for any receipt: the files sent together are one
+bill, the date checks, the card that waits for a check, the bill recorded
+already and 🔄 Replace. The journal entry `photo_read` carries
+`as_receipt` for such a photo.
 
 ## 7. Constructor contract (what `internal/app` calls)
 
@@ -1092,8 +1156,10 @@ The detailed card of one inverter (`monitor.FormatStatus`) stays behind the
 Status button of the alerts (`inv:status:<id>`) and in the inverter menu.
 
 **Recording a payment.** `/pay` is one screen: the rent of the upcoming
-month (a rented home), all the utilities as one sum (category `utilities`)
-and a button per utility (`pay:bill:<category>`). A bill needs its amount
+month (a rented home), all the utilities as one sum (category `utilities`),
+"📄 Upload receipt" (`pay:receipt`; the amount step of a bill has it too,
+`pay:upload`: the bill is then read from the bank's receipt and not typed,
+§6.2) and a button per utility (`pay:bill:<category>`). A bill needs its amount
 only (a currency may be typed with it: "20$", "50 €", "100 грн"): it is
 recorded at once, paid today, for the month before the current one and in
 the household currency unless the amount step picks the month (`pay:per:`)

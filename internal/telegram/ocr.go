@@ -487,15 +487,16 @@ func (b *Bot) editReceipt(ctx context.Context, c *call, p *domain.Photo) {
 }
 
 // dialogueGivesWay reports whether a card button may start a dialogue: the
-// user is idle, or answering the value prompt of a photo (which gives way).
-// Any other dialogue is not replaced: the user is asked to finish it first.
+// user is idle, answering the value prompt of a photo or waited on for more
+// files of a receipt (both give way). Any other dialogue is not replaced:
+// the user is asked to finish it first.
 func (b *Bot) dialogueGivesWay(ctx context.Context, c *call) bool {
 	sess, err := b.fsm.Current(ctx, c.actor.ID)
 	if err != nil {
 		b.reportError(ctx, c, err)
 		return false
 	}
-	if sess == nil || sess.State == fsm.StateIdle || sess.State == stPhotoValue {
+	if sess == nil || sess.State == fsm.StateIdle || sess.State == stPhotoValue || sess.State == stBillReceipt {
 		return true
 	}
 	b.dialogueBusy(ctx, c)

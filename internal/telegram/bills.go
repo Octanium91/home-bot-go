@@ -21,7 +21,9 @@ import (
 //	bill_category  callback pay:cat:<category>          -> bill_amount
 //	bill_amount    text amount                           -> bill_date
 //	               (pay:per:<YYYY-MM> switches the month,
-//	               pay:cur:<code> the currency)
+//	               pay:cur:<code> the currency; pay:upload waits for the
+//	               receipt of the bank instead: bill_receipt,
+//	               receipt_upload.go)
 //	bill_date      callback pay:date:today or text date  -> bill_note
 //	               (-> bill_period when the date moves the bill to another
 //	               month than the amount step showed)
@@ -106,7 +108,12 @@ func (b *Bot) billAmountPrompt(c *call, s *fsm.Session) (string, *models.InlineK
 			currencies = append(currencies, btn(b.t(lang, "finance.btn_bill_currency", map[string]any{"Currency": string(other)}), cbPay+"cur:"+string(other)))
 		}
 	}
-	rows = append(rows, periods, currencies, b.cancelRow(lang, cbPay+"cancel"))
+	rows = append(rows, periods, currencies)
+	if !s.Bool(keyBillPrefilled) {
+		// The receipt of the bank says the amount itself (receipt_upload.go).
+		rows = append(rows, row(btn(b.t(lang, "finance.btn_upload_receipt"), cbPay+"upload")))
+	}
+	rows = append(rows, b.cancelRow(lang, cbPay+"cancel"))
 	return text, keyboard(rows...)
 }
 
@@ -280,6 +287,8 @@ func (b *Bot) stBillAmount(ctx context.Context, c *call, s *fsm.Session, ev fsm.
 		s.Set(keyBillPeriod, p.String())
 		s.Set(keyBillPeriodSet, true)
 		return b.billAmountAgain(ctx, c, s, b.periodName(c.lang, p))
+	case ev.Kind == fsm.EventCallback && ev.Data == cbPay+"upload" && !s.Bool(keyBillPrefilled):
+		return b.billToReceipt(ctx, c, s)
 	case keepPressed(s, ev):
 		amount = s.Int64(keyBillAmount)
 	case ev.Kind == fsm.EventText:
@@ -467,6 +476,7 @@ func (b *Bot) registerBillStates() {
 	b.fsm.Register(stBillDuplicate, b.withCall(b.stBillDuplicate))
 	b.fsm.Register(stBillFixDate, b.withCall(b.stBillFixText))
 	b.fsm.Register(stBillFixNote, b.withCall(b.stBillFixText))
+	b.fsm.Register(stBillReceipt, b.withCall(b.stBillReceipt))
 	b.registerRentAmountState()
 }
 

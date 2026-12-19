@@ -106,6 +106,15 @@ type Photo struct {
 	// SentBy is the user who sent the photo (its card is in their chat);
 	// UserID is the home it belongs to.
 	SentBy int64
+	// AsReceipt tells that the sender said what the photo (the file) is
+	// before sending it: the receipt of a utilities payment ("Upload
+	// receipt" of the bill dialogue and of the utilities reminder). Nothing
+	// then checks whether it is one, and it is never read as a meter.
+	// BillPeriod is the month that payment is for when the sender had
+	// chosen one (zero: the month before the payment date, as for any
+	// receipt).
+	AsReceipt  bool
+	BillPeriod Period
 	// NudgedAt is when the card, waiting for its check, was last brought
 	// back to the person (zero: never); Nudges how many times.
 	NudgedAt  time.Time
@@ -164,5 +173,5 @@ type ReceiptItem struct {
 // the meter dialogue, or its meter chosen by the user. A meter only a reader
 // recognised does not count: a second reader may still find a receipt.
 func (p *Photo) MeterPhoto() bool {
-	return p.Purpose == PhotoMeter || p.MeterChosen
+	return !p.AsReceipt && (p.Purpose == PhotoMeter || p.MeterChosen)
 }

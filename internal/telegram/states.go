@@ -113,8 +113,10 @@ type stateHandler func(ctx context.Context, c *call, s *fsm.Session, ev fsm.Even
 var errNoCall = errors.New("telegram: fsm event without call context")
 
 // photoStates are the dialogue states that take photos themselves: the
-// meter dialogue stores them as its meter photos (meters.go).
-var photoStates = map[fsm.State]bool{stMeterPick: true, stMeterValue: true}
+// meter dialogue stores them as its meter photos (meters.go), the wait for
+// a receipt as the receipt it was said to be, PDF files included
+// (receipt_upload.go).
+var photoStates = map[fsm.State]bool{stMeterPick: true, stMeterValue: true, stBillReceipt: true}
 
 // statePerm is what a dialogue state needs: the finance dialogues record,
 // the settings, the inverter steps (the wizard, /rescan) and the reset
@@ -153,7 +155,7 @@ func (b *Bot) withCall(h stateHandler) fsm.Handler {
 		}
 		// A PDF is a bill whatever the dialogue (no meter photo of the
 		// meter dialogue).
-		if ev.Kind == fsm.EventPhoto && c.actor.Onboarded && (!photoStates[s.State] || c.in.pdf) {
+		if ev.Kind == fsm.EventPhoto && c.actor.Onboarded && (!photoStates[s.State] || (c.in.pdf && s.State != stBillReceipt)) {
 			b.handlePhoto(ctx, c)
 			return s.State, nil
 		}

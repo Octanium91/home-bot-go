@@ -417,10 +417,13 @@ const (
 	CBMeterSubmit = "meter:submit:"
 	// CBUtilPaid + "YYYY-MM": record the utilities of the period from their
 	// reminder; CBUtilLater: the reminder comes again in a few days;
-	// CBUtilSkip: no more reminders for the period.
-	CBUtilPaid  = "util:paid:"
-	CBUtilLater = "util:later:"
-	CBUtilSkip  = "util:skip:"
+	// CBUtilSkip: no more reminders for the period; CBUtilReceipt: the
+	// receipts of the payment of the period are sent next (PDF files of the
+	// bank, photos).
+	CBUtilPaid    = "util:paid:"
+	CBUtilLater   = "util:later:"
+	CBUtilSkip    = "util:skip:"
+	CBUtilReceipt = "util:receipt:"
 	// CBPlanDone + "<id>:<YYYY-MM-DD>": a plan's reminder is done for that day.
 	CBPlanDone = "plan:done:"
 	// CBPlanSnooze + "<id>:<minutes>": remind of the plan again later.

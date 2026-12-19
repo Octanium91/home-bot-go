@@ -34,7 +34,10 @@ import (
 //  3. any other file has to look like a payment receipt, which Go checks
 //     (pdfreceipt.LooksLikeReceipt: a date, an amount, words about
 //     paying): a brochure or a contract is told so at once, no model is
-//     asked and nothing is recorded;
+//     asked and nothing is recorded. A file sent with "Upload receipt"
+//     (receipt_upload.go, domain.Photo.AsReceipt) is a receipt because its
+//     sender said so: it is not checked, and the model of step 4 is told
+//     what it is instead of being asked;
 //  4. a layout nobody knows is described by a model once (the numbered
 //     pieces of its first page go out, never the file). The model also
 //     says whether the page is a receipt of a utility payment: when it is
@@ -160,7 +163,7 @@ func (b *Bot) readDocuments(ctx context.Context, user *domain.User, settings *do
 		for _, d := range docs {
 			payments = append(payments, d.payments...)
 		}
-		if rc := b.paymentsReceipt(user, settings, payments); rc != nil {
+		if rc := sentAs(b.paymentsReceipt(user, settings, payments), ps...); rc != nil {
 			b.finishAlbum(ctx, user, settings, lang, ps, pdfResult(docs[0].layout), rc, nil, start)
 			return false
 		}
@@ -168,7 +171,7 @@ func (b *Bot) readDocuments(ctx context.Context, user *domain.User, settings *do
 	for _, d := range docs {
 		var rc *domain.Receipt
 		if d.payments != nil {
-			if rc = b.paymentsReceipt(user, settings, d.payments); rc == nil {
+			if rc = sentAs(b.paymentsReceipt(user, settings, d.payments), d.p); rc == nil {
 				d.failures = []string{readerPDF + ":unknown"}
 			}
 		}
@@ -221,7 +224,8 @@ func pdfPages(data []byte) (pages []pdfreceipt.Page, failures []string) {
 
 // readLayout reads the pages of d by a layout the home has learned, or by
 // one a model describes now. A file with no layout of the home that does
-// not look like a payment receipt is not shown to a model at all.
+// not look like a payment receipt is not shown to a model at all, unless
+// its sender said that it is one.
 func (b *Bot) readLayout(ctx context.Context, user *domain.User, settings *domain.HomeSettings, know *receiptKnowledge, d *document) {
 	for _, k := range know.templates {
 		if !k.tpl.Match(d.pages) {
@@ -248,7 +252,8 @@ func (b *Bot) readLayout(ctx context.Context, user *domain.User, settings *domai
 		})
 		return
 	}
-	if !pdfreceipt.LooksLikeReceipt(d.pages) {
+	// A file sent as a receipt ("Upload receipt") is one: nothing to check.
+	if !d.p.AsReceipt && !pdfreceipt.LooksLikeReceipt(d.pages) {
 		d.failures = []string{readerPDF + ":not_receipt"}
 		return
 	}
@@ -330,8 +335,14 @@ func (b *Bot) learnLayout(ctx context.Context, user *domain.User, settings *doma
 	if b.deps.Repos.Receipts == nil || len(chatters) == 0 || know.learnFailed {
 		return
 	}
+	// The model is told what the sender said about the file, and then not
+	// asked whether it is a receipt.
+	known, system := d.p.AsReceipt, pdfreceipt.LearnSystem
+	if known {
+		system = pdfreceipt.LearnSystemKnown
+	}
 	for _, model := range chatters {
-		answer, name, err := b.askModel(ctx, user, d.p, model, "layout", pdfreceipt.LearnSystem, pdfreceipt.LearnText(d.pages[0]))
+		answer, name, err := b.askModel(ctx, user, d.p, model, "layout", system, pdfreceipt.LearnText(d.pages[0]))
 		if ctx.Err() != nil {
 			return
 		}
@@ -344,7 +355,7 @@ func (b *Bot) learnLayout(ctx context.Context, user *domain.User, settings *doma
 			d.failures = append(d.failures, model.Name()+":"+reason)
 			continue
 		}
-		tpl, payments, err := learnedLayout(answer, d.pages)
+		tpl, payments, err := learnedLayout(answer, d.pages, known)
 		if errors.Is(err, pdfreceipt.ErrNotUtility) {
 			b.log.Info("telegram: a file is no utility payment receipt", "photo", d.p.ID, "model", model.Name())
 			b.journalTemplate(ctx, user.ID, domain.EntryReceiptTemplateDiscarded, map[string]any{
@@ -386,13 +397,19 @@ func (b *Bot) learnLayout(ctx context.Context, user *domain.User, settings *doma
 // learnedLayout makes a template out of a model's answer and tries it on
 // the very pages it was made for: it has to read every one of them, the
 // first to the amount the model read itself. ErrNotUtility when the model
-// says the page is no receipt of a utility payment.
-func learnedLayout(answer string, pages []pdfreceipt.Page) (*pdfreceipt.Template, []pdfreceipt.Payment, error) {
+// says the page is no receipt of a utility payment; of a file sent as one
+// (known) the model is not asked that, and such an answer is as invalid as
+// any other that makes no sense.
+func learnedLayout(answer string, pages []pdfreceipt.Page, known bool) (*pdfreceipt.Template, []pdfreceipt.Payment, error) {
 	draft, err := pdfreceipt.ParseDraft(answer)
 	if err != nil {
 		return nil, nil, err
 	}
-	tpl, err := draft.Template(pages[0])
+	template := draft.Template
+	if known {
+		template = draft.KnownTemplate
+	}
+	tpl, err := template(pages[0])
 	if err != nil {
 		return nil, nil, err
 	}

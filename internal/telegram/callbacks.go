@@ -94,6 +94,7 @@ func (b *Bot) registerCallbacks() {
 	b.callbacks.add(domain.CBUtilPaid, b.cbUtilPaid, permRecord, false)
 	b.callbacks.add(domain.CBUtilLater, b.cbUtilLater, permRecord, false)
 	b.callbacks.add(domain.CBUtilSkip, b.cbUtilSkip, permRecord, false)
+	b.callbacks.add(domain.CBUtilReceipt, b.cbUtilReceipt, permRecord, false)
 	b.callbacks.add(domain.CBPlanDone, b.cbPlanDone, permAll, false)
 	b.callbacks.add(domain.CBPlanSnooze, b.cbPlanSnooze, permAll, false)
 

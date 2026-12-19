@@ -1,5 +1,23 @@
 [
   {
+    "id": 46,
+    "date": "2026-12-19",
+    "lines": {
+      "en": [
+        "📄 Upload receipt: a new button in /pay (on the first screen and next to the amount) and under the utilities reminder. Press it and send the bank's PDF files or photos, several at once is fine: the bot then knows these are receipts of a utilities payment, and for which month, so it no longer has to guess.",
+        "🧾 A receipt that prints the amount and a separate bank commission is now learned with the commission added to what was paid, not taken out of it."
+      ],
+      "uk": [
+        "📄 Завантажити квитанцію: нова кнопка в /pay (на першому екрані й біля суми) та під нагадуванням про комунальні. Натисніть її й надішліть PDF-файли з банку або фото, можна кілька одразу: бот знає, що це квитанції про оплату комунальних і за який місяць, тож йому більше не треба вгадувати.",
+        "🧾 Квитанція, де надруковано суму й окремо комісію банку, тепер вивчається так, що комісія додається до сплаченого, а не віднімається від нього."
+      ],
+      "ru": [
+        "📄 Загрузить квитанцию: новая кнопка в /pay (на первом экране и рядом с суммой) и под напоминанием о коммунальных. Нажмите её и отправьте PDF-файлы из банка или фото, можно несколько сразу: бот знает, что это квитанции об оплате коммунальных и за какой месяц, так что ему больше не нужно угадывать.",
+        "🧾 Квитанция, где напечатаны сумма и отдельно комиссия банка, теперь изучается так, что комиссия прибавляется к оплаченному, а не вычитается из него."
+      ]
+    }
+  },
+  {
     "id": 45,
     "date": "2026-12-19",
     "lines": {

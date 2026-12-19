@@ -125,6 +125,8 @@ type docChat struct {
 	err              error
 	asked            []string
 	sent             []string
+	// systems are the instructions of the questions, in their order.
+	systems []string
 }
 
 func (f *docChat) Name() string  { return ocr.ReaderGemini }
@@ -138,6 +140,7 @@ func (f *docChat) Chat(_ context.Context, msgs []llm.Message, _ []llm.Tool, _ ll
 	}
 	f.asked = append(f.asked, what)
 	f.sent = append(f.sent, msgs[len(msgs)-1].Content)
+	f.systems = append(f.systems, msgs[0].Content)
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -267,7 +270,7 @@ func newKnowingBot(t *testing.T) *docBot {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tpl, _, err := learnedLayout(otherLayout("110"), pages)
+	tpl, _, err := learnedLayout(otherLayout("110"), pages, false)
 	if err != nil {
 		t.Fatal(err)
 	}

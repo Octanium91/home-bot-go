@@ -21,15 +21,16 @@ type Photos struct {
 const photoColumns = `id, user_id, chat_id, message_id, reply_id, file_id, file_unique_id, caption, group_id,
        purpose, period, status, meter_type, meter_chosen, value, kind, read_by, model, confidence,
        readers, tried, failures, receipt, attempts, retry_at, card_pending, reading_id, lead_id,
-       COALESCE(sent_by, 0), nudged_at, nudges, created_at, updated_at`
+       COALESCE(sent_by, 0), nudged_at, nudges, as_receipt, bill_period, created_at, updated_at`
 
 const (
 	sqlPhotoInsert = `
 INSERT INTO photos (user_id, chat_id, message_id, reply_id, file_id, file_unique_id, image, caption, group_id,
                     purpose, period, status, meter_type, meter_chosen, value, kind, read_by, model, confidence,
-                    readers, tried, failures, receipt, attempts, retry_at, card_pending, reading_id, lead_id, sent_by)
+                    readers, tried, failures, receipt, attempts, retry_at, card_pending, reading_id, lead_id, sent_by,
+                    as_receipt, bill_period)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23,
-        $24, $25, $26, $27, $28, $29)
+        $24, $25, $26, $27, $28, $29, $30, $31)
 RETURNING id, created_at, updated_at`
 
 	sqlPhotoGet = `
@@ -110,14 +111,14 @@ func scanPhoto(r rowScanner) (*domain.Photo, error) {
 		period                  time.Time
 		meter                   string
 		readingID, leadID       *int64
-		retryAt, nudgedAt       *time.Time
+		retryAt, nudgedAt, bill *time.Time
 		receipt                 []byte
 		readers, tried, failure []string
 	)
 	err := r.Scan(&p.ID, &p.UserID, &p.ChatID, &p.MessageID, &p.ReplyID, &p.FileID, &p.FileUniqueID, &p.Caption, &p.GroupID,
 		&p.Purpose, &period, &p.Status, &meter, &p.MeterChosen, &p.Value, &p.Kind, &p.ReadBy, &p.Model, &p.Confidence,
 		&readers, &tried, &failure, &receipt, &p.Attempts, &retryAt, &p.CardPending, &readingID, &leadID,
-		&p.SentBy, &nudgedAt, &p.Nudges, &p.CreatedAt, &p.UpdatedAt)
+		&p.SentBy, &nudgedAt, &p.Nudges, &p.AsReceipt, &bill, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -135,6 +136,9 @@ func scanPhoto(r rowScanner) (*domain.Photo, error) {
 	}
 	if nudgedAt != nil {
 		p.NudgedAt = *nudgedAt
+	}
+	if bill != nil {
+		p.BillPeriod = domain.PeriodOf(*bill)
 	}
 	if len(receipt) > 0 && string(receipt) != "null" {
 		p.Receipt = new(domain.Receipt)
@@ -155,6 +159,16 @@ func receiptJSON(p *domain.Photo) ([]byte, error) {
 		return nil, fmt.Errorf("encode the receipt of photo %d: %w", p.ID, err)
 	}
 	return data, nil
+}
+
+// billPeriod is the month the sender chose for the bill of a receipt (NULL
+// when none was chosen).
+func billPeriod(p *domain.Photo) *time.Time {
+	if p.BillPeriod.IsZero() {
+		return nil
+	}
+	t := p.BillPeriod.Date()
+	return &t
 }
 
 // nullableTime maps the zero time to NULL.
@@ -183,6 +197,7 @@ func (r *Photos) Create(ctx context.Context, p *domain.Photo) error {
 		p.Purpose, p.Period.Date(), p.Status, string(p.Meter), p.MeterChosen, p.Value, p.Kind, p.ReadBy, p.Model, p.Confidence,
 		nonNilStrings(p.Readers), nonNilStrings(p.Tried), nonNilStrings(p.Failures), receipt, p.Attempts,
 		nullableTime(p.RetryAt), p.CardPending, nullableID(p.ReadingID), nullableID(p.LeadID), nullableID(p.SentBy),
+		p.AsReceipt, billPeriod(p),
 	).Scan(&p.ID, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return wrapErr("create photo", err)

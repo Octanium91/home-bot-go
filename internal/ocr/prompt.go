@@ -22,8 +22,8 @@ const (
 )
 
 // Prompt returns the instructions for reading the photo of req: basePrompt
-// plus what is known about the photo (a meter, the meters of the home) and,
-// for an album, how its photos belong together.
+// plus what is known about the photo (a meter, the meters of the home, or
+// that it is a receipt) and, for an album, how its photos belong together.
 func Prompt(req Request) string {
 	var sb strings.Builder
 	sb.WriteString(basePrompt)
@@ -33,6 +33,11 @@ func Prompt(req Request) string {
 			"read them as one receipt: list every service once, even when it shows on two images, "+
 			"take the total printed on any of them and transcribe the key text of all of them. "+
 			"When they show meters instead, answer \"kind\": \"meter\" for the first image.", n)
+	}
+	if req.Receipt {
+		// Nothing about meters: the photo is none.
+		sb.WriteString("\n\nThe user says this is the receipt of a payment for home utilities: answer \"kind\": \"receipt\" and read it as one.")
+		return sb.String()
 	}
 	if req.Meter {
 		sb.WriteString("\n\nThe user says this photo shows a utility meter: answer \"kind\": \"meter\" and read its main register.")

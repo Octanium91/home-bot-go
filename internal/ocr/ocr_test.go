@@ -128,6 +128,29 @@ func TestPrompt(t *testing.T) {
 	}
 }
 
+// TestKnownReceipt: a photo its sender called the receipt of a utilities
+// payment is told so to the reader (nothing about meters) and read as a
+// receipt whatever the reader calls it; one with no amount is not read.
+func TestKnownReceipt(t *testing.T) {
+	p := Prompt(Request{Receipt: true, Meters: []domain.MeterType{domain.MeterGas}})
+	if !strings.Contains(p, basePrompt) || !strings.Contains(p, `receipt of a payment for home utilities: answer "kind": "receipt"`) ||
+		strings.Contains(p, "only these meters") {
+		t.Errorf("prompt of a known receipt ends with %q", p[len(basePrompt):])
+	}
+	req := Request{Images: [][]byte{{1}}, Receipt: true}
+	unsure := &fakeReader{name: ReaderOllama, ext: &Extraction{Kind: KindUnknown, Amount: f(250)}}
+	res := ReadChain(context.Background(), []Reader{unsure}, req)
+	if res.Extraction == nil || !res.Extraction.IsReceipt() || !unsure.got.Receipt {
+		t.Errorf("a known receipt called unknown: %+v", res)
+	}
+	meter := &fakeReader{name: ReaderOllama, ext: &Extraction{Kind: KindMeter, Reading: f(42)}}
+	paid := &fakeReader{name: ReaderGemini, ext: &Extraction{Kind: KindReceipt, Amount: f(100)}}
+	res = ReadChain(context.Background(), []Reader{meter, paid}, req)
+	if res.Reader != ReaderGemini || len(res.Failures) != 1 || !errors.Is(res.Failures[0].Err, ErrNothingRead) {
+		t.Errorf("a meter reading is no answer about a known receipt: %+v", res)
+	}
+}
+
 func TestRequestHasImages(t *testing.T) {
 	for _, tc := range []struct {
 		images [][]byte

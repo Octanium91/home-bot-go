@@ -67,7 +67,8 @@ func TestUtilityReminders(t *testing.T) {
 	if len(got) != 1 || got[0].Text != "🧾 The utilities for November 2026: they are usually paid around Dec 12, 2026. Paid already?" {
 		t.Fatalf("on the day: %+v", got)
 	}
-	if b := got[0].Buttons; len(b) != 2 || b[0][0].Data != domain.CBUtilPaid+"2026-11" || b[1][1].Data != domain.CBUtilSkip+"2026-11" {
+	if b := got[0].Buttons; len(b) != 3 || b[0][0].Data != domain.CBUtilPaid+"2026-11" || b[1][0].Data != domain.CBUtilReceipt+"2026-11" ||
+		b[1][0].Text != "📄 Upload receipt" || b[2][1].Data != domain.CBUtilSkip+"2026-11" {
 		t.Errorf("buttons = %+v", b)
 	}
 	for _, d := range []int{12, 13, 14} {

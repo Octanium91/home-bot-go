@@ -21,7 +21,9 @@ import (
 //   - meter:submit:<period> marks the readings of the period as submitted;
 //   - util:paid:<period>    records the utilities of the period (bills.go);
 //   - util:later:<period>   dismisses the reminder until it comes again;
-//   - util:skip:<period>    no more reminders of the period.
+//   - util:skip:<period>    no more reminders of the period;
+//   - util:receipt:<period> the receipt of the payment is sent next
+//     (receipt_upload.go).
 //
 // The "meter:submit:" button is reused by the meter summary and the /pay
 // rent status records the rent through the same recordRentPaid (with its

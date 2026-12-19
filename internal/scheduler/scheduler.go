@@ -335,6 +335,7 @@ func (s *Scheduler) remindUtilities(ctx context.Context, u *domain.User, to []*d
 		data := map[string]any{"Period": s.periodName(lang, p), "DueDate": s.formatDate(lang, due)}
 		buttons := [][]domain.InlineButton{
 			{{Text: s.tr.T(lang, "notify.btn_util_paid"), Data: domain.CBUtilPaid + p.String()}},
+			{{Text: s.tr.T(lang, "notify.btn_util_receipt"), Data: domain.CBUtilReceipt + p.String()}},
 			{
 				{Text: s.tr.T(lang, "notify.btn_util_later"), Data: domain.CBUtilLater + p.String()},
 				{Text: s.tr.T(lang, "notify.btn_util_skip"), Data: domain.CBUtilSkip + p.String()},

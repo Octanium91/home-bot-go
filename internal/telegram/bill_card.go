@@ -71,7 +71,8 @@ func (b *Bot) payScreen(ctx context.Context, c *call) (string, *models.InlineKey
 		}
 		rows = append(rows, row(btn(label, cbPay+"rent")))
 	}
-	rows = append(rows, row(btn(b.t(lang, "finance.btn_pay_total"), cbPay+"total")))
+	rows = append(rows, row(btn(b.t(lang, "finance.btn_pay_total"), cbPay+"total")),
+		row(btn(b.t(lang, "finance.btn_upload_receipt"), cbPay+"receipt")))
 	var cur []models.InlineKeyboardButton
 	for _, cat := range payCategories {
 		cur = append(cur, btn(b.categoryName(lang, string(cat)), cbPay+"bill:"+string(cat)))
