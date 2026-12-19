@@ -1,24 +1,54 @@
 [
   {
+    "id": 52,
+    "date": "2026-12-19",
+    "lines": {
+      "en": [
+        "🧭 The menu is tidied up: five sections at the bottom, 🏠 Home, 📝 Lists, 💸 Bills, ⚙️ Settings and ❓ Help. The buttons of your old keyboard keep working until the new one arrives.",
+        "💸 Bills is everything about money in one place: what is due, 💸 Record payment, 🔢 Enter readings, 📄 a receipt to upload and 📊 Reports. /pay, /meters and /report work as before.",
+        "🏠 Home opens the rest of the home: ⚡ Power shows the inverter in detail (a home with several asks which one), 📡 Devices is one tap away.",
+        "⚙️ Settings no longer has 🧰 More. First what is your own (🔔 Alerts and digests, the language), then the home by area: 💰 Rent and meters, ☀️ Inverters, 🤖 AI, 👥 People, 📍 Home (address, time zone, history) and 🛠 System.",
+        "🔑 The Google key and the address of the home server are asked for in one place: ⚙️ Settings → 🤖 AI → 🔑 Keys and servers. The photos, the assistant, the voice and the digests share them.",
+        "◀️ Every screen has Back to where you came from, and the first screen of a section has ✖️ Close. With the assistant on, the input field reminds you that a question may just be typed."
+      ],
+      "uk": [
+        "🧭 Меню впорядковано: п'ять розділів унизу — 🏠 Дім, 📝 Списки, 💸 Рахунки, ⚙️ Налаштування і ❓ Допомога. Кнопки старої клавіатури працюють, доки не прийде нова.",
+        "💸 Рахунки — усе про гроші в одному місці: що треба сплатити, 💸 Записати оплату, 🔢 Ввести показники, 📄 завантажити квитанцію і 📊 Звіти. /pay, /meters і /report працюють як раніше.",
+        "🏠 Дім відкриває решту дому: ⚡ Живлення показує інвертор докладно (якщо їх кілька, бот спитає, який), 📡 Пристрої — за одну кнопку.",
+        "⚙️ У налаштуваннях більше немає 🧰 Додатково. Спершу ваше власне (🔔 Сповіщення і зведення, мова), далі дім за темами: 💰 Оренда і лічильники, ☀️ Інвертори, 🤖 ШІ, 👥 Люди, 📍 Дім (адреса, часовий пояс, історія) і 🛠 Система.",
+        "🔑 Ключ Google і адресу домашнього сервера тепер вводять в одному місці: ⚙️ Налаштування → 🤖 ШІ → 🔑 Ключі й сервери. Ними користуються фото, помічник, голос і зведення.",
+        "◀️ На кожному екрані є «Назад» туди, звідки ви прийшли, а на першому екрані розділу — ✖️ Закрити. Якщо помічник увімкнено, поле вводу нагадує, що питання можна просто написати."
+      ],
+      "ru": [
+        "🧭 Меню приведено в порядок: пять разделов внизу — 🏠 Дом, 📝 Списки, 💸 Счета, ⚙️ Настройки и ❓ Помощь. Кнопки старой клавиатуры работают, пока не придёт новая.",
+        "💸 Счета — всё о деньгах в одном месте: что нужно оплатить, 💸 Записать оплату, 🔢 Ввести показания, 📄 загрузить квитанцию и 📊 Отчёты. /pay, /meters и /report работают как раньше.",
+        "🏠 Дом открывает остальное: ⚡ Питание показывает инвертор подробно (если их несколько, бот спросит, какой), 📡 Устройства — в одной кнопке.",
+        "⚙️ В настройках больше нет 🧰 Дополнительно. Сначала ваше личное (🔔 Оповещения и сводки, язык), затем дом по темам: 💰 Аренда и счётчики, ☀️ Инверторы, 🤖 ИИ, 👥 Люди, 📍 Дом (адрес, часовой пояс, история) и 🛠 Система.",
+        "🔑 Ключ Google и адрес домашнего сервера теперь вводятся в одном месте: ⚙️ Настройки → 🤖 ИИ → 🔑 Ключи и серверы. Ими пользуются фото, помощник, голос и сводки.",
+        "◀️ На каждом экране есть «Назад» туда, откуда вы пришли, а на первом экране раздела — ✖️ Закрыть. Если помощник включён, поле ввода напоминает, что вопрос можно просто написать."
+      ]
+    }
+  },
+  {
     "id": 51,
     "date": "2026-12-19",
     "lines": {
       "en": [
         "💬 The assistant now sees what your message is about: reply to a message (also to its own answer) or forward one, and ask «what is this about?» or «add this to the plans».",
         "🔗 Send a link and ask about it, or send only the link and press 📝 Summarise: the bot opens the page itself and the assistant reads it. Public web pages only, never addresses of your home network; a page drawn by JavaScript cannot be read, and the bot says so.",
-        "🧠 It can remember the conversation, each person their own: ⚙️ Settings → 🧰 More → 🤖 Assistant → 🧠 Memory: off, short (the last 4 questions of 20 minutes; this is how it starts) or lasting (the last 6 of 12 hours, kept over a restart). 🆕 New topic under an answer starts afresh.",
+        "🧠 It can remember the conversation, each person their own: ⚙️ Settings → 🤖 AI → 🤖 Assistant → 💭 Memory: off, short (the last 4 questions of 20 minutes; this is how it starts) or lasting (the last 6 of 12 hours, kept over a restart). 🆕 New topic under an answer starts afresh.",
         "⚙️ On the same screen: 🔗 Opens links (on) and, with Google, 🌐 Google reads what the bot cannot (off; one more paid request a page)."
       ],
       "uk": [
         "💬 Асистент тепер бачить, про що ваше повідомлення: дайте відповідь на повідомлення (і на його власну відповідь) або перешліть його й запитайте «про що це?» чи «додай це до планів».",
         "🔗 Надішліть посилання й запитайте про нього, або лише посилання й натисніть 📝 Стисло переказати: бот сам відкриває сторінку, а асистент її читає. Лише публічні вебсторінки, ніколи не адреси вашої домашньої мережі; сторінку, яку малює JavaScript, прочитати не можна, і бот так і скаже.",
-        "🧠 Він може пам'ятати розмову, у кожного свою: ⚙️ Налаштування → 🧰 Додатково → 🤖 Асистент → 🧠 Пам'ять: вимкнена, коротка (останні 4 питання за 20 хвилин; так він починає) або тривала (останні 6 за 12 годин, переживає перезапуск). 🆕 Нова тема під відповіддю починає спочатку.",
+        "🧠 Він може пам'ятати розмову, у кожного свою: ⚙️ Налаштування → 🤖 ШІ → 🤖 Помічник → 💭 Пам'ять: вимкнена, коротка (останні 4 питання за 20 хвилин; так він починає) або тривала (останні 6 за 12 годин, переживає перезапуск). 🆕 Нова тема під відповіддю починає спочатку.",
         "⚙️ На тому ж екрані: 🔗 Відкриває посилання (увімкнено) і, з Google, 🌐 Google читає те, що бот не зміг (вимкнено; ще один платний запит на сторінку)."
       ],
       "ru": [
         "💬 Ассистент теперь видит, о чём ваше сообщение: ответьте на сообщение (и на его собственный ответ) или перешлите его и спросите «о чём это?» или «добавь это в планы».",
         "🔗 Пришлите ссылку и спросите о ней, или только ссылку и нажмите 📝 Кратко пересказать: бот сам открывает страницу, а ассистент её читает. Только публичные веб-страницы, никогда не адреса вашей домашней сети; страницу, которую рисует JavaScript, прочитать нельзя, и бот так и скажет.",
-        "🧠 Он может помнить разговор, у каждого свой: ⚙️ Настройки → 🧰 Дополнительно → 🤖 Ассистент → 🧠 Память: выключена, короткая (последние 4 вопроса за 20 минут; так он начинает) или долгая (последние 6 за 12 часов, переживает перезапуск). 🆕 Новая тема под ответом начинает заново.",
+        "🧠 Он может помнить разговор, у каждого свой: ⚙️ Настройки → 🤖 ИИ → 🤖 Помощник → 💭 Память: выключена, короткая (последние 4 вопроса за 20 минут; так он начинает) или долгая (последние 6 за 12 часов, переживает перезапуск). 🆕 Новая тема под ответом начинает заново.",
         "⚙️ На том же экране: 🔗 Открывает ссылки (включено) и, с Google, 🌐 Google читает то, что бот не смог (выключено; ещё один платный запрос на страницу)."
       ]
     }

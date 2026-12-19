@@ -93,7 +93,7 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 | `ai_limit_notices` | the owner was told that a limit on the paid requests was reached (§16.2): home, `kind` (`home_day`, `home_month`, `person_day`, `searches_month`) and `period` (the day, or the first day of the month, by the home's local date), so that they are told once; pruned with `ai_usage` (migration 00033) |
 | `assistant_requests` | every question to the assistant (§16): the home and who asked (role, language of the answer), the question, the answer, the status and error, provider, model, `prompt_version`, rounds, tokens, duration, the 👍/👎 `feedback`; pruned with the journal (`history_months`) (migration 00014); a person's last answered questions are the assistant's lasting memory (§16.3, index `assistant_requests_actor`, migration 00034) |
 | `assistant_steps` | the tool calls of a question in order: round, tool, arguments (`JSONB`), the result the model got, rows, whether rows were left out, error, duration |
-| `locations` | city + address (1:1 with user; set in `/settings` → More, the wizard does not ask) |
+| `locations` | city + address (1:1 with user; set in `/settings` → 📍 Home, the wizard does not ask) |
 | `home_settings` | whether the home is rented (`rent_enabled`; an own home has no rent, `rent_currency` stays the household currency) and since when (`rent_since`: months due before are never overdue), rent amount (minor units) / currency / due day / remind-days, `utilities_enabled` (the utilities line of the home status), `utilities_day` / `utilities_repeat_days` (the utilities reminder: 0 is off; again every 2, 3, 5 or 7 days), meter day / remind-days, the meters of the home (`meters`, all five by default; empty: no readings; a day/night electricity meter is `electricity_day` and `electricity_night` in place of `electricity`; `meters_since`: when a home without meters got some), notify hour, history retention (`history_months`, 1..24, default 3), the photo readers (`ocr_ollama_*`, `ocr_gemini_*`: switches, address, models, the Gemini key), the assistant (`assistant_enabled`, `assistant_provider` `ollama`/`gemini`, `assistant_model`, empty: the photo reader's model; migration 00015; what a question may bring, §16.3: `assistant_memory` `off`/`short`/`log`, `assistant_links`: it opens the links people send, `assistant_url_context`: Google may fetch a page the bot could not read; migration 00034, with `short`, on and off for the homes there are), speech recognition (§16: `voice_provider` ``/`local`/`ollama`/`gemini`, empty: off; `voice_local_url`, `voice_local_model`, `voice_ollama_model`, `voice_language` ``: the speaker's / `auto` / a language code, `voice_fallback`: Google may take over; migration 00031, which sets `gemini` for the homes whose assistant was on with a Google key), the limits on the requests to the paid models (`ai_limit_home_day`, `ai_limit_home_month`, `ai_limit_person_day`, `ai_limit_searches_month`: 0, the default, is no limit; §16.2, migration 00033) |
 | `dialog_states` | persisted FSM session (`state`, `data JSONB`) — the "onboarding params" while the wizard runs |
 | `payments` | rent payments and utility bills; `period` = first day of covered month; `created_by` who recorded it |
@@ -155,7 +155,7 @@ with a sealed copy in the volume (`/data/telegram.token`), and the bot
 proper starts: `/start` goes on with `onb_language`, the first visitor
 becoming the superuser.
 
-The token is taken once. ⚙️ Settings → 🧰 More → 🛠 For technicians → 🔑
+The token is taken once. ⚙️ Settings → 🛠 System → 🛠 For technicians → 🔑
 changes it later (the message carrying it is deleted at once, Telegram must
 know it); the panel
 takes another only while Telegram refuses the one stored (`401` at `getMe`
@@ -264,7 +264,7 @@ reads negative.
 
 ### 4.3 Discovery (`internal/inverter/discovery`)
 
-1. Determine target subnets: the networks of ⚙️ Settings → 🧰 More → 🛠 For
+1. Determine target subnets: the networks of ⚙️ Settings → 🛠 System → 🛠 For
    technicians → 🌐 Networks or the container's own IPv4
    networks (private ranges, capped to /24).
 2. UDP broadcast Solarman discovery on 48899 (best effort).
@@ -956,7 +956,7 @@ already and 🔄 Replace. The journal entry `photo_read` carries
 | `ollama` | `New(baseURL, model, timeout) *Client` (an `ocr.Reader`: `Read(ctx, ocr.Request) (*ocr.Extraction, error)`, `Check(ctx) error`) |
 | `gemini` | `New(apiKey, model, timeout) *Client` (an `ocr.Reader`) |
 | `scheduler` | `New(repos, *i18n.Translator, domain.Notifier, *slog.Logger) *Scheduler`; `SetWeather(Weather)`; `SetAdvisor(Advisor)`; `Run(ctx) error`; `RunOnce(ctx, now time.Time) error` |
-| `telegram` | `New(*config.Config, Deps) (*Bot, error)`; `RecordStartup(ctx)`; `Run(ctx) error`; `*Bot` implements `domain.Notifier`. `Deps.Monitor` is satisfied by `*monitor.Monitor`; `Deps.Readers` (`ReaderFactory`: `Ollama(url, model)`, `Gemini(key, model)`) creates the photo readers of a user; `Deps.ServerTime` learns Telegram's time; `Deps.Settings` (`*config.Store`), `Deps.CheckDatabase`, `Deps.SaveToken`, `Deps.Restart` serve ⚙️ Settings → 🧰 More → 🛠 For technicians; `Deps.Assistant`, `Deps.Items`, `Deps.Chats` (`ChatFactory`: the assistant's models) and `Deps.Changes` serve the assistant, the lists and the changelog; `Deps.Updates` (`UpdateChecker`: `*update.Checker`) finds the latest release (ℹ️ About); `Deps.Devices` (`*devices.Hub`), `Deps.WiFi`, `Deps.Schedules` and `Deps.Broker` (`BrokerAdmin`, the bundled broker's admin of `app`) serve 📡 Devices; `Deps.LastUpdate` / `LastUpdate() int64` hand the Telegram offset from run to run |
+| `telegram` | `New(*config.Config, Deps) (*Bot, error)`; `RecordStartup(ctx)`; `Run(ctx) error`; `*Bot` implements `domain.Notifier`. `Deps.Monitor` is satisfied by `*monitor.Monitor`; `Deps.Readers` (`ReaderFactory`: `Ollama(url, model)`, `Gemini(key, model)`) creates the photo readers of a user; `Deps.ServerTime` learns Telegram's time; `Deps.Settings` (`*config.Store`), `Deps.CheckDatabase`, `Deps.SaveToken`, `Deps.Restart` serve ⚙️ Settings → 🛠 System → 🛠 For technicians; `Deps.Assistant`, `Deps.Items`, `Deps.Chats` (`ChatFactory`: the assistant's models) and `Deps.Changes` serve the assistant, the lists and the changelog; `Deps.Updates` (`UpdateChecker`: `*update.Checker`) finds the latest release (ℹ️ About); `Deps.Devices` (`*devices.Hub`), `Deps.WiFi`, `Deps.Schedules` and `Deps.Broker` (`BrokerAdmin`, the bundled broker's admin of `app`) serve 📡 Devices; `Deps.LastUpdate` / `LastUpdate() int64` hand the Telegram offset from run to run |
 | `journal` | `Record(ctx, domain.JournalRepository, domain.JournalEntry)`; `NewPruner(domain.JournalRepository, *domain.ServerTime, *slog.Logger) *Pruner`; `Run(ctx) error` |
 
 `main` reads the settings file (`config.Open`, `-settings`,
@@ -1032,11 +1032,11 @@ the token again (the panel asks) and the Gemini key (`/settings` → 📷).
 Gemini keys an earlier version kept as they were are sealed at start-up
 (`postgres.SealSecrets`).
 
-In the table, 🛠 is ⚙️ Settings → 🧰 More → 🛠 For technicians.
+In the table, 🛠 is ⚙️ Settings → 🛠 System → 🛠 For technicians.
 
 | Setting | Default | Set in |
 |---------|---------|--------|
-| `database_url` | none: the one of docker compose when it answers, else the panel asks (§3) | step 0 (§3); ⚙️ Settings → 🧰 More → 🛠 For technicians → 🗄 |
+| `database_url` | none: the one of docker compose when it answers, else the panel asks (§3) | step 0 (§3); ⚙️ Settings → 🛠 System → 🛠 For technicians → 🗄 |
 | `web_disabled`, `web_addr` | on, `:8080` | the box of the token step; 🛠 → 🖥 (§15); the address by hand, or the `-web-addr` flag over it (`host:port`, `:port` or a port) |
 | `owner_telegram_id`, `owner_language` | noted by the bot | — (the set-up while the database is down) |
 | `ollama_timeout` | `2m` | 🛠 → 📷 |
@@ -1047,7 +1047,7 @@ In the table, 🛠 is ⚙️ Settings → 🧰 More → 🛠 For technicians.
 | `inverter_prolonged_duration` | `2m` | 🛠 → 🌡 |
 | `default_timezone` | `Europe/Kyiv` | 🛠 → 🕐 |
 | `log_level` | `info` | 🛠 → 📝 |
-| `menu_sent`, `menu_labels` | noted by the bot | — (the main menu sent last: a build whose menu differs sends every active person the new reply keyboard once, naming the new buttons; Telegram keeps a keyboard until the bot sends another) |
+| `menu_sent`, `menu_labels` | noted by the bot | — (the main menu sent last: a build whose menu differs sends every active person the new reply keyboard once, naming the new buttons and where the ones it no longer has went; Telegram keeps a keyboard until the bot sends another) |
 | `changes_seen`, `change_builds` | noted by the bot | — (the newest changelog entry the people were told about, and the release build each entry first ran in: §14) |
 | `update_check_off` | `false` (the bot looks) | ℹ️ About → 🔕 / 🔎 (the superuser; no restart) |
 | `update_told_entry` | noted by the bot | — (the newest changelog entry of a newer release the owner was told about: §14) |
@@ -1296,18 +1296,41 @@ hides the money and the settings buttons accordingly. The menu of a chat
 without one of its own is `/start` only: a stranger can do nothing else,
 and a member who is blocked or removed loses the chat's menu and gets that
 one. The "/" menu of a member lists the commands people use
-(`publishedCommands`; `/current_month`, `/devices`, `/rescan`, `/reset`, `/about`, `/changes` are
-menu buttons and still answer when typed), `/start`, `/language` and
-`/cancel` while the set-up runs. Navigation (`nav.go`): ❓ Help explains the
-buttons of the role (`helpScreen`, with About and the language), text the
+(`publishedCommands`: `/status`, `/lists`, `/pay`, `/meters`, `/report`,
+`/devices` where the bot has the devices, `/settings`, `/help`, `/cancel`;
+`/start`, `/bills`, `/current_month`, `/users`, `/language`, `/rescan`,
+`/reset`, `/about`, `/changes` are menu buttons and still answer when
+typed), `/start`, `/language` and `/cancel` while the set-up runs.
+
+**The menu** (`keyboards.go`) is the sections of the bot, not its actions:
+🏠 Home, 📝 Lists · 💸 Bills, ⚙️ Settings · ❓ Help (a viewer has no
+Bills). The labels the menu had before (Record payment, Readings, Reports,
+People, in every language) stay in `legacyMenuLabels`, so a keyboard
+Telegram still shows works until `menu_refresh.go` sends the new one, with
+a line about where those buttons went. What a section holds is on its
+screen: 🏠 Home (`status.go`) has 🔄 Refresh, ⚡ Power (`home:power`: the
+inverter card with a Back to the home, `home:inv:<id>`; a home with several
+inverters asks which one) and 📡 Devices (always for the owner where the
+bot has the devices; `dev:list`, whose list goes back with `home:menu`);
+💸 Bills (`hub.go`, `/bills`, `bills:`) says what is due and opens
+`pay:menu`, `mtr:start:<period>`, `pay:receipt` and `report:menu`, and the
+first screens of /pay and /report go back to it. The rules of the buttons:
+a screen opened inside a section replaces the message and ends with
+◀️ Back to its parent; a jump to another section (the people from the
+settings, `usr:open`) is a new message; the first screen of a section ends
+with ✖️ Close. With the assistant on, the hint in the input field says that
+a question may just be asked.
+
+Navigation (`nav.go`): ❓ Help explains the
+sections of the role (`helpScreen`, with About and the language), text the
 bot does not understand gets `bot.fallback` with the menu (a number:
 `bot.fallback_number`), a command or menu button in the middle of a
 dialogue answers `bot.dialog_active` with `dlg:go:<command>`, which drops
 the dialogue and runs the command. `/reset` asks twice, the safe button
 first. A stranger's refusal is in their Telegram language.
 
-**Invitations.** `/users` (the 👥 button of the owner's main menu and of
-`/settings`) → ➕ → the role → how long the link works (1 hour,
+**Invitations.** `/users` (the 👥 button of the owner's `/settings`,
+`usr:open`) → ➕ → the role → how long the link works (1 hour,
 1 day, 7 days) → `https://t.me/<bot>?start=<token>`: 24 random bytes,
 only their SHA-256 is stored (`invites`). `Invites.Redeem` marks a token
 used in one statement, so a link lets one person in; an unused one can be
@@ -1335,17 +1358,26 @@ active administrators (each in their language, with a reminder ledger of
 their own); the monitor sends the inverter alerts to everybody active of the
 home who wants them (§4.4, "Who hears what").
 
-**Settings.** `/settings` is the owner's tree, each button showing what it
-is set to: the rent, the meters, the hour of the reminders and the time
-zone (buttons, or typed), the inverters, the person's own alerts, the
-morning and evening digests (§5.1) and the update news (§14), the people,
-the language, and 🧰 More (the address, the utilities line and, while it
-is on, 🧾 the utilities reminder (`set:util`: the day of the month or off,
-and again every 2, 3, 5 or 7 days; §5), photo recognition with the learned
-PDF layouts (§6.1), 🤖 Assistant (§16), 🎙 Speech recognition (§16), 📊 AI
-usage with its 🚦 Limits (§16.1, §16.2), 📡 Devices (§18), the history, About, 🛠 For technicians,
-the reset). A change typed comes back to the screen it
-was opened from; the time zone of the home is the people's too. A member's
+**Settings.** `/settings` is the owner's tree (`settings.go`), each button
+showing what it is set to. The first screen is what is the person's own
+(🔔 Alerts and digests, `me:menu`: the alerts, the morning and evening
+digests (§5.1) and the update news (§14); the language) and the areas of
+the home, each a screen with a Back to the first one:
+💰 Rent and meters (`set:money`: the rent, the meters, the hour of the
+reminders, the utilities line and, while it is on, 🧾 the utilities
+reminder, `set:util`: the day of the month or off, and again every 2, 3, 5
+or 7 days; §5); ☀️ Inverters (`set:inv`); 🤖 AI (`set:ai`: 🔑 Keys and
+servers, `set:prov`, the Google key and the address of the home server
+that the photos, the assistant, the voice and the digests share; 🤖
+Assistant (§16), photo recognition with the learned PDF layouts (§6.1),
+🎙 Speech recognition (§16), 📊 AI usage with its 🚦 Limits (§16.1,
+§16.2)); 👥 People (`usr:open`, a new message); 📍 Home (`set:home`: the
+address, the time zone, the history); 🛠 System (`set:sys`: About, What's
+new, the look for new versions, `set:upd`, 🛠 For technicians, the reset).
+Buttons of older messages still work: `set:more` opens the first screen,
+`set:ocr:key` and `set:ocr:url` ask for the key and the address, `upd:on`
+and `upd:off` switch the look for new versions. A change typed comes back
+to the screen it was opened from; the time zone of the home is the people's too. A member's
 `/settings` is their own: their alerts, the morning and evening digests,
 the update news and the language (`me:`).
 
@@ -1539,7 +1571,7 @@ their home); `Stats` sums a home's questions for the settings screen and
 questions go with the journal after `history_months`.
 
 **In the chat** (`internal/telegram/assistant.go`). The owner switches the
-assistant on in /settings → 🧰 More → 🤖 Assistant and picks the home server
+assistant on in /settings → 🤖 AI → 🤖 Assistant and picks the home server
 (the photo reader's Ollama address) or Google (the photo reader's key), and
 a model (empty: the photo reader's); the screen warns that with Google the
 data a question needs goes to Google, checks the model with one short
@@ -1566,7 +1598,7 @@ line about asking while the assistant is on.
 takes a voice too: a question, the value a dialogue waits for, a command.
 It does not depend on the assistant: only the question path needs it on.
 Who listens is a setting of the home (`domain.VoiceSettings`, off by
-default; ⚙️ → 🧰 More → 🎙 Speech recognition, `settings_voice.go`,
+default; ⚙️ → 🤖 AI → 🎙 Speech recognition, `settings_voice.go`,
 `set:stt`); all three are an `llm.Transcriber`:
 
 | Provider | Client | What goes out |
@@ -1633,7 +1665,7 @@ the local speech server run on the home's own machine: they are counted
 (with the tokens they report, none for whisper.cpp) but never priced
 (`aiusage.Billed`).
 
-⚙️ Settings → 🧰 More → 📊 AI usage (`set:aiu`) shows today and this month:
+⚙️ Settings → 🤖 AI → 📊 AI usage (`set:aiu`) shows today and this month:
 totals, by feature, the five people who used the most and the models. The
 owner may type a price for a billed model (`set:aiu:p:<n>`, "input output
 [search]", 0 forgets it, stored in `ai_prices`); the screen then shows an
@@ -1962,8 +1994,8 @@ device, with a button to the device.
 them, the weather of its city today and tomorrow, asked hourly) and
 publishes it, retained, when it changed or 5 minutes passed.
 
-**In Telegram.** `/devices` (also 🧰 More and a line in /status when the home
-has devices): the list (🟢 online, ⚪ offline, ⏳ not registered yet), a card
+**In Telegram.** `/devices` (also 📡 Devices on 🏠 Home: always for the
+owner, for the others once the home has devices, with a line in /status): the list (🟢 online, ⚪ offline, ⏳ not registered yet), a card
 per device with its states and the actions the person may use. The params
 are asked one by one (`pendingBox`, 10 minutes): buttons for `bool`, `enum`
 and a `number` of at most 12 values, typed otherwise (`stDevParam`). The

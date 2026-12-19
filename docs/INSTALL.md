@@ -110,7 +110,7 @@ panel asks for it`.
    the owner of the home. Four short steps follow, mostly buttons:
    the language, the home (the currency, rent or not), the meters, the
    inverter.
-4. Invite the people of the home: 👥 People in the menu. Everybody else
+4. Invite the people of the home: /settings → 👥 People of the home. Everybody else
    needs such an invitation; the bot is private.
 
 Do steps 2 and 3 **right away**, one after the other: until the token is
@@ -127,7 +127,7 @@ The wizard asks only what the reminders need. Afterwards, as the owner:
   zone, next to the language). A new home starts in
   `Europe/Kyiv`; the zone new homes start in is 🛠 For technicians → 🕐.
   Reminders, digests, quiet nights and schedules follow the home's zone.
-* **The city**: /settings → 🧰 More → 🏠 Change the address. The wizard does
+* **The city**: /settings → 📍 Home → 🏠 Change the address. The wizard does
   not ask; without a city there is no weather in the digests, no city
   events, and no schedules at sunrise or sunset.
 * **The inverter**, if the wizard did not find it: set the network to
@@ -135,13 +135,13 @@ The wizard asks only what the reminders need. Afterwards, as the owner:
   then `/rescan`; or see host networking below. A Solarman Wi-Fi logger
   also asks for its serial number when added by address: the 10 digits on
   the sticker of the logger.
-* **Photos** (🧰 More → 📷 Photos) and **the assistant** (🧰 More → 🤖 Assistant), if
+* **Photos** (🤖 AI → 📷 Photos) and **the assistant** (🤖 AI → 🤖 Assistant), if
   wanted: see Ollama below.
 * **The digests** are each person's own: /settings → 🌅 Morning digest and
   🌙 Evening digest.
 
-The token is given **once**. Later it is changed in the bot: /settings → 🧰
-More → 🛠 For technicians → 🔑 Bot token. The panel takes another token
+The token is given **once**. Later it is changed in the bot: /settings → 🛠
+System → 🛠 For technicians → 🔑 Bot token. The panel takes another token
 only while Telegram refuses the stored one, for example after `/revoke` in
 @BotFather. Then it opens even if it was switched off, or the bot could
 never come back.
@@ -150,7 +150,7 @@ never come back.
 
 The bot finds inverters on the network by itself. Over TCP that works in
 Docker's usual network once the bot knows which network to search: /settings
-→ 🧰 More → 🛠 For technicians → 🌐 Networks, for example `192.168.1.0/24`.
+→ 🛠 System → 🛠 For technicians → 🌐 Networks, for example `192.168.1.0/24`.
 
 Broadcasts do not cross Docker's bridge, and two searches need them: a
 Solarman Wi-Fi logger answering a UDP broadcast, and **the search for Wi-Fi
@@ -185,7 +185,7 @@ your own need TCP 1883 (MQTT).
 
 ### Reading photos: Ollama
 
-In the bot: /settings → 🧰 More → 📷 Photos. By default the bot asks the
+In the bot: /settings → 🤖 AI → 📷 Photos. By default the bot asks the
 Ollama of the Docker host, `http://host.docker.internal:11434`, for the
 model `qwen2.5vl`. Download it once on the Ollama machine:
 
@@ -215,7 +215,7 @@ receipt is not read and the bill is recorded with `/pay`. 📄 Upload receipt
 in `/pay` → 💡 Utilities tells the bot beforehand that the files are a
 utilities receipt.
 
-**The assistant** (🧰 More → 🤖 Assistant) uses the photo reader's
+**The assistant** (🤖 AI → 🤖 Assistant) uses the photo reader's
 Ollama or Google key. It starts set to **Google**, but without a Google key
 it does not answer and nothing goes to Google; switch it to the home server
 to keep the questions at home. A local model must support tool
@@ -231,7 +231,7 @@ opens addresses of the home network), and with Google 🌐 Google reads what
 the bot cannot (off by default: pages drawn by JavaScript or PDFs are then
 fetched by Google, one more paid request each).
 
-**What the models are asked** is counted in 🧰 More → 📊 AI usage: today and
+**What the models are asked** is counted in 🤖 AI → 📊 AI usage: today and
 this month, by feature, person and model, in dollars (an estimate) once you
 type the prices of your models there. 🚦 Limits on that screen cap the
 requests to Google: of the home a day and a month, of one person a day, and
@@ -244,7 +244,7 @@ a limit keeps working without those requests, and the owner is told once.
 A voice message (up to 90 s) becomes text, and then it is whatever a text
 would be: a question to the assistant, an entry for a list, the value a
 dialogue waits for. Nobody listens until the owner picks who: /settings →
-🧰 More → 🎙 Speech recognition. (A home that used voice before this
+🤖 AI → 🎙 Speech recognition. (A home that used voice before this
 setting existed, with the assistant on and a Google key, stays on Google.)
 The assistant does not have to be on for voice to work.
 
@@ -541,7 +541,7 @@ with `gunzip -c homebot-<date>.sql.gz | psql -h 127.0.0.1 -U homebot homebot`, p
 settings folder back, then start the service.
 
 Outside Docker there is no `host.docker.internal`. Give the bot the Ollama
-address `http://127.0.0.1:11434` in /settings → 🧰 More → 📷 Photos.
+address `http://127.0.0.1:11434` in /settings → 🤖 AI → 🔑 Keys and servers.
 Inverter discovery works directly: there is no Docker bridge in the way.
 
 To update, back up (above), keep the file you run
@@ -569,11 +569,11 @@ build applied a migration (`journalctl -u homebot` shows
 * **"The database does not answer".**
   * Check the database (`docker compose ps db`).
   * The bot tries again every minute and tells the owner in Telegram.
-  * Another database can be given in the bot: /settings → 🧰 More → 🛠 For
+  * Another database can be given in the bot: /settings → 🛠 System → 🛠 For
     technicians → 🗄 Database.
 * **The web panel was switched off and is needed.** Switch it on in the bot:
-  /settings → 🧰 More → 🛠 For technicians → 🖥 Web panel. While the bot
+  /settings → 🛠 System → 🛠 For technicians → 🖥 Web panel. While the bot
   cannot work without it (no token, a token refused), it opens by itself.
 * **Logs.** `docker compose logs -f bot`, or `journalctl -u homebot -f`.
-  More details: /settings → 🧰 More → 🛠 For technicians → 📝 Log level →
+  More details: /settings → 🛠 System → 🛠 For technicians → 📝 Log level →
   debug.

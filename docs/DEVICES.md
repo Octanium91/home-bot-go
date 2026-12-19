@@ -43,8 +43,8 @@ off" as an action, and notifies "Heating on from the battery until 06:00".
 
 ## 2. Setting it up
 
-1. **Turn the devices on.** `/devices` (also ⚙️ Settings → 🧰 More → 📡
-   Devices) → ▶️ Turn on devices. With the compose file the broker is already
+1. **Turn the devices on.** `/devices` (also 📡 Devices on 🏠 Home,
+   always there for the owner) → ▶️ Turn on devices. With the compose file the broker is already
    running; the bot makes its own login in it and restarts to connect. Off
    (🔌 Broker → 🚫 Switch off) the broker lets nobody in.
 

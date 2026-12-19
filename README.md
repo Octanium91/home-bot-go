@@ -91,7 +91,7 @@ questions in plain words.
   and ask about it: it reads public web pages itself (never an address of
   your home network) and can remember the last turns of a conversation. A
   local model (Ollama) or Google Gemini.
-  📊 AI usage (/settings → 🧰 More) shows what the models cost: today and
+  📊 AI usage (/settings → 🤖 AI) shows what the models cost: today and
   this month, by feature, person and model, in dollars once you set the
   prices. 🚦 Limits there cap the requests to the paid models (none by
   default): for the home a day and a month, for one person a day, and the
@@ -149,11 +149,11 @@ docker compose up -d
 2. Send `/start` to your bot in Telegram. The first person becomes the
    owner of the home and a wizard of four steps follows: the language, the
    home (the currency, rent or not), the meters, the inverter.
-3. Invite the rest of the household: 👥 People.
+3. Invite the rest of the household: /settings → 👥 People of the home.
 
 Do steps 1 and 2 right after the start: the first person to write to the
-bot owns the home. Then set the home's time zone (/settings → 🕒, it starts
-in `Europe/Kyiv`) and the city (/settings → 🧰 More → 🏠, for the weather
+bot owns the home. Then set the home's time zone (/settings → 📍 Home → 🕒, it starts
+in `Europe/Kyiv`) and the city (/settings → 📍 Home → 🏠, for the weather
 and sunrise schedules); [docs/INSTALL.md](docs/INSTALL.md#first-steps-in-the-bot)
 lists the rest.
 
@@ -181,25 +181,38 @@ voice messages, devices, updates, backups, and what to do when something does no
 
 ## Commands
 
-Most of it is buttons: the menu at the bottom of the screen follows the
-role (the owner: 🏠 Home and 📝 Lists on the whole width, then 💸 Record
-payment · 🔢 Readings, 📊 Reports · 👥 People, ⚙️ Settings · ❓ Help; a
-helper the same without the people; a viewer 🏠 Home, 📝 Lists, ⚙️ Settings
-and ❓ Help). ❓ Help explains the buttons of the role in a few lines. The
-"/" command menu is published in each person's language with the commands
-people use; the rest answer when typed.
+Most of it is buttons. The menu at the bottom of the screen is the
+sections of the bot: 🏠 Home, then 📝 Lists · 💸 Bills and ⚙️ Settings ·
+❓ Help (a viewer has no Bills). What a section holds is on its screen:
+
+* 🏠 Home: the status, 🔄 Refresh, ⚡ Power (the inverter in detail; a home
+  with several asks which one) and 📡 Devices.
+* 💸 Bills: what is due, then 💸 Record payment, 🔢 Enter readings,
+  📄 a receipt to upload and 📊 Reports.
+* ⚙️ Settings: your own (🔔 alerts and digests, the language) and, for the
+  owner, the areas of the home: 💰 Rent and meters, ☀️ Inverters, 🤖 AI
+  (🔑 keys and servers, the assistant, the photos, the voice, the usage),
+  👥 People, 📍 Home (the address, the time zone, the history) and
+  🛠 System (About, What's new, For technicians, the reset).
+
+Every screen ends with ◀️ Back to where it was opened from, the first
+screen of a section with ✖️ Close. ❓ Help explains the sections in a few
+lines. The "/" command menu is published in each person's language with
+the commands people use (`/status`, `/lists`, `/pay`, `/meters`, `/report`,
+`/devices`, `/settings`, `/help`, `/cancel`); the rest answer when typed.
 
 | Command | Description |
 |---------|-------------|
 | `/start` | the main menu (start or resume the setup wizard before that) |
 | `/status` | the home: the power (how long it has been out) and the battery (how long it lasts), the house load, then the rent, the utilities of the previous month, the meter readings and the last internet outage, with a Refresh button |
 | `/lists` | 📝 the home's plans and notes (a date and a time in the text: "Guests 20.12 18:00", "Movie tomorrow 19:00") and the shopping list, ticked when bought; for everybody or just for you; the digest reminds of them |
+| `/bills` | 💸 Bills: what is due and the buttons of the section |
 | `/pay` | record the rent (a rented home only), the utilities (a receipt to upload, all of them as one sum or one utility) or another payment: the amount is all it takes ("850", "20$"), the card that follows changes the month, the date or the note, or undoes it |
 | `/meters` | a checklist of the month's meter readings (or the previous month's): tap a meter and type its value, or send its photo; a value lower than last month's, or far above what the meter uses, is asked about first |
 | `/current_month` | the current month: the rent, the bills with their dates, the total; ◀️ / ▶️ walk the months, and a payment entered by mistake can be deleted there |
 | `/report [3\|6\|12]` | the reports menu; with a number, the last N months: per month, the total, the monthly average and what it went on |
-| `/settings` | the owner: the rent, the meters, the hour of the reminders, the inverters and their alerts, their own alerts, the digests, the update news, the people, the language and the time zone; 🧰 More: the address, the utilities line of the home status, 🧾 the utilities reminder, photo recognition (with the learned PDF receipt layouts), the assistant, 🎙 speech recognition, 📊 AI usage with 🚦 limits, 📡 devices, the event history, About, the settings of the bot, the reset. Everybody else: their alerts, the digests, the update news and the language |
-| `/users` | the people of the home: invite somebody with a one-time link, change a role, block or remove a member, withdraw an unused link |
+| `/settings` | the owner: their own alerts, digests and update news, the language, and the areas of the home: 💰 Rent and meters (with the hour of the reminders, the utilities line of the home status and 🧾 the utilities reminder), ☀️ Inverters and their alerts, 🤖 AI (🔑 the Google key and the home server, the assistant, photo recognition with the learned PDF receipt layouts, 🎙 speech recognition, 📊 AI usage with 🚦 limits), 👥 People, 📍 Home (the address, the time zone, the event history), 🛠 System (About, What's new, the look for new versions, the settings of the bot, the reset). Everybody else: their alerts, the digests, the update news and the language |
+| `/users` | the people of the home (/settings → 👥): invite somebody with a one-time link, change a role, block or remove a member, withdraw an unused link |
 | `/devices` | the devices of the home (MQTT and Wi-Fi): their states and actions, schedules, adding and searching, the broker |
 | `/rescan` | rescan the network for inverters |
 | `/language` | change the interface language |
@@ -253,7 +266,7 @@ also says whether it is a receipt of a utility payment at all. A layout is recog
 by all of its labels in the same order and every reading is checked, so a
 changed receipt is never half-read. A service in the wrong category is put
 right on the card and remembered. The learned layouts are listed in
-`/settings` → 🧰 More → 📷 Photos, where each can be forgotten.
+`/settings` → 🤖 AI → 📷 Photos, where each can be forgotten.
 
 **📄 Upload receipt** saves the guessing: press it in `/pay` → 💡 Utilities
 (or at the amount of a bill, after picking its month there) or under the
@@ -267,7 +280,7 @@ before the payment date, as usual. The card, the check for a bill recorded
 already and 🔄 Replace work as for any receipt. Files sent without the
 button are handled as before.
 
-**The assistant** (/settings → 🧰 More → 🤖 Assistant): once the owner
+**The assistant** (/settings → 🤖 AI → 🤖 Assistant): once the owner
 switches it on, anybody in the home can ask in their own words ("how much
 power did we have yesterday?", "compare last week with the week before")
 and it answers from the home's data. The numbers are computed by the bot,
@@ -284,7 +297,7 @@ page the bot could not.
 
 **Voice messages** (up to 90 s) become text first, so they work wherever
 text does: a question, an entry for a list, the value a dialogue waits for,
-with or without the assistant (only a question needs it on). Who listens is the owner's choice (🧰 More →
+with or without the assistant (only a question needs it on). Who listens is the owner's choice (🤖 AI →
 🎙 Speech recognition), off until made: a speech server of your own
 (whisper.cpp from the optional `docker-compose.voice.yml`, or any server
 with the OpenAI-style transcription API), a model of your Ollama that takes
@@ -309,7 +322,7 @@ talks to:
   messages (only if speech recognition is set to Google, or allowed to fall
   back to it), and the city for its events. The assistant starts set to
   Google, but without a key it does not answer and sends nothing: switch it
-  to the home server (🧰 More → 🤖 Assistant) to keep the questions at home. With Ollama on your own machine and no key, nothing
+  to the home server (🤖 AI → 🤖 Assistant) to keep the questions at home. With Ollama on your own machine and no key, nothing
   goes to Google.
 * **Devices** on the home network over their local protocols; no vendor
   cloud controls them. Only when a Xiaomi device is added, the bot fetches
