@@ -18,7 +18,7 @@
   "bot.menu.settings": "⚙️ Settings",
 
   "bot.menu.help": "❓ Help",
-  "bot.menu.placeholder": "Pick an action or send a photo 📷",
+  "bot.menu.placeholder": "Pick a section or send a photo 📷",
   "bot.menu.placeholder_view": "Tap «🏠 Home»",
   "bot.menu_updated": "🔄 The menu below is updated.",
   "bot.menu_updated_new": "🔄 The menu below is updated, new: {{.Buttons}}.",
@@ -43,7 +43,7 @@
   "bot.changes.btn_older": "Older ▶️",
   "bot.changes.btn_all": "📜 All changes",
   "bot.changes.btn_mute": "🔕 Don't tell me",
-  "bot.changes.muted": "I will not tell you about updates any more. Turn it back on in ⚙️ Settings: 🆕 Update news.",
+  "bot.changes.muted": "I will not tell you about updates any more. Turn it back on in ⚙️ Settings → 🆕 Update news.",
   "bot.changes.updated": "🆕 The bot is updated: build {{.Number}}",
   "bot.update.available": "🆕 A new version of the bot is out: build {{.Number}} (this one is build {{.Current}}). What it brings:",
   "bot.update.entry": "🏷 {{.Date}}",
@@ -71,7 +71,7 @@
   "bot.unknown_command": "I do not know that command. Everything is in the menu below.",
   "bot.dialog_active": "✋ Please finish the current step first: answer the question above. Or leave it:",
   "bot.dialog_switch": "✖️ Cancel and open «{{.Section}}»",
-  "bot.fallback": "🤔 I did not get that. Pick an action in the menu below or tap «❓ Help».",
+  "bot.fallback": "🤔 I did not get that. Pick a section in the menu below or tap «❓ Help».",
   "bot.fallback_number": "🔢 Looks like a meter reading. Record it?",
   "bot.callback_expired": "This button is no longer active. Open the section again from the menu.",
   "bot.not_implemented": "This feature is not available yet.",
@@ -493,7 +493,7 @@
   "bot.volt.wd.5": "Fri",
   "bot.volt.wd.6": "Sat",
   "bot.volt.traces_on": "Around grid events it also reads every 2 s: the records are below.",
-  "bot.volt.traces_off": "📈 For a second-by-second record of every outage, to show whoever sets the inverter up, turn on ⚙️ Settings → the inverter → 📈 Grid records around outages.",
+  "bot.volt.traces_off": "📈 For a second-by-second record of every outage, to show whoever sets the inverter up, turn on ⚙️ Settings → ☀️ Inverters → the inverter → 📈 Grid records around outages.",
   "bot.trace.btn": "📈 {{.When}} · {{.Kind}}",
   "bot.trace.kind.grid_lost": "the grid went",
   "bot.trace.kind.grid_restored": "the grid came back",
@@ -649,7 +649,7 @@
   "bot.cmd.lists": "Plans, notes and shopping",
   "bot.cmd.devices": "Devices of the home: MQTT and Wi-Fi",
   "bot.menu.lists": "📝 Lists",
-  "bot.help.line.lists": "📝 Lists — plans with a date (guests, birthdays), notes and the shopping list; the digest reminds of them",
+  "bot.help.line.lists": "📝 Lists — plans with a date (guests, birthdays), notes and the shopping list; the digest reminds of them.",
   "bot.me.part.plans": "📅 Plans of the day",
   "bot.me.part.shopping": "🛒 What to buy",
   "bot.me.btn_evening": "🌙 Evening digest: {{.State}}",
@@ -688,5 +688,6 @@
   "bot.menu_moved_users": "👥 People are in «⚙️ Settings» now.",
   "bot.help.line.bills": "💸 Bills — record the rent or a utility bill, enter the meter readings, upload a receipt, see the reports (and delete a wrong record there).",
   "bot.home.btn_power": "⚡ Power",
-  "bot.home.power_pick": "⚡ Power: which inverter?"
+  "bot.home.power_pick": "⚡ Power: which inverter?",
+  "bot.changes.muted_owner": "I will not tell you about updates any more. Turn it back on in ⚙️ Settings → 🔔 Alerts and digests → 🆕 Update news."
 }

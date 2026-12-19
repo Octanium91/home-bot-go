@@ -14,7 +14,7 @@ import (
 
 // reports.go implements the reports of spec 1.7:
 //
-//   - the "Reports" main-menu button and /report: a menu of the current and
+//   - 📊 Reports of 💸 Bills and /report: a menu of the current and
 //     the previous month by name ("report:m:<YYYY-MM>") and the 3, 6 and
 //     12 month ranges ("report:3", "report:6", "report:12");
 //   - a month (and /current_month): the rent and the bills, each payment on
@@ -70,7 +70,7 @@ func (b *Bot) cmdCurrentMonth(ctx context.Context, c *call) {
 	b.reply(ctx, c, text, b.monthKeyboard(c, p, len(rep.Payments)))
 }
 
-// cmdReport handles /report [3|6|12] and the "Reports" menu button: the
+// cmdReport handles /report [3|6|12] and 📊 Reports of 💸 Bills: the
 // menu without an argument, the range report with one.
 func (b *Bot) cmdReport(ctx context.Context, c *call) {
 	if c.in.args == "" {

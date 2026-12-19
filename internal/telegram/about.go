@@ -11,7 +11,8 @@ import (
 	"github.com/Octanium91/home-bot-go/internal/domain"
 )
 
-// about.go is /about and the "About" button of the main menu: which build
+// about.go is /about and the ℹ️ About button of the help and of
+// ⚙️ Settings → 🛠 System: which build
 // of the bot runs (internal/buildinfo). A release build names its number,
 // commit, date and who started it; any other build says it is a local or
 // test one and shows what is known, "unknown" for the rest. 📜 What's new

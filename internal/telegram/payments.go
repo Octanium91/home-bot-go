@@ -11,7 +11,7 @@ import (
 	"github.com/Octanium91/home-bot-go/internal/service"
 )
 
-// payments.go implements /pay (and the "Pay" menu button): an inline
+// payments.go implements /pay (and 💸 Record payment of 💸 Bills): an inline
 // choice between the rent (only for a rented home), the utilities (a screen
 // of their own: the receipt to upload, the total as one sum, one utility)
 // and another payment. The rent branch shows the status of

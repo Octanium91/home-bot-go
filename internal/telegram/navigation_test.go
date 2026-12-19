@@ -202,7 +202,7 @@ func TestAskPlaceholder(t *testing.T) {
 	onboardWithoutInverter(t, tb)
 	home := tb.user(t).ID
 	ctx := context.Background()
-	if got := tb.mainMenu(ctx, home, domain.LangEN, domain.RoleSuperuser).InputFieldPlaceholder; got != "Pick an action or send a photo 📷" {
+	if got := tb.mainMenu(ctx, home, domain.LangEN, domain.RoleSuperuser).InputFieldPlaceholder; got != "Pick a section or send a photo 📷" {
 		t.Errorf("without the assistant = %q", got)
 	}
 	withAssistant(tb)

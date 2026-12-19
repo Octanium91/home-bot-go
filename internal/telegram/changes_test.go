@@ -105,6 +105,10 @@ func TestAnnounceChanges(t *testing.T) {
 	if !tb.user(t).NewsOff {
 		t.Fatal("news still on")
 	}
+	// The answer names where the owner turns it back on.
+	if got := tb.lastAnswer(); !strings.Contains(got, "⚙️ Settings → 🔔 Alerts and digests → 🆕 Update news") {
+		t.Errorf("answer = %q", got)
+	}
 	tb.api.mu.Lock()
 	kb := tb.api.markups[len(tb.api.markups)-1]
 	tb.api.mu.Unlock()

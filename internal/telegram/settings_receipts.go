@@ -11,7 +11,7 @@ import (
 )
 
 // settings_receipts.go is the list of the PDF receipt layouts the home has
-// learned (documents.go), under /settings → 📷 Photos ("set:ocr:tpl"): what
+// learned (documents.go), under /settings → 🤖 AI → 📷 Photos ("set:ocr:tpl"): what
 // each is told by (its labels), who described it and how often it read a
 // file since; a layout can be forgotten ("set:ocr:tpldel:<id>"), and is
 // learned anew from the next file that has it.

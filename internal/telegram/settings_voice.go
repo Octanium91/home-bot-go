@@ -34,8 +34,8 @@ import (
 // loaded yet takes its time to start.
 const voiceCheckTimeout = time.Minute
 
-// voiceSummary is the state of speech recognition on the button of the
-// More menu: off, the provider, or the provider that is not set up yet.
+// voiceSummary is the state of speech recognition on its button of
+// ⚙️ Settings → 🤖 AI: off, the provider, or the provider that is not set up yet.
 func (b *Bot) voiceSummary(lang domain.Language, s *domain.HomeSettings) string {
 	if !s.Voice.On() {
 		return b.t(lang, "voice.provider.off")

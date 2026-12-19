@@ -537,8 +537,8 @@ func (b *Bot) summarise(ctx context.Context, c *call, parts []string) {
 
 // --- the settings ------------------------------------------------------------
 
-// assistantSummary is the state of the assistant on the button of the More
-// menu.
+// assistantSummary is the state of the assistant on its button of
+// ⚙️ Settings → 🤖 AI.
 func (b *Bot) assistantSummary(lang domain.Language, s *domain.HomeSettings) string {
 	if !s.Assistant.Enabled {
 		return b.t(lang, "assistant.settings.off")

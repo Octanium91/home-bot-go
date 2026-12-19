@@ -311,7 +311,7 @@ inverter up. The extremes of a history row come from
 `InverterState.MinuteVoltageMin/Max`, kept over every sample of the minute.
 
 **The records of the grid** (`trace.go`; `Inverter.GridTrace`, off by
-default, ⚙️ Settings → the inverter → 📈 Grid records around outages): the
+default, ⚙️ Settings → ☀️ Inverters → the inverter → 📈 Grid records around outages): the
 poller also reads the inverter lightly (`domain.FastReader`, Deye
 `Profile.Fast`: one request of 150..194 single-phase, 586..653
 three-phase) every `TraceEvery` (2 s, or 4 × the last round trip) between
@@ -423,7 +423,7 @@ An alert is one line: what happened, the number that matters, what to do,
 "· <name>".
 
 **Who hears what.** Every person of the home chooses their alerts
-(`/settings` → 🔔, `me:` callbacks, `users.alerts`): all, the important ones
+(`/settings` → 🔔 Alerts and digests for the owner, `/settings` → 🔔 for the others; `me:` callbacks, `users.alerts`): all, the important ones
 (`EventType.Important`: the power, the battery running out, overheating,
 overload, the inverter not answering) or none, and whether they are
 soundless at night (`quiet_night`, 22–8 in the home's zone). Routine news
@@ -432,7 +432,7 @@ without a sound (`domain.WithQuiet` on the context: `disable_notification`).
 The panels found (`solar_found`) are news for the owner only, whose settings
 they change. Nobody wanting an alert leaves it not notified.
 
-**Operating mode** (`inverters.mode`, `/settings` → inverter → 🔀): what
+**Operating mode** (`inverters.mode`, `/settings` → ☀️ Inverters → the inverter → 🔀): what
 the inverter is for. A **backup supply** (`backup`) tells everything above.
 A **solar station** (`solar`) charges and empties its battery every day, so
 its routine is journaled only (`solarRoutine`): the charging, the full
@@ -767,7 +767,7 @@ Values are written the way the language writes numbers ("12 345,6" /
 "12,345.6"), with the unit of the meter (kWh, m³; none for heating). A
 number typed with no dialogue open offers the readings.
 
-**Settings.** `/settings` → 🔢 picks the meters of the home (the meter
+**Settings.** `/settings` → 💰 Rent and meters → 🔢 picks the meters of the home (the meter
 dialogue, the reminders, the home status and the readers only deal with
 those). An electricity meter with two zones (day T1 and night T2, as the
 Ukrainian tariffs have them) is switched on there, next to the electricity
@@ -779,10 +779,11 @@ the readings of the one-zone meter before stay in their months, and a zone
 has no previous value to compare with until its first month. The readers
 are told the zones (`electricity_day` / `electricity_night` by T1/T2,
 1.8.1/1.8.2, a sun or a moon on the display); a photo of the electricity
-without a zone asks which one; → 📷 says in words what the two readers are (the home server: photos
-stay at home; Google: a free key, photos go to Google), switches them, takes
-the Google key (its message is deleted as soon as it is read, it is only
-shown masked) and checks the readers (`Reader.Check`: the Ollama model is
+without a zone asks which one. `/settings` → 🤖 AI → 📷 Photos says in words what the two readers are (the home server: photos
+stay at home; Google: a free key, photos go to Google), switches them
+and checks the readers; the Google key and the address of the home server
+are taken in 🤖 AI → 🔑 Keys and servers (`set:prov`; the message with the
+key is deleted as soon as it is read, the key is only shown masked). The check (`Reader.Check`: the Ollama model is
 pulled, the key is accepted), with what to do about a failure; a reader
 switched on and a key entered are checked at once. The address and the
 models are in "🛠 For technicians" (`set:ocr:adv`).
@@ -859,7 +860,7 @@ for every use of a model in the bot (the assistant computes in SQL and Go,
    `receipt_template_discarded`, and the file stays unread). Every later
    file of the layout is read at step 2, with no model (`receipt_template_used`, `hits`). An issuer that changes its
    layout has a new signature: the new layout is learned, the old template
-   stays until the owner forgets it (`/settings` → 📷 → 📄, with the labels
+   stays until the owner forgets it (`/settings` → 🤖 AI → 📷 Photos → 📄, with the labels
    of each layout; `receipt_template_deleted`).
 5. **The utility of a service** is what the home said (the 🏷 button of the
    card sets the category of a service and remembers it,
@@ -1028,7 +1029,7 @@ that seals the Telegram token and the Gemini keys of the homes, AES-256-GCM,
 `internal/secret`; a value sealed for one use does not open for another)
 and `telegram.token` (the sealed copy of the token). A dump of the database
 alone gives no secret away; a database restored without the volume needs
-the token again (the panel asks) and the Gemini key (`/settings` → 📷).
+the token again (the panel asks) and the Gemini key (`/settings` → 🤖 AI → 🔑 Keys and servers).
 Gemini keys an earlier version kept as they were are sealed at start-up
 (`postgres.SealSecrets`).
 
@@ -1394,7 +1395,7 @@ each toggle one screen further (`inv:alertsall:<id>`).
 The release pipeline stamps the build into `internal/buildinfo` with
 `-ldflags -X`: the commit, the build number (the CI run), the date and who
 started it (the GitHub user of the push), and the repository for the commit
-link. `buildinfo.Get` gives them to `/about` (and the ℹ️ menu button) and
+link. `buildinfo.Get` gives them to `/about` (and the ℹ️ About button of the help and of 🛠 System) and
 `homebot -version`; without a build number it is no release, and what is
 missing comes from Go's own VCS information of the checkout (the revision,
 its time, uncommitted changes) or reads "unknown". The Dockerfile takes the
@@ -1428,7 +1429,7 @@ before the builds were numbered). `/changes` and ℹ️ About → 📜 What's ne
 page through it, four entries a page. A release build that starts with
 entries newer than the last told (`config.Config.ChangesSeen`) sends every
 person of the home who did not turn it off (`users.news_off`: ⚙️ Settings →
-🆕 Update news, or 🔕 under the message) what they brought, once; the
+🆕 Update news, for the owner under 🔔 Alerts and digests, or 🔕 under the message) what they brought, once; the
 first build with the changelog tells only its own entry, a local or test
 build tells nothing, and a send that fails for want of a connection leaves
 the news to the next start. The assistant's `about_bot` tool (§16) reads
@@ -1572,7 +1573,7 @@ questions go with the journal after `history_months`.
 
 **In the chat** (`internal/telegram/assistant.go`). The owner switches the
 assistant on in /settings → 🤖 AI → 🤖 Assistant and picks the home server
-(the photo reader's Ollama address) or Google (the photo reader's key), and
+(the Ollama address of 🔑 Keys and servers) or Google (the key given there), and
 a model (empty: the photo reader's); the screen warns that with Google the
 data a question needs goes to Google, checks the model with one short
 request, and sums up the last 30 days of the log. Then any text the bot

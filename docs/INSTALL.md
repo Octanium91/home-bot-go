@@ -123,22 +123,24 @@ volumes, the database included), `docker compose up -d`.
 
 The wizard asks only what the reminders need. Afterwards, as the owner:
 
-* **The time zone of the home**: /settings → 🕒 (the button shows the
-  zone, next to the language). A new home starts in
-  `Europe/Kyiv`; the zone new homes start in is 🛠 For technicians → 🕐.
+* **The time zone of the home**: /settings → 📍 Home → 🕒 (the button
+  shows the zone). A new home starts in `Europe/Kyiv`; the zone new homes
+  start in is /settings → 🛠 System → 🛠 For technicians → 🕐.
   Reminders, digests, quiet nights and schedules follow the home's zone.
 * **The city**: /settings → 📍 Home → 🏠 Change the address. The wizard does
   not ask; without a city there is no weather in the digests, no city
   events, and no schedules at sunrise or sunset.
 * **The inverter**, if the wizard did not find it: set the network to
-  search, 🛠 For technicians → 🌐 Networks (for example `192.168.1.0/24`),
+  search, /settings → 🛠 System → 🛠 For technicians → 🌐 Networks (for example `192.168.1.0/24`),
   then `/rescan`; or see host networking below. A Solarman Wi-Fi logger
   also asks for its serial number when added by address: the 10 digits on
   the sticker of the logger.
-* **Photos** (🤖 AI → 📷 Photos) and **the assistant** (🤖 AI → 🤖 Assistant), if
-  wanted: see Ollama below.
-* **The digests** are each person's own: /settings → 🌅 Morning digest and
-  🌙 Evening digest.
+* **Photos** (/settings → 🤖 AI → 📷 Photos) and **the assistant**
+  (🤖 AI → 🤖 Assistant), if wanted: the Google key or the address of the
+  home server goes into 🤖 AI → 🔑 Keys and servers; see Ollama below.
+* **The digests** are each person's own: /settings → 🔔 Alerts and digests
+  (the owner; the others have them in /settings itself) → 🌅 Morning digest
+  and 🌙 Evening digest.
 
 The token is given **once**. Later it is changed in the bot: /settings → 🛠
 System → 🛠 For technicians → 🔑 Bot token. The panel takes another token
@@ -193,7 +195,8 @@ model `qwen2.5vl`. Download it once on the Ollama machine:
 ollama pull qwen2.5vl
 ```
 
-The address and the model are changed in 📷 Photos → 🛠 For technicians.
+The address is changed in 🤖 AI → 🔑 Keys and servers → 🔗 Ollama address,
+the model in 📷 Photos → 🛠 For technicians.
 
 * On Linux, Ollama listens on `127.0.0.1` only, while the container comes
   through the Docker bridge. Either run the bot with host networking (above)
@@ -215,8 +218,8 @@ receipt is not read and the bill is recorded with `/pay`. 📄 Upload receipt
 in `/pay` → 💡 Utilities tells the bot beforehand that the files are a
 utilities receipt.
 
-**The assistant** (🤖 AI → 🤖 Assistant) uses the photo reader's
-Ollama or Google key. It starts set to **Google**, but without a Google key
+**The assistant** (🤖 AI → 🤖 Assistant) uses the Ollama address or the
+Google key of 🔑 Keys and servers. It starts set to **Google**, but without a Google key
 it does not answer and nothing goes to Google; switch it to the home server
 to keep the questions at home. A local model must support tool
 calling and fit an 8k context (`OLLAMA_CONTEXT_LENGTH=8192`); with no model
@@ -251,8 +254,8 @@ The assistant does not have to be on for voice to work.
 | Who listens | What it needs | Where the voice goes |
 |---|---|---|
 | 🖥 Speech server | a server with the OpenAI-style `/v1/audio/transcriptions`: whisper.cpp (below) or speaches | stays at home |
-| 🏠 Ollama | a model that takes sound, e.g. `ollama pull gemma4:e4b`, on the Ollama of 📷 Photos | stays at home |
-| ☁️ Google | the Google key of 📷 Photos | to Google; spends tokens |
+| 🏠 Ollama | a model that takes sound, e.g. `ollama pull gemma4:e4b`, on the Ollama of 🔑 Keys and servers | stays at home |
+| ☁️ Google | the Google key of 🔑 Keys and servers | to Google; spends tokens |
 
 🩺 Check on that screen asks the chosen one with a second of a tone the bot
 makes itself and tells how long it took; for Ollama it first asks whether
@@ -409,7 +412,7 @@ checkout of the repository):
 Back up the database and `botdata` **together**. The Telegram token and the Gemini key are
 encrypted in the database with `secret.key`. A database restored without
 that file works, but needs the token again (the panel asks for it), the
-Gemini key again (📷 Photos), and the devices new keys and the broker again
+Gemini key again (🤖 AI → 🔑 Keys and servers), and the devices new keys and the broker again
 (📡 Devices).
 
 Run in the folder of `docker-compose.yml`, with the bot running:

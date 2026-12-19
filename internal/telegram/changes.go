@@ -95,7 +95,12 @@ func (b *Bot) cbChangesButton(ctx context.Context, c *call, arg string) {
 			return
 		}
 		b.log.Info("telegram: update news off", "user", c.actor.ID)
-		b.answer(ctx, c, b.t(lang, "bot.changes.muted"), true)
+		// Where it is turned back on: the owner has it one screen deeper.
+		muted := "bot.changes.muted"
+		if c.may(permConfigure) {
+			muted += "_owner"
+		}
+		b.answer(ctx, c, b.t(lang, muted), true)
 		b.setKeyboard(ctx, c.chatID, c.in.messageID, keyboard(row(btn(b.t(lang, "bot.changes.btn_all"), cbChanges+"open"))))
 		return
 	}
