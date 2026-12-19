@@ -30,7 +30,7 @@
   "voice.settings.fallback_on": "If it fails: ☁️ Google takes over (this spends tokens).",
   "voice.settings.fallback_off": "If it fails: nobody takes over, no tokens are spent.",
   "voice.settings.note_off": "Pick who listens: a speech server of your own (whisper.cpp, see INSTALL.md), a model of your Ollama that takes sound, or Google with the key of 📷 Photos.",
-  "voice.settings.note_local": "The voice stays at home: the bot sends it to your speech server (whisper.cpp or another one with the OpenAI-style API) together with the words of your lists as a hint. On a processor a long message takes up to a minute.",
+  "voice.settings.note_local": "The voice stays at home: the bot sends it to your speech server (whisper.cpp or another one with the OpenAI-style API) together with the words of your lists as a hint. On a processor a long message may take up to a minute (an estimate).",
   "voice.settings.note_ollama": "The voice stays at home, with the Ollama of 📷 Photos. The model must take sound, e.g. {{.Example}}; one message at a time, like the photos.",
   "voice.settings.note_gemini": "The voice goes to Google with the key of 📷 Photos; every message spends tokens (📊 AI usage).",
   "voice.settings.no_key": "⚠️ Google needs a key: 🧰 More → 📷 Photos → 🔑.",

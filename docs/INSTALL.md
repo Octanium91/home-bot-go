@@ -263,8 +263,8 @@ the bot: 🎙 Speech recognition → 🖥 Speech server, and the address:
 
 * `WHISPER_MODEL`: `large-v3-turbo-q8_0` by default, the best for
   Ukrainian and Russian that is still quick on a processor. `small` or
-  `base` are several times faster and hear worse. The `q5_0` files are
-  smaller but slower on a processor: do not take them for speed.
+  `base` should be quicker and hear worse. The `q5_0` files are smaller
+  but are reported to be no quicker on a processor (not measured here).
 * `WHISPER_CPUS` and `WHISPER_THREADS` (4 and 4): how much of the machine a
   transcription may take. Leave a couple of cores free, so that the bot
   keeps reading the inverters while somebody talks.

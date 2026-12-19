@@ -16,7 +16,7 @@
 #   host only. Do not open it to the network.
 # * The model is downloaded once, at the first start, into the whispermodels
 #   volume (large-v3-turbo-q8_0: about 0.9 GB, good Ukrainian and Russian on
-#   a processor; q5_0 files are slower there, not faster).
+#   a processor; q5_0 files are reported to be no quicker there).
 # * WHISPER_CPUS and WHISPER_THREADS bound what a transcription takes from
 #   the machine, so that the bot (and the reading of the inverters) is never
 #   starved: leave at least a couple of cores free.
