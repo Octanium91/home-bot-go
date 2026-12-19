@@ -307,6 +307,9 @@ type generateResponse struct {
 	Done          bool   `json:"done"`
 	DoneReason    string `json:"done_reason"`
 	TotalDuration int64  `json:"total_duration"`
+	// PromptEvalCount and EvalCount are the tokens read and written.
+	PromptEvalCount int `json:"prompt_eval_count"`
+	EvalCount       int `json:"eval_count"`
 	// Error is set by some Ollama versions even with a 200 status.
 	Error string `json:"error"`
 }
@@ -363,6 +366,7 @@ func (c *Client) Read(ctx context.Context, r ocr.Request) (*ocr.Extraction, erro
 	if ext.Model == "" {
 		ext.Model = c.model
 	}
+	ext.PromptTokens, ext.OutputTokens = gr.PromptEvalCount, gr.EvalCount
 	ext.Elapsed = time.Since(start)
 
 	slog.Debug("ollama: extraction finished",

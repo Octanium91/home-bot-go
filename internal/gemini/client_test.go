@@ -29,7 +29,8 @@ func answer(parts ...map[string]any) map[string]any {
 			"content":      map[string]any{"role": "model", "parts": parts},
 			"finishReason": "STOP",
 		}},
-		"modelVersion": "gemini-3.5-flash-001",
+		"modelVersion":  "gemini-3.5-flash-001",
+		"usageMetadata": map[string]any{"promptTokenCount": 1300, "candidatesTokenCount": 60, "thoughtsTokenCount": 40},
 	}
 }
 
@@ -79,8 +80,9 @@ func TestReadMeter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
-	if v, ok := ext.ReadingValue(); !ok || v != 12345.6 || ext.MeterType != "electricity" || ext.Model != "gemini-3.5-flash-001" || ext.Elapsed <= 0 {
-		t.Errorf("extraction = %s (%+v)", ext, ext)
+	if v, ok := ext.ReadingValue(); !ok || v != 12345.6 || ext.MeterType != "electricity" || ext.Model != "gemini-3.5-flash-001" || ext.Elapsed <= 0 ||
+		ext.PromptTokens != 1300 || ext.OutputTokens != 100 {
+		t.Errorf("extraction = %s (%+v), tokens %d/%d", ext, ext, ext.PromptTokens, ext.OutputTokens)
 	}
 
 	if req.Method != http.MethodPost || req.URL.Path != "/v1beta/models/"+DefaultModel+":generateContent" {

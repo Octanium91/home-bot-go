@@ -502,6 +502,9 @@ func TestPDFLayoutLearnedOnce(t *testing.T) {
 	if chat.calls() != 1 || len(log.reqs) != 1 {
 		t.Errorf("the model was asked again: %v", chat.asked)
 	}
+	if rows := d.aiRows(); len(rows) != 1 || rows[0].Feature != domain.AILearning || rows[0].PromptTokens != 100 || rows[0].ActorID == 0 {
+		t.Errorf("ledger = %+v", rows)
+	}
 	used := d.journaled(domain.EntryReceiptTemplateUsed)
 	if len(used) != 1 || used[0]["template"] != "Testbank" || used[0]["pages"] != 1 || used[0]["hits"] != 1 {
 		t.Errorf("used = %+v", used)

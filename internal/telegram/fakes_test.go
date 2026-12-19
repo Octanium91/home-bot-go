@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -51,6 +53,9 @@ type memDB struct {
 	reminders   map[string]bool
 	photos      map[int64]*domain.Photo
 	nextPhoto   int64
+	// aiUsage and aiPrices are the usage ledger (memAIUsage).
+	aiUsage  []domain.AIUsage
+	aiPrices map[string]domain.AIPrice
 	// clock is the time the photo rows see (RetryAt, UpdatedAt): the bot's.
 	clock func() time.Time
 	// rentCheckDelay makes Payments.HasRentForPeriod pause after its lookup
@@ -85,7 +90,61 @@ func (db *memDB) repos() *domain.Repositories {
 		ReminderLog:   &memReminderLog{db},
 		Photos:        &memPhotos{db},
 		Invites:       &memInvites{db},
+		AIUsage:       &memAIUsage{db},
 	}
+}
+
+// memAIUsage implements domain.AIUsageRepository: rows are kept as added
+// (List sums nothing, Summarize does).
+type memAIUsage struct{ db *memDB }
+
+func (m *memAIUsage) Add(_ context.Context, u domain.AIUsage) error {
+	m.db.mu.Lock()
+	defer m.db.mu.Unlock()
+	m.db.aiUsage = append(m.db.aiUsage, u)
+	return nil
+}
+
+func (m *memAIUsage) List(_ context.Context, homeID int64, from, to time.Time) ([]domain.AIUsage, error) {
+	m.db.mu.Lock()
+	defer m.db.mu.Unlock()
+	var out []domain.AIUsage
+	for _, u := range m.db.aiUsage {
+		if u.HomeID == homeID && !u.Day.Before(from) && !u.Day.After(to) {
+			out = append(out, u)
+		}
+	}
+	return out, nil
+}
+
+func (m *memAIUsage) Prices(context.Context, int64) (map[string]domain.AIPrice, error) {
+	m.db.mu.Lock()
+	defer m.db.mu.Unlock()
+	return maps.Clone(m.db.aiPrices), nil
+}
+
+func (m *memAIUsage) SetPrice(_ context.Context, _ int64, p domain.AIPrice) error {
+	m.db.mu.Lock()
+	defer m.db.mu.Unlock()
+	if m.db.aiPrices == nil {
+		m.db.aiPrices = map[string]domain.AIPrice{}
+	}
+	m.db.aiPrices[p.Model] = p
+	return nil
+}
+
+func (m *memAIUsage) DeletePrice(_ context.Context, _ int64, model string) error {
+	m.db.mu.Lock()
+	defer m.db.mu.Unlock()
+	delete(m.db.aiPrices, model)
+	return nil
+}
+
+// aiRows returns the usage rows recorded.
+func (tb *testBot) aiRows() []domain.AIUsage {
+	tb.db.mu.Lock()
+	defer tb.db.mu.Unlock()
+	return slices.Clone(tb.db.aiUsage)
 }
 
 // now is the time the rows see: the bot's clock in the tests.

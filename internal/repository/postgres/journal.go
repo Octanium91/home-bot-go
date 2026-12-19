@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -76,6 +77,8 @@ var sqlPrune = []string{
 	`DELETE FROM assistant_requests a
 	  WHERE a.asked_at < $1::timestamptz - make_interval(months => COALESCE(
 	          (SELECT s.history_months::int FROM home_settings s WHERE s.user_id = a.user_id), $2::int))`,
+	`DELETE FROM ai_usage
+	  WHERE day < ($1::timestamptz - make_interval(months => ` + aiUsageMonths + `))::date AND $2::int IS NOT NULL`,
 	`UPDATE photos p SET image = NULL
 	  WHERE p.image IS NOT NULL
 	    AND p.created_at < $1::timestamptz - make_interval(months => COALESCE(
@@ -93,7 +96,11 @@ var sqlPruneFuture = []string{
 	`DELETE FROM inverter_days WHERE day > ($1::timestamptz + interval '1 day')::date`,
 	`DELETE FROM bot_outages WHERE started_at > $1::timestamptz + interval '1 day'`,
 	`DELETE FROM assistant_requests WHERE asked_at > $1::timestamptz + interval '1 day'`,
+	`DELETE FROM ai_usage WHERE day > ($1::timestamptz + interval '1 day')::date`,
 }
+
+// aiUsageMonths is domain.AIUsageMonths in SQL.
+var aiUsageMonths = strconv.Itoa(domain.AIUsageMonths)
 
 // scanJournalEntry reads one event_log row in sqlJournalList order.
 func scanJournalEntry(r rowScanner) (*domain.JournalEntry, error) {

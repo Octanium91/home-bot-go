@@ -57,10 +57,11 @@ func generateServer(t *testing.T, reply string, cap *capturedRequest) *httptest.
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"model":       "test-vision:latest",
-			"response":    reply,
-			"done":        true,
-			"done_reason": "stop",
+			"model":             "test-vision:latest",
+			"response":          reply,
+			"done":              true,
+			"done_reason":       "stop",
+			"prompt_eval_count": 1500, "eval_count": 40,
 		})
 	}))
 	t.Cleanup(srv.Close)
@@ -124,8 +125,12 @@ func TestExtract_RequestBody(t *testing.T) {
 	srv := generateServer(t, `{"kind":"unknown","amount":null,"currency":null,"date":null,"category":null,"reading":null,"meter_type":null,"confidence":0.1,"text":""}`, &cap)
 	c := New(srv.URL, "qwen2.5vl", 5*time.Second)
 
-	if _, err := c.Read(context.Background(), ocr.Request{Images: [][]byte{testImage}}); err != nil {
+	ext, err := c.Read(context.Background(), ocr.Request{Images: [][]byte{testImage}})
+	if err != nil {
 		t.Fatalf("Extract: %v", err)
+	}
+	if ext.PromptTokens != 1500 || ext.OutputTokens != 40 {
+		t.Errorf("usage = %d/%d", ext.PromptTokens, ext.OutputTokens)
 	}
 
 	if cap.method != http.MethodPost || cap.path != "/api/generate" {

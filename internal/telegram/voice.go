@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Octanium91/home-bot-go/internal/aiusage"
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/llm"
 	"github.com/Octanium91/home-bot-go/internal/ocr"
@@ -121,6 +122,15 @@ func (b *Bot) voiceListener(s *domain.HomeSettings) (llm.Transcriber, bool) {
 
 // logVoice writes the transcription to the assistant's log.
 func (b *Bot) logVoice(ctx context.Context, c *call, listener llm.Transcriber, start time.Time, text string, usage llm.Usage, err error) {
+	ledger := domain.AIUsage{HomeID: c.home.ID, ActorID: c.actor.ID, Day: aiusage.Local(start, c.home.Location()), Feature: domain.AIVoice,
+		Provider: ocr.ReaderGemini, PromptTokens: int64(usage.PromptTokens), OutputTokens: int64(usage.OutputTokens)}
+	if m, ok := listener.(interface{ Model() string }); ok {
+		ledger.Model = m.Model()
+	}
+	if err != nil {
+		ledger.Failed = 1
+	}
+	aiusage.Record(ctx, b.deps.Repos.AIUsage, b.log, ledger)
 	if b.deps.Repos.AssistantLog == nil {
 		return
 	}

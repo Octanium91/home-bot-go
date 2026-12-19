@@ -172,7 +172,12 @@ type generateResponse struct {
 	PromptFeedback *struct {
 		BlockReason string `json:"blockReason"`
 	} `json:"promptFeedback"`
-	ModelVersion string `json:"modelVersion"`
+	ModelVersion  string `json:"modelVersion"`
+	UsageMetadata struct {
+		PromptTokenCount     int `json:"promptTokenCount"`
+		CandidatesTokenCount int `json:"candidatesTokenCount"`
+		ThoughtsTokenCount   int `json:"thoughtsTokenCount"`
+	} `json:"usageMetadata"`
 }
 
 // Read implements ocr.Reader.
@@ -229,6 +234,8 @@ func (c *Client) Read(ctx context.Context, r ocr.Request) (*ocr.Extraction, erro
 		ext.Model = c.model
 	}
 	ext.Elapsed = time.Since(start)
+	ext.PromptTokens = gr.UsageMetadata.PromptTokenCount
+	ext.OutputTokens = gr.UsageMetadata.CandidatesTokenCount + gr.UsageMetadata.ThoughtsTokenCount
 	slog.Debug("gemini: extraction finished", "model", ext.Model, "elapsed", ext.Elapsed,
 		"kind", ext.Kind, "confidence", ext.Confidence, "finish_reason", gr.Candidates[0].FinishReason)
 	return ext, nil

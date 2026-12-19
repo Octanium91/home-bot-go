@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-telegram/bot/models"
 
+	"github.com/Octanium91/home-bot-go/internal/aiusage"
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/llm"
 	"github.com/Octanium91/home-bot-go/internal/ocr"
@@ -92,6 +93,15 @@ func (b *Bot) Advise(ctx context.Context, home, person *domain.User, lang domain
 			q.Status = "no_answer"
 		}
 	}
+	usage := domain.AIUsage{HomeID: home.ID, ActorID: person.ID, Day: aiusage.Local(start, home.Location()), Feature: domain.AIDigest,
+		Provider: q.Provider, Model: q.Model, PromptTokens: int64(q.PromptTokens), OutputTokens: int64(q.OutputTokens)}
+	switch {
+	case err != nil:
+		usage.Failed = 1
+	case opts.Search:
+		usage.Searches = 1 // one request with the search on; Gemini may run several queries in it
+	}
+	aiusage.Record(ctx, b.deps.Repos.AIUsage, b.log, usage)
 	if b.deps.Repos.AssistantLog != nil {
 		lctx, lcancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		if err := b.deps.Repos.AssistantLog.Add(lctx, q); err != nil {

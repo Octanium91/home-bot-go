@@ -45,11 +45,15 @@ func TestReadChain(t *testing.T) {
 	t.Run("fallback after an error and an empty answer", func(t *testing.T) {
 		down := &fakeReader{name: ReaderOllama, err: fmt.Errorf("dial: %w", ErrUnavailable)}
 		empty := &fakeReader{name: "second", ext: &Extraction{Kind: KindUnknown, Text: "blurry"}}
-		ok := &fakeReader{name: ReaderGemini, ext: &Extraction{Kind: KindMeter, Reading: f(7)}}
+		ok := &fakeReader{name: ReaderGemini, ext: &Extraction{Kind: KindMeter, Reading: f(7), PromptTokens: 900, OutputTokens: 50}}
 		var next []string
 		res := ReadChainNotify(context.Background(), []Reader{down, empty, ok}, Request{}, func(r string) { next = append(next, r) })
 		if res.Reader != ReaderGemini || res.Model != "gemini-model" || strings.Join(res.Tried, ",") != "ollama,second,gemini" {
 			t.Fatalf("result = %+v", res)
+		}
+		if c := res.Calls; len(c) != 3 || !c[0].Failed || c[1].Failed || c[2].Reader != ReaderGemini || c[2].Model != "gemini-model" ||
+			c[2].PromptTokens != 900 || c[2].OutputTokens != 50 {
+			t.Errorf("calls = %+v", res.Calls)
 		}
 		if strings.Join(next, ",") != "second,gemini" {
 			t.Errorf("told of the readers taking over: %v", next)

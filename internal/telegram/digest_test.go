@@ -144,6 +144,13 @@ func TestAdviseSearchesForEvents(t *testing.T) {
 	if _, ok := got[domain.DigestEvents]; ok || chats.ollama.opts.Search || got[domain.DigestHolidays] != "St. Nicholas Day" {
 		t.Errorf("Ollama: %v, search %v", got, chats.ollama.opts.Search)
 	}
+	// Both in the ledger, on the person of the digest; the search counted
+	// for Gemini only.
+	rows := tb.aiRows()
+	if len(rows) != 2 || rows[0].Feature != domain.AIDigest || rows[0].Provider != ocr.ReaderGemini || rows[0].Searches != 1 ||
+		rows[0].ActorID != home.ID || rows[1].Provider != ocr.ReaderOllama || rows[1].Searches != 0 {
+		t.Errorf("ledger = %+v", rows)
+	}
 	if strings.Contains(digestPrompt(domain.LangEN, []domain.DigestPart{domain.DigestHolidays}, false), "EVENTS") {
 		t.Error("the prompt asks for events not chosen")
 	}

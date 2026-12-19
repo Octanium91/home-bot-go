@@ -84,6 +84,8 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 | `device_schedules` | the schedules of the devices (§18): `device_id` (cascade), `action`, `params` (JSONB), `kind` (`weekly`, `interval`, `monthly`, `sun`, `once`) and `spec` (JSONB, `domain.ScheduleSpec`: `days` a bit per weekday, `times` minutes of the home's day, `date`, `every` / `from` / `to`, `month_days` with -1 the last, `sun` / `offset`), `conditions` (JSONB, `domain.ScheduleCondition`: `grid`, `battery_min` / `battery_max`, `state`), `enabled` / `paused_why`, `report` (`all` / `failures`), `created_by` (whose rights it runs with), `updated_at` (Telegram's time of the last save: occurrences before it are not run, and the runner stops a schedule only if it was not saved since it read it) (migration 00021) |
 | `device_schedule_runs` | an occurrence of a schedule, `(schedule_id, due_at)` unique: claimed (`started`, `missed` or `skipped`) before the command goes out, then `ok` / `failed` / `no_answer` / `unknown` with the device's text (for `missed`, why; for `skipped`, the condition and its value then as JSON); pruned daily after 90 days |
 | `home_items` | the lists of a home (§17): `kind` `plan` (with `due_date` and maybe `due_time`: a plan; without: a note) or `shopping`, `text`, `owner_id` (NULL: the home's, the default; else one person's own), `done` / `done_at`, `created_by`; bought entries go a week after the tick, past plans with the journal (migration 00017). A plan's reminder (§17, migration 00027): `notes` (its steps, one per line), `repeat_days` (the weekdays, bit 1 << weekday; 0 once) from `due_date` to `until_date` (inclusive; none: for good, never pruned), `remind` (a message at `due_time`), `last_done`, `snooze_until`, `skip_from` / `skip_until` |
+| `ai_usage` | the usage ledger of the models (§16.1): one row per home, local day, person (0: the home itself), feature (`assistant`, `digest`, `ocr`, `voice`, `learning`), provider and model, adding up requests, failed ones, prompt and output tokens and searches; kept 13 months whatever `history_months` (migration 00030) |
+| `ai_prices` | the prices the owner set per model, US dollars per 1M prompt/output tokens and per 1000 searches, for the estimate on the AI usage screen (migration 00030) |
 | `assistant_requests` | every question to the assistant (§16): the home and who asked (role, language of the answer), the question, the answer, the status and error, provider, model, `prompt_version`, rounds, tokens, duration, the 👍/👎 `feedback`; pruned with the journal (`history_months`) (migration 00014) |
 | `assistant_steps` | the tool calls of a question in order: round, tool, arguments (`JSONB`), the result the model got, rows, whether rows were left out, error, duration |
 | `locations` | city + address (1:1 with user; set in `/settings` → More, the wizard does not ask) |
@@ -1412,6 +1414,26 @@ another language (a Russian phrase heard as Polish). The bot quotes what it
 heard ("🎤 «…»") as a reply to the voice, then goes on with those words; the
 transcription is logged (`[voice] N s`) and counts against the person's
 questions an hour.
+
+### 16.1 AI usage (`internal/aiusage`, `internal/telegram/settings_ai.go`)
+
+Every request to a model is added to `ai_usage` where it is sent, by
+`aiusage.Record` (detached, logged on failure, never failing the caller):
+the photo readers through `readWith` (each reader asked, from
+`ocr.Result.Calls`; Gemini reports `usageMetadata`, Ollama its eval counts),
+the assistant once per question (`rounds + retries` requests), the digest's
+AI parts (on the person; a request with Google Search on counts one search,
+though Gemini may run several queries in it), voice messages and the PDF
+layout and service questions. The day is the home's local date. Ollama runs
+on the home's own machine: it is counted but never priced.
+
+⚙️ Settings → 🧰 More → 📊 AI usage (`set:aiu`) shows today and this month:
+totals, by feature, the five people who used the most and the models. The
+owner may type a price for a billed model (`set:aiu:p:<n>`, "input output
+[search]", 0 forgets it, stored in `ai_prices`); the screen then shows an
+estimate in dollars, labelled as one: free quotas and discounts are not
+known to the bot. There are no limits yet; the ledger is what they will
+read.
 
 ## 17. Lists (`internal/service/items.go`, `internal/telegram/lists.go`)
 

@@ -104,6 +104,9 @@ type Result struct {
 	// Failures lists the readers tried before (or instead of) the one that
 	// succeeded, in order.
 	Failures []Failure
+	// Calls is every request sent to a reader, in order, with what it cost
+	// (for the usage ledger).
+	Calls []Call
 	// Tried lists the names of every reader asked, in order.
 	Tried []string
 }
@@ -114,6 +117,14 @@ type Result struct {
 // ctx bounds the whole chain.
 func ReadChain(ctx context.Context, readers []Reader, req Request) Result {
 	return ReadChainNotify(ctx, readers, req, nil)
+}
+
+// Call is one request to a reader: who, which model, what it cost and
+// whether it failed (a request with no answer costs nothing known).
+type Call struct {
+	Reader, Model              string
+	PromptTokens, OutputTokens int
+	Failed                     bool
 }
 
 // ReadChainNotify is ReadChain calling next (when not nil) with the name of
@@ -131,9 +142,15 @@ func ReadChainNotify(ctx context.Context, readers []Reader, req Request, next fu
 		res.Tried = append(res.Tried, r.Name())
 		ext, err := r.Read(ctx, req)
 		if err != nil {
+			res.Calls = append(res.Calls, Call{Reader: r.Name(), Model: r.Model(), Failed: true})
 			res.Failures = append(res.Failures, Failure{Reader: r.Name(), Err: err})
 			continue
 		}
+		call := Call{Reader: r.Name(), Model: ext.Model, PromptTokens: ext.PromptTokens, OutputTokens: ext.OutputTokens}
+		if call.Model == "" {
+			call.Model = r.Model()
+		}
+		res.Calls = append(res.Calls, call)
 		res.Last = ext
 		if !ext.Usable(req.Meter) {
 			res.Failures = append(res.Failures, Failure{Reader: r.Name(), Err: ErrNothingRead})

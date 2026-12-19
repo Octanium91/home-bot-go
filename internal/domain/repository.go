@@ -360,6 +360,9 @@ type Repositories struct {
 	// AssistantLog keeps the questions to the assistant; nil records
 	// nothing (tests).
 	AssistantLog AssistantLogRepository
+	// AIUsage is the usage ledger of the models; nil records nothing
+	// (tests).
+	AIUsage AIUsageRepository
 	// Items are the lists of the homes (plans, notes, shopping).
 	Items ItemRepository
 	// Devices are the devices talking over MQTT (internal/devices).

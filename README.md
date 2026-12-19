@@ -81,6 +81,9 @@ questions in plain words.
   journal, payments and readings (for those who see the money), what is new
   in the bot. It keeps the lists too: "add milk", "move the doctor to
   Thursday", with ↩️ Undo. A local model (Ollama) or Google Gemini.
+  📊 AI usage (/settings → 🧰 More) shows what the models cost: today and
+  this month, by feature, person and model, in dollars once you set the
+  prices.
 * **No internet, no problem.** Notifications that cannot reach Telegram
   (no internet, the server restarting after a power cut) are kept and
   delivered as one message, with the outages and what happened meanwhile,
@@ -181,7 +184,7 @@ people use; the rest answer when typed.
 | `/meters` | a checklist of the month's meter readings (or the previous month's): tap a meter and type its value, or send its photo; a value lower than last month's is asked about first |
 | `/current_month` | the current month: the rent, the bills with their dates, the total; ◀️ / ▶️ walk the months, and a payment entered by mistake can be deleted there |
 | `/report [3\|6\|12]` | the reports menu; with a number, the last N months: per month, the total, the monthly average and what it went on |
-| `/settings` | the owner: the rent, the meters, the hour of the reminders, the inverters and their alerts, their own alerts, the digests, the update news, the people, the language and the time zone; 🧰 More: the address, the utilities line of the home status, photo recognition, the assistant, 📡 devices, the event history, About, the settings of the bot, the reset. Everybody else: their alerts, the digests, the update news and the language |
+| `/settings` | the owner: the rent, the meters, the hour of the reminders, the inverters and their alerts, their own alerts, the digests, the update news, the people, the language and the time zone; 🧰 More: the address, the utilities line of the home status, photo recognition, the assistant, 📊 AI usage, 📡 devices, the event history, About, the settings of the bot, the reset. Everybody else: their alerts, the digests, the update news and the language |
 | `/users` | the people of the home: invite somebody with a one-time link, change a role, block or remove a member, withdraw an unused link |
 | `/devices` | the devices of the home (MQTT and Wi-Fi): their states and actions, schedules, adding and searching, the broker |
 | `/rescan` | rescan the network for inverters |

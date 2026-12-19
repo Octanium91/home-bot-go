@@ -13,6 +13,7 @@ import (
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 
+	"github.com/Octanium91/home-bot-go/internal/aiusage"
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/fsm"
 	"github.com/Octanium91/home-bot-go/internal/gemini"
@@ -204,7 +205,9 @@ func (b *Bot) readTimeout(readers []ocr.Reader) time.Duration {
 
 // readWith asks the readers in turn within their timeouts; fallback (when
 // not nil) runs when a reader takes over from one that could not read.
-func (b *Bot) readWith(ctx context.Context, readers []ocr.Reader, req ocr.Request, fallback func(string)) ocr.Result {
+// Every request goes to the usage ledger of the home, on the person who
+// sent the photo.
+func (b *Bot) readWith(ctx context.Context, home *domain.User, sentBy int64, readers []ocr.Reader, req ocr.Request, fallback func(string)) ocr.Result {
 	for _, r := range readers {
 		if r.Name() == ocr.ReaderOllama {
 			// The home server's model works for one at a time.
@@ -215,7 +218,16 @@ func (b *Bot) readWith(ctx context.Context, readers []ocr.Reader, req ocr.Reques
 	}
 	rctx, cancel := context.WithTimeout(ctx, b.readTimeout(readers))
 	defer cancel()
-	return ocr.ReadChainNotify(rctx, readers, req, fallback)
+	res := ocr.ReadChainNotify(rctx, readers, req, fallback)
+	for _, call := range res.Calls {
+		u := domain.AIUsage{HomeID: home.ID, ActorID: sentBy, Day: aiusage.Local(b.now(), home.Location()), Feature: domain.AIOCR,
+			Provider: call.Reader, Model: call.Model, PromptTokens: int64(call.PromptTokens), OutputTokens: int64(call.OutputTokens)}
+		if call.Failed {
+			u.Failed = 1
+		}
+		aiusage.Record(ctx, b.deps.Repos.AIUsage, b.log, u)
+	}
+	return res
 }
 
 // --- storing -------------------------------------------------------------------
@@ -540,7 +552,7 @@ func (b *Bot) readOne(ctx context.Context, user *domain.User, settings *domain.H
 	start := time.Now()
 	var res ocr.Result
 	if readers := b.photoReaders(settings, p.Readers); len(readers) > 0 {
-		res = b.readWith(ctx, readers, ocr.Request{Images: [][]byte{img}, Meter: p.MeterPhoto(), Meters: settings.Meters},
+		res = b.readWith(ctx, user, p.SentBy, readers, ocr.Request{Images: [][]byte{img}, Meter: p.MeterPhoto(), Meters: settings.Meters},
 			b.fallbackProgress(ctx, lang, p))
 		if ctx.Err() != nil {
 			return true
@@ -593,7 +605,7 @@ func (b *Bot) readAlbum(ctx context.Context, unit []*domain.Photo) (retry bool) 
 	if len(ps) > 1 && !slices.ContainsFunc(ps, (*domain.Photo).MeterPhoto) {
 		if readers := b.photoReaders(settings, albumReaders(ps)); len(readers) > 0 {
 			start := time.Now()
-			res := b.readWith(ctx, readers, ocr.Request{Images: images, Meters: settings.Meters},
+			res := b.readWith(ctx, user, ps[0].SentBy, readers, ocr.Request{Images: images, Meters: settings.Meters},
 				b.fallbackProgress(ctx, lang, albumLead(ps, nil)))
 			if ctx.Err() != nil {
 				return true

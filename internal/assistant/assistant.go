@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Octanium91/home-bot-go/internal/aiusage"
 	"github.com/Octanium91/home-bot-go/internal/buildinfo"
 	"github.com/Octanium91/home-bot-go/internal/changelog"
 	"github.com/Octanium91/home-bot-go/internal/domain"
@@ -143,7 +144,7 @@ const logTimeout = 10 * time.Second
 
 // record writes the question to the log.
 func (a *Assistant) record(ctx context.Context, req Request, start time.Time, res *Result) {
-	if a.repos.AssistantLog == nil || req.Home == nil {
+	if req.Home == nil {
 		return
 	}
 	q := &domain.AssistantRequest{
@@ -161,6 +162,16 @@ func (a *Assistant) record(ctx context.Context, req Request, start time.Time, re
 	for i, s := range res.Steps {
 		q.Steps = append(q.Steps, domain.AssistantStep{N: i + 1, Round: s.Round, Tool: s.Tool, Args: s.Args,
 			Result: s.Result, Rows: s.Rows, Truncated: s.Truncated, Error: s.Err, Duration: s.Duration})
+	}
+	usage := domain.AIUsage{HomeID: req.Home.ID, ActorID: q.ActorID, Day: aiusage.Local(start, req.Home.Location()), Feature: domain.AIAssistant,
+		Provider: res.Provider, Model: res.Model, Requests: max(res.Rounds+res.Retries, 1),
+		PromptTokens: int64(res.Usage.PromptTokens), OutputTokens: int64(res.Usage.OutputTokens)}
+	if res.Err != nil {
+		usage.Failed = 1
+	}
+	aiusage.Record(ctx, a.repos.AIUsage, a.log, usage)
+	if a.repos.AssistantLog == nil {
+		return
 	}
 	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), logTimeout)
 	defer cancel()

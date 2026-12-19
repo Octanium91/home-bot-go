@@ -183,6 +183,7 @@ func NewRepositories(pool *pgxpool.Pool, opts ...Option) *domain.Repositories {
 		Photos:          &Photos{pool: pool},
 		Invites:         &Invites{pool: pool},
 		AssistantLog:    &AssistantLog{pool: pool},
+		AIUsage:         &AIUsage{pool: pool},
 		Receipts:        &Receipts{pool: pool},
 		Items:           &Items{pool: pool},
 		Devices:         &Devices{pool: pool, box: o.box},

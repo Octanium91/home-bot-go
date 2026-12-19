@@ -105,6 +105,15 @@ func TestVoiceBecomesAQuestion(t *testing.T) {
 		t.Errorf("log = %+v", log.reqs)
 	}
 
+	// And in the usage ledger: the voice and the question.
+	features := map[domain.AIFeature]domain.AIUsage{}
+	for _, u := range tb.aiRows() {
+		features[u.Feature] = u
+	}
+	if v := features[domain.AIVoice]; v.PromptTokens != 90 || v.Provider != ocr.ReaderGemini || len(features) != 2 || features[domain.AIAssistant].Requests < 1 {
+		t.Errorf("ledger = %+v", tb.aiRows())
+	}
+
 	tb.voice(t, 300)
 	tb.expectLast(t, "I listen to voice messages up to 90 s")
 }

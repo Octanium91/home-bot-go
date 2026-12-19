@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-telegram/bot/models"
 
+	"github.com/Octanium91/home-bot-go/internal/aiusage"
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/journal"
 	"github.com/Octanium91/home-bot-go/internal/llm"
@@ -301,6 +302,12 @@ func (b *Bot) askModel(ctx context.Context, user *domain.User, p *domain.Photo, 
 			q.Model = reply.Model
 		}
 	}
+	usage := domain.AIUsage{HomeID: user.ID, ActorID: p.SentBy, Day: aiusage.Local(start, user.Location()), Feature: domain.AILearning,
+		Provider: q.Provider, Model: q.Model, PromptTokens: int64(q.PromptTokens), OutputTokens: int64(q.OutputTokens)}
+	if err != nil {
+		usage.Failed = 1
+	}
+	aiusage.Record(ctx, b.deps.Repos.AIUsage, b.log, usage)
 	if b.deps.Repos.AssistantLog != nil {
 		lctx, lcancel := storeCtx(ctx)
 		if err := b.deps.Repos.AssistantLog.Add(lctx, q); err != nil {

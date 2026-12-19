@@ -55,6 +55,9 @@ type Extraction struct {
 	Model string
 	// Elapsed is the wall-clock time of the request.
 	Elapsed time.Duration
+	// PromptTokens and OutputTokens are what the request cost, as the
+	// model reported it (0 when it did not).
+	PromptTokens, OutputTokens int
 }
 
 // Item is one service of a bill that lists several (electricity, water,
