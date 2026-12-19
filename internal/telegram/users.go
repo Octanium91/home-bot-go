@@ -158,7 +158,7 @@ func (b *Bot) cbUsers(ctx context.Context, c *call, arg string) {
 			return
 		}
 		b.endDialogue(ctx, m)
-		b.tellMember(ctx, m, "bot.members.now_role", b.mainMenu(m.Lang(), m.Role))
+		b.tellMember(ctx, m, "bot.members.now_role", b.mainMenu(ctx, c.home.ID, m.Lang(), m.Role))
 		b.setChatCommands(ctx, m.ChatID, m.Lang(), m.Role)
 		show(b.memberCard(c, m))
 	case "block", "unblock":
@@ -172,7 +172,7 @@ func (b *Bot) cbUsers(ctx context.Context, c *call, arg string) {
 			b.tellMember(ctx, m, "bot.members.blocked_you", removeKeyboard())
 			b.dropChatCommands(ctx, m.ChatID)
 		} else {
-			b.tellMember(ctx, m, "bot.members.unblocked_you", b.mainMenu(m.Lang(), m.Role))
+			b.tellMember(ctx, m, "bot.members.unblocked_you", b.mainMenu(ctx, c.home.ID, m.Lang(), m.Role))
 			b.setChatCommands(ctx, m.ChatID, m.Lang(), m.Role)
 		}
 		show(b.memberCard(c, m))
@@ -385,7 +385,7 @@ func (b *Bot) welcomeMember(ctx context.Context, c *call) {
 	text := b.t(c.lang, "bot.members.welcome", map[string]any{
 		"Owner": c.home.DisplayName(), "YouCan": b.t(c.lang, "bot.members.you_can."+string(role)),
 	})
-	if _, err := b.sendMarkup(ctx, c.chatID, text, b.mainMenu(c.lang, role)); err != nil {
+	if _, err := b.sendMarkup(ctx, c.chatID, text, b.mainMenu(ctx, c.home.ID, c.lang, role)); err != nil {
 		b.log.Warn("telegram: welcome a member", "member", c.actor.ID, "err", err)
 	}
 	if c.home.ChatID == 0 || c.home.ID == c.actor.ID {

@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"context"
 	"slices"
 	"strings"
 
@@ -126,41 +127,44 @@ type menuEntry struct {
 	wide bool
 }
 
-// menuEntries is the main menu. The home comes first, on the whole width;
-// the owner's menu is
+// menuEntries is the main menu: the sections of the bot, not its actions.
+// The home comes first, on the whole width; the owner's and a helper's
+// menu is
 //
-//	[🏠 Дом]
-//	[💸 Записать оплату] [🔢 Показания]
-//	[📊 Отчёты]          [👥 Люди]
-//	[⚙️ Настройки]       [❓ Помощь]
+//	[🏠 Home]
+//	[📝 Lists]    [💸 Bills]
+//	[⚙️ Settings] [❓ Help]
 //
-// and every role sees the entries its commands allow (an observer: the
-// home and the help).
+// and every role sees the entries its commands allow (a viewer: the home,
+// the lists, the settings and the help). What a section holds is on its
+// screen: recording a payment, the readings and the reports in 💸 Bills
+// (hub.go), the people in ⚙️ Settings.
 var menuEntries = []menuEntry{
 	{key: "status", cmd: cmdStatus, wide: true},
-	{key: "lists", cmd: cmdLists, wide: true},
-	{key: "pay", cmd: cmdPay},
-	{key: "meters", cmd: cmdMeters},
-	{key: "reports", cmd: cmdReport},
-	{key: "users", cmd: cmdUsers},
+	{key: "lists", cmd: cmdLists},
+	{key: "bills", cmd: cmdBills},
 	{key: "settings", cmd: cmdSettings},
 	{key: "help", cmd: cmdHelp},
 }
 
 // legacyMenuLabels are the labels of earlier builds that keyboards kept by
 // Telegram may still send (menu_refresh.go sends the new ones): they still
-// work.
+// work. The last four rows are the buttons the menu had before 💸 Bills.
 var legacyMenuLabels = map[string]string{
 	"⚡ status": cmdStatus, "⚡ стан": cmdStatus, "⚡ состояние": cmdStatus,
 	"💸 pay": cmdPay, "💸 оплата": cmdPay,
 	"🔢 meters": cmdMeters, "🔢 лічильники": cmdMeters, "🔢 счётчики": cmdMeters,
 	"ℹ️ about": cmdAbout, "ℹ️ про бота": cmdAbout, "ℹ️ о боте": cmdAbout,
+	"💸 record payment": cmdPay, "💸 записати оплату": cmdPay, "💸 записать оплату": cmdPay,
+	"🔢 readings": cmdMeters, "🔢 показники": cmdMeters, "🔢 показания": cmdMeters,
+	"📊 reports": cmdReport, "📊 звіти": cmdReport, "📊 отчёты": cmdReport,
+	"👥 people": cmdUsers, "👥 люди": cmdUsers,
 }
 
 // mainMenu builds the persistent reply keyboard of role with localized
 // labels: the entries whose commands the role may use, with a hint in the
-// input field.
-func (b *Bot) mainMenu(lang domain.Language, role domain.Role) *models.ReplyKeyboardMarkup {
+// input field (a question, where the home homeID has the assistant on).
+func (b *Bot) mainMenu(ctx context.Context, homeID int64, lang domain.Language, role domain.Role) *models.ReplyKeyboardMarkup {
 	var rows [][]models.KeyboardButton
 	var cur []models.KeyboardButton
 	flush := func() {
@@ -189,12 +193,29 @@ func (b *Bot) mainMenu(lang domain.Language, role domain.Role) *models.ReplyKeyb
 	if role.Records() {
 		placeholder = "bot.menu.placeholder"
 	}
+	if b.assistantOn(ctx, homeID) {
+		placeholder += "_ask"
+	}
 	return &models.ReplyKeyboardMarkup{
 		Keyboard:              rows,
 		ResizeKeyboard:        true,
 		IsPersistent:          true,
 		InputFieldPlaceholder: b.t(lang, placeholder),
 	}
+}
+
+// assistantOn reports whether the home has the assistant switched on and
+// set up: its people can just ask.
+func (b *Bot) assistantOn(ctx context.Context, homeID int64) bool {
+	if b.deps.Assistant == nil || homeID == 0 {
+		return false
+	}
+	s, err := b.deps.Home.Settings(ctx, homeID)
+	if err != nil {
+		return false
+	}
+	_, ok := b.assistantModel(s)
+	return ok
 }
 
 // menuCommand maps the text of a pressed main-menu button (in any supported

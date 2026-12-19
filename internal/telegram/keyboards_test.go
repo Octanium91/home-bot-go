@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -106,7 +107,7 @@ func TestPickers(t *testing.T) {
 func TestMainMenuRoundTrip(t *testing.T) {
 	tb := newTestBot(t)
 	for _, lang := range domain.Languages {
-		menu := tb.mainMenu(lang, domain.RoleSuperuser)
+		menu := tb.mainMenu(context.Background(), 0, lang, domain.RoleSuperuser)
 		if !menu.ResizeKeyboard || !menu.IsPersistent {
 			t.Errorf("%s: menu should be resized and persistent", lang)
 		}
@@ -137,25 +138,17 @@ func TestMainMenuRoundTrip(t *testing.T) {
 	}
 }
 
-// TestPeopleButton: the people of the home are a button away for whoever
-// manages them, in the main menu and in /settings, and nobody else sees it.
+// TestPeopleButton: the people of the home are in /settings for whoever
+// manages them; the button the main menu had still opens them.
 func TestPeopleButton(t *testing.T) {
 	tb := newTestBot(t)
-	labels := func(role domain.Role) string {
-		var out []string
-		for _, r := range tb.mainMenu(domain.LangRU, role).Keyboard {
+	for _, role := range []domain.Role{domain.RoleSuperuser, domain.RoleAdmin, domain.RoleObserver} {
+		for _, r := range tb.mainMenu(context.Background(), 0, domain.LangRU, role).Keyboard {
 			for _, b := range r {
-				out = append(out, b.Text)
+				if strings.Contains(b.Text, "👥") {
+					t.Errorf("%s menu has %q", role, b.Text)
+				}
 			}
-		}
-		return strings.Join(out, " | ")
-	}
-	if got := labels(domain.RoleSuperuser); !strings.Contains(got, "👥 Люди") {
-		t.Errorf("superuser menu = %s", got)
-	}
-	for _, role := range []domain.Role{domain.RoleAdmin, domain.RoleObserver} {
-		if got := labels(role); strings.Contains(got, "👥") {
-			t.Errorf("%s menu = %s", role, got)
 		}
 	}
 

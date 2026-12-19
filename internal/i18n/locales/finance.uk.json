@@ -244,5 +244,10 @@
   "finance.btn_receipt_categories": "🏷 Категорії",
   "finance.receipt_service_pick": "🏷 Яка послуга не в тій категорії?",
   "finance.receipt_category_pick": "🏷 Що таке «{{.Service}}»? Запам'ятаю для наступних квитанцій.",
-  "finance.receipt_category_toast": "Запам'ятав"
+  "finance.receipt_category_toast": "Запам'ятав",
+  "finance.hub_title": "💸 Рахунки",
+  "finance.hub_photo": "📷 Або просто надішліть фото лічильника чи квитанції.",
+  "finance.hub_btn_pay": "💸 Записати оплату",
+  "finance.hub_btn_reports": "📊 Звіти",
+  "finance.hub_btn_meters": "🔢 Ввести показники"
 }

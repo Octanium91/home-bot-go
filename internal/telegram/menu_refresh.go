@@ -98,7 +98,18 @@ func (b *Bot) refreshMenus(ctx context.Context) {
 		if len(added) > 0 {
 			text = b.t(lang, "bot.menu_updated_new", map[string]any{"Buttons": strings.Join(added, ", ")})
 		}
-		if _, err := b.sendMarkup(ctx, u.ChatID, text, b.mainMenu(lang, u.Role)); err != nil {
+		// Where the buttons the menu no longer has went.
+		was := sent.MenuSent[string(u.Role)]
+		if len(sent.MenuSent) == 0 {
+			was = menuBefore
+		}
+		if slices.Contains(added, b.t(lang, "bot.menu.bills")) && slices.Contains(was, "pay") {
+			text += "\n" + b.t(lang, "bot.menu_moved_bills")
+		}
+		if slices.Contains(was, "users") && !slices.Contains(keys[string(u.Role)], "users") {
+			text += "\n" + b.t(lang, "bot.menu_moved_users")
+		}
+		if _, err := b.sendMarkup(ctx, u.ChatID, text, b.mainMenu(ctx, homeOf(u), lang, u.Role)); err != nil {
 			if isNetworkError(err) {
 				b.log.Warn("telegram: send the new menu, left for the next start", "err", err)
 				return
@@ -112,6 +123,14 @@ func (b *Bot) refreshMenus(ctx context.Context) {
 		b.log.Warn("telegram: note the menu sent", "err", err)
 	}
 	b.log.Info("telegram: the new main menu sent", "people", told)
+}
+
+// homeOf is the id of the home of u: their own for the owner.
+func homeOf(u *domain.User) int64 {
+	if u.HomeID != 0 {
+		return u.HomeID
+	}
+	return u.ID
 }
 
 // sameMenus compares the keys by role.

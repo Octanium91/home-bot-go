@@ -32,6 +32,7 @@ const (
 
 // commandPerms is what the commands need (permAll when not listed).
 var commandPerms = map[string]permission{
+	cmdBills:        permRecord,
 	cmdPay:          permRecord,
 	cmdMeters:       permRecord,
 	cmdCurrentMonth: permRecord,
@@ -55,10 +56,14 @@ func allows(role domain.Role, p permission) bool {
 // may reports whether the actor of the call may do what p asks for.
 func (c *call) may(p permission) bool { return allows(c.actor.Role, p) }
 
-// commandsFor lists the published commands of role, in their order.
-func commandsFor(role domain.Role) []string {
+// commandsFor lists the published commands of role, in their order;
+// /devices only where the bot has the devices.
+func (b *Bot) commandsFor(role domain.Role) []string {
 	out := make([]string, 0, len(publishedCommands))
 	for _, cmd := range publishedCommands {
+		if cmd == cmdDevices && b.deps.Devices == nil {
+			continue
+		}
 		if allows(role, commandPerms[cmd]) {
 			out = append(out, cmd)
 		}

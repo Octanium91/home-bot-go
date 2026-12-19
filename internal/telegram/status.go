@@ -116,28 +116,9 @@ func (b *Bot) homeStatus(ctx context.Context, c *call, refresh bool) (string, *m
 		}
 	}
 
-	var home []string
-	money := c.may(permRecord)
-	if settings.TracksRent() && money {
-		rent, err := b.homeRent(ctx, c, settings, now)
-		if err != nil {
-			return "", nil, err
-		}
-		home = append(home, b.rentLine(lang, rent))
-	}
-	if settings.UtilitiesEnabled && money {
-		line, err := b.utilitiesLine(ctx, c, settings, now)
-		if err != nil {
-			return "", nil, err
-		}
-		home = append(home, line)
-	}
-	if len(settings.Meters) > 0 && money {
-		meters, err := b.deps.Meters.Upcoming(ctx, c.home, settings, now)
-		if err != nil {
-			return "", nil, err
-		}
-		home = append(home, b.metersLine(lang, meters))
+	home, err := b.moneyLines(ctx, c, settings, now)
+	if err != nil {
+		return "", nil, err
 	}
 	if line := b.internetLine(ctx, c, now); line != "" {
 		home = append(home, line)

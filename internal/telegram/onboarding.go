@@ -667,7 +667,7 @@ func (b *Bot) finishOnboarding(ctx context.Context, c *call) error {
 	}
 	b.log.Info("telegram: onboarding completed", "user", c.home.ID)
 	b.setChatCommands(ctx, c.chatID, c.lang, c.actor.Role)
-	if _, err := b.sendMarkup(ctx, c.chatID, b.t(c.lang, "bot.onb.done"), b.mainMenu(c.lang, c.actor.Role)); err != nil {
+	if _, err := b.sendMarkup(ctx, c.chatID, b.t(c.lang, "bot.onb.done"), b.mainMenu(ctx, c.home.ID, c.lang, c.actor.Role)); err != nil {
 		b.log.Warn("telegram: send onboarding done", "chat", c.chatID, "err", err)
 	}
 	return nil

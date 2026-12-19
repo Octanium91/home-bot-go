@@ -244,5 +244,10 @@
   "finance.btn_receipt_categories": "🏷 Категории",
   "finance.receipt_service_pick": "🏷 Какая услуга не в той категории?",
   "finance.receipt_category_pick": "🏷 Что такое «{{.Service}}»? Запомню для следующих квитанций.",
-  "finance.receipt_category_toast": "Запомнил"
+  "finance.receipt_category_toast": "Запомнил",
+  "finance.hub_title": "💸 Счета",
+  "finance.hub_photo": "📷 Или просто пришлите фото счётчика или квитанции.",
+  "finance.hub_btn_pay": "💸 Записать оплату",
+  "finance.hub_btn_reports": "📊 Отчёты",
+  "finance.hub_btn_meters": "🔢 Ввести показания"
 }

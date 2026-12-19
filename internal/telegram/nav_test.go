@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
@@ -27,27 +28,32 @@ func menuRows(kb *models.ReplyKeyboardMarkup) [][]string {
 // each role its own; a hint in the input field.
 func TestMainMenuLayout(t *testing.T) {
 	tb := newTestBot(t)
-	owner := tb.mainMenu(domain.LangRU, domain.RoleSuperuser)
-	want := [][]string{{"🏠 Дом"}, {"📝 Списки"}, {"💸 Записать оплату", "🔢 Показания"}, {"📊 Отчёты", "👥 Люди"}, {"⚙️ Настройки", "❓ Помощь"}}
+	owner := tb.mainMenu(context.Background(), 0, domain.LangRU, domain.RoleSuperuser)
+	want := [][]string{{"🏠 Дом"}, {"📝 Списки", "💸 Счета"}, {"⚙️ Настройки", "❓ Помощь"}}
 	if got := menuRows(owner); !reflect.DeepEqual(got, want) {
 		t.Errorf("owner menu = %v", got)
 	}
 	if owner.InputFieldPlaceholder == "" {
 		t.Error("no hint in the input field")
 	}
-	admin := [][]string{{"🏠 Дом"}, {"📝 Списки"}, {"💸 Записать оплату", "🔢 Показания"}, {"📊 Отчёты", "⚙️ Настройки"}, {"❓ Помощь"}}
-	if got := menuRows(tb.mainMenu(domain.LangRU, domain.RoleAdmin)); !reflect.DeepEqual(got, admin) {
+	// A helper has the owner's menu: the people are in the settings.
+	if got := menuRows(tb.mainMenu(context.Background(), 0, domain.LangRU, domain.RoleAdmin)); !reflect.DeepEqual(got, want) {
 		t.Errorf("helper menu = %v", got)
 	}
-	viewer := tb.mainMenu(domain.LangRU, domain.RoleObserver)
-	if got := menuRows(viewer); !reflect.DeepEqual(got, [][]string{{"🏠 Дом"}, {"📝 Списки"}, {"⚙️ Настройки", "❓ Помощь"}}) {
+	viewer := tb.mainMenu(context.Background(), 0, domain.LangRU, domain.RoleObserver)
+	if got := menuRows(viewer); !reflect.DeepEqual(got, [][]string{{"🏠 Дом"}, {"📝 Списки", "⚙️ Настройки"}, {"❓ Помощь"}}) {
 		t.Errorf("viewer menu = %v", got)
 	}
 	if viewer.InputFieldPlaceholder != "Нажмите «🏠 Дом»" {
 		t.Errorf("viewer hint = %q", viewer.InputFieldPlaceholder)
 	}
 	// A keyboard of an earlier build still works.
-	for label, cmd := range map[string]string{"⚡ Состояние": cmdStatus, "💸 Pay": cmdPay, "🔢 Лічильники": cmdMeters, "ℹ️ О боте": cmdAbout} {
+	for label, cmd := range map[string]string{"⚡ Состояние": cmdStatus, "💸 Pay": cmdPay, "🔢 Лічильники": cmdMeters, "ℹ️ О боте": cmdAbout,
+		// The buttons the menu had before 💸 Bills, in every language.
+		"💸 Record payment": cmdPay, "💸 Записати оплату": cmdPay, "💸 Записать оплату": cmdPay,
+		"🔢 Readings": cmdMeters, "🔢 Показники": cmdMeters, "🔢 Показания": cmdMeters,
+		"📊 Reports": cmdReport, "📊 Звіти": cmdReport, "📊 Отчёты": cmdReport,
+		"👥 People": cmdUsers, "👥 Люди": cmdUsers} {
 		if got, ok := tb.menuCommand(label); !ok || got != cmd {
 			t.Errorf("menuCommand(%q) = %q %v", label, got, ok)
 		}
@@ -61,7 +67,7 @@ func TestHelp(t *testing.T) {
 	onboardWithoutInverter(t, tb)
 	tb.text(t, "❓ Help")
 	help := tb.expectLast(t, "❓ How to use the bot")
-	for _, want := range []string{"🏠 Home —", "💸 Record payment —", "👥 People —", "⚙️ Settings —", "📷 Or just send a photo", "/cancel"} {
+	for _, want := range []string{"🏠 Home —", "📝 Lists —", "💸 Bills —", "⚙️ Settings —", "📷 Or just send a photo", "/cancel"} {
 		if !strings.Contains(help.text, want) {
 			t.Errorf("help lacks %q:\n%s", want, help.text)
 		}
@@ -108,16 +114,16 @@ func TestDialogSwitch(t *testing.T) {
 	if tb.state(t) == "" {
 		t.Fatal("no dialogue")
 	}
-	tb.text(t, "📊 Reports")
+	tb.text(t, "💸 Bills")
 	busy := tb.expectLast(t, "finish the current step")
-	if !busy.hasButton(cbDialog + "go:" + cmdReport) {
+	if !busy.hasButton(cbDialog + "go:" + cmdBills) {
 		t.Fatalf("busy buttons = %v", busy.inlineData())
 	}
-	if !strings.Contains(busy.inlineButtons()[0], "«📊 Reports»") {
+	if !strings.Contains(busy.inlineButtons()[0], "«💸 Bills»") {
 		t.Errorf("button = %v", busy.inlineButtons())
 	}
-	tb.press(t, busy.messageID, cbDialog+"go:"+cmdReport)
-	tb.expectLast(t, "Which month to show?")
+	tb.press(t, busy.messageID, cbDialog+"go:"+cmdBills)
+	tb.expectLast(t, "💸 Bills")
 	if tb.state(t) != "" {
 		t.Errorf("state after the switch = %q", tb.state(t))
 	}
@@ -138,13 +144,21 @@ func TestPublishedCommands(t *testing.T) {
 	}
 	tb2 := newTestBot(t)
 	onboardWithoutInverter(t, tb2)
-	want := []string{cmdStart, cmdStatus, cmdLists, cmdPay, cmdMeters, cmdReport, cmdUsers, cmdSettings, cmdLanguage, cmdHelp, cmdCancel}
+	want := []string{cmdStatus, cmdLists, cmdPay, cmdMeters, cmdReport, cmdSettings, cmdHelp, cmdCancel}
 	if got := tb2.api.chatCommands(tgChat); !reflect.DeepEqual(got, want) {
 		t.Errorf("owner commands = %v", got)
 	}
 	// The ones left out still answer.
 	tb2.text(t, "/about")
 	tb2.expectLast(t, "ℹ️ About the bot")
+	tb2.text(t, "/users")
+	tb2.expectLast(t, "👥 People of the home")
+	tb2.text(t, "/bills")
+	tb2.expectLast(t, "💸 Bills")
+	// /devices is offered where the bot has the devices.
+	if got := tb2.commandsFor(domain.RoleObserver); !reflect.DeepEqual(got, []string{cmdStatus, cmdLists, cmdSettings, cmdHelp, cmdCancel}) {
+		t.Errorf("viewer commands = %v", got)
+	}
 }
 
 // inlineButtons lists the labels of the inline keyboard.

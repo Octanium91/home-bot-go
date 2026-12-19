@@ -37,6 +37,7 @@ func (b *Bot) reportsKeyboard(c *call) *models.InlineKeyboardMarkup {
 	return keyboard(
 		row(b.monthButton(lang, "finance.btn_report_m", cur), b.monthButton(lang, "finance.btn_report_m", cur.Prev())),
 		b.rangeRow(lang),
+		b.backRow(lang, cbBills+"menu"),
 	)
 }
 

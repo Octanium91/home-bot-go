@@ -127,6 +127,7 @@ func (b *Bot) registerFinanceCallbacks() {
 	b.callbacks.add(cbPay, b.cbPay, permRecord, false)
 	b.callbacks.add(cbMtr, b.cbMeters, permRecord, false)
 	b.callbacks.add(cbPhoto, b.cbPhoto, permRecord, false)
+	b.callbacks.add(cbBills, b.cbBillsHub, permRecord, false)
 }
 
 // dispatchDialogue feeds a dialogue-only callback to the FSM handler of the

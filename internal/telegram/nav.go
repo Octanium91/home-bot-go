@@ -9,7 +9,7 @@ import (
 )
 
 // nav.go is how a person finds their way: the help (/help and the ❓ menu
-// button: what each button of their menu does, then About and the
+// button: what each section of their menu holds, then About and the
 // language), the answer to text the bot did not understand (one line
 // pointing at the menu, not the list of commands), and the way out of a
 // dialogue into another section (a menu button pressed mid-dialogue).
@@ -24,20 +24,15 @@ const (
 var helpLines = []struct{ key, cmd string }{
 	{"status", cmdStatus},
 	{"lists", cmdLists},
-	{"pay", cmdPay},
-	{"meters", cmdMeters},
-	{"reports", cmdReport},
-	{"users", cmdUsers},
+	{"bills", cmdBills},
 	{"settings", cmdSettings},
 }
 
 // cmdHelp handles /help and the ❓ menu button.
 func (b *Bot) cmdHelp(ctx context.Context, c *call) {
 	text, kb := b.helpScreen(c)
-	if s, err := b.deps.Home.Settings(ctx, c.home.ID); err == nil {
-		if _, ok := b.assistantModel(s); ok {
-			text += "\n\n" + b.t(c.lang, "assistant.help")
-		}
+	if b.assistantOn(ctx, c.home.ID) {
+		text += "\n\n" + b.t(c.lang, "assistant.help")
 	}
 	b.reply(ctx, c, text, kb)
 }
@@ -89,7 +84,7 @@ func (b *Bot) cbHelpButton(ctx context.Context, c *call, arg string) {
 // replyMenu sends text with the main menu of the caller, which also puts
 // back a keyboard Telegram lost or an older build sent.
 func (b *Bot) replyMenu(ctx context.Context, c *call, text string) {
-	if _, err := b.sendMarkup(ctx, c.chatID, text, b.mainMenu(c.lang, c.actor.Role)); err != nil {
+	if _, err := b.sendMarkup(ctx, c.chatID, text, b.mainMenu(ctx, c.home.ID, c.lang, c.actor.Role)); err != nil {
 		b.log.Warn("telegram: send menu failed", "chat", c.chatID, "err", err)
 	}
 }

@@ -4,6 +4,9 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/Octanium91/home-bot-go/internal/domain"
+	"github.com/Octanium91/home-bot-go/internal/ocr"
 )
 
 // navigation_test.go checks how a person moves between the screens: every
@@ -107,7 +110,7 @@ func TestSettingsAreas(t *testing.T) {
 func TestKeysAndServers(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
-	setupOCR(t, tb, meterExt(1, "gas"), nil)
+	setupOCR(t, tb, meterExt(1, domain.MeterGas), nil)
 	tb.text(t, "/settings")
 	menu := tb.api.last()
 	tb.press(t, menu.messageID, cbSet+"prov")
@@ -141,4 +144,76 @@ func TestKeysAndServers(t *testing.T) {
 	tb.expectLast(t, "🔑 The Google key is free")
 	tb.text(t, "AIzaSyTest0123456789abcdefghijklmnopq")
 	tb.expectLast(t, "📷 Photo recognition")
+}
+
+// TestBillsHub: 💸 Bills says what is due and opens what the section
+// holds; the first screens of /pay and /report go back to it.
+func TestBillsHub(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	tb.text(t, "💸 Bills")
+	hub := tb.expectLast(t, "💸 Bills")
+	if !strings.Contains(hub.text, "Rent") || !strings.Contains(hub.text, "📷 Or just send a photo") {
+		t.Errorf("hub = %q", hub.text)
+	}
+	for _, d := range []string{cbPay + "menu", cbMtr + "start:2026-03", cbReport + "menu", cbBills + "close"} {
+		if !hub.hasButton(d) {
+			t.Errorf("hub lacks %s: %v", d, hub.inlineData())
+		}
+	}
+	for _, d := range []string{cbPay + "menu", cbReport + "menu"} {
+		tb.press(t, hub.messageID, d)
+		if screen := tb.api.last(); !screen.edit || lastButton(screen) != cbBills+"menu" {
+			t.Errorf("%s: edit=%v, ends with %q, want the Back to the bills", d, screen.edit, lastButton(screen))
+		}
+		tb.press(t, hub.messageID, cbBills+"menu")
+		tb.expectLast(t, "💸 Bills")
+	}
+	// The commands open the same screens, with the same Back.
+	tb.text(t, "/pay")
+	if got := lastButton(tb.api.last()); got != cbBills+"menu" {
+		t.Errorf("/pay ends with %q", got)
+	}
+	tb.press(t, hub.messageID, cbBills+"close")
+	if kb := tb.keyboardNow(hub); len(kb) != 0 {
+		t.Errorf("after Close the buttons stay: %v", kb)
+	}
+}
+
+// TestBillsHubRoles: a viewer has neither the section nor its button.
+func TestBillsHubRoles(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	if _, ok := tb.menuCommand("💸 Рахунки"); !ok {
+		t.Error("the Ukrainian label is not a menu button")
+	}
+	if allows(domain.RoleObserver, commandPerms[cmdBills]) {
+		t.Error("a viewer may open the bills")
+	}
+	if e, _, ok := tb.callbacks.lookup(cbBills + "menu"); !ok || e.perm != permRecord {
+		t.Errorf("bills: callbacks = %+v %v", e, ok)
+	}
+}
+
+// TestAskPlaceholder: with the assistant on the input field says that a
+// question may just be asked.
+func TestAskPlaceholder(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	home := tb.user(t).ID
+	ctx := context.Background()
+	if got := tb.mainMenu(ctx, home, domain.LangEN, domain.RoleSuperuser).InputFieldPlaceholder; got != "Pick an action or send a photo 📷" {
+		t.Errorf("without the assistant = %q", got)
+	}
+	withAssistant(tb)
+	tb.setSettings(t, func(s *domain.HomeSettings) {
+		s.OCR.GeminiKey = "AIzaSyTest0123456789abcdefghijklmnopq"
+		s.Assistant = domain.AssistantSettings{Enabled: true, Provider: ocr.ReaderGemini}
+	})
+	if got := tb.mainMenu(ctx, home, domain.LangEN, domain.RoleSuperuser).InputFieldPlaceholder; got != "Ask a question or send a photo 📷" {
+		t.Errorf("with the assistant = %q", got)
+	}
+	if got := tb.mainMenu(ctx, home, domain.LangEN, domain.RoleObserver).InputFieldPlaceholder; got != "Ask a question or tap «🏠 Home»" {
+		t.Errorf("a viewer with the assistant = %q", got)
+	}
 }

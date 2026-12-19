@@ -244,5 +244,10 @@
   "finance.btn_receipt_categories": "🏷 Categories",
   "finance.receipt_service_pick": "🏷 Which service is in the wrong category?",
   "finance.receipt_category_pick": "🏷 What is «{{.Service}}»? I will remember it for the next receipts.",
-  "finance.receipt_category_toast": "Remembered"
+  "finance.receipt_category_toast": "Remembered",
+  "finance.hub_title": "💸 Bills",
+  "finance.hub_photo": "📷 Or just send a photo of a meter or of a bill.",
+  "finance.hub_btn_pay": "💸 Record payment",
+  "finance.hub_btn_reports": "📊 Reports",
+  "finance.hub_btn_meters": "🔢 Enter readings"
 }

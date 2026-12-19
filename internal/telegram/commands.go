@@ -25,6 +25,7 @@ const (
 	cmdSettings     = "settings"
 	cmdUsers        = "users"
 	cmdLists        = "lists"
+	cmdBills        = "bills"
 	cmdDevices      = "devices"
 	cmdRescan       = "rescan"
 	cmdLanguage     = "language"
@@ -38,15 +39,17 @@ const (
 // commandList is every command the bot answers; each has a
 // "bot.cmd.<name>" description in the catalogues.
 var commandList = []string{
-	cmdStart, cmdStatus, cmdLists, cmdPay, cmdMeters, cmdCurrentMonth, cmdReport,
+	cmdStart, cmdStatus, cmdLists, cmdBills, cmdPay, cmdMeters, cmdCurrentMonth, cmdReport,
 	cmdSettings, cmdUsers, cmdDevices, cmdRescan, cmdLanguage, cmdReset, cmdCancel, cmdAbout, cmdChanges, cmdHelp,
 }
 
-// publishedCommands are the commands of the "/" menu of Telegram, the ones
-// a person uses; the rest (/current_month, /devices, /rescan, /reset, /about, /changes) are
-// buttons of the menus and still answer when typed.
+// publishedCommands are the commands of the "/" menu of Telegram: the
+// sections and the shortcuts into 💸 Bills a person uses (/devices only
+// where the bot has the devices, commandsFor). The rest (/start, /bills,
+// /current_month, /users, /language, /rescan, /reset, /about, /changes)
+// are buttons of the menus and still answer when typed.
 var publishedCommands = []string{
-	cmdStart, cmdStatus, cmdLists, cmdPay, cmdMeters, cmdReport, cmdUsers, cmdSettings, cmdLanguage, cmdHelp, cmdCancel,
+	cmdStatus, cmdLists, cmdPay, cmdMeters, cmdReport, cmdDevices, cmdSettings, cmdHelp, cmdCancel,
 }
 
 // wizardCommands are the commands of the "/" menu while the set-up runs:
@@ -170,6 +173,8 @@ func (b *Bot) handleCommand(ctx context.Context, c *call) {
 		b.cmdStatus(ctx, c)
 	case cmdLists:
 		b.cmdLists(ctx, c)
+	case cmdBills:
+		b.cmdBills(ctx, c)
 	case cmdDevices:
 		b.cmdDevices(ctx, c)
 	case cmdPay:
@@ -278,7 +283,7 @@ func (b *Bot) cbLanguage(ctx context.Context, c *call, code string) {
 	}
 	// Re-send the reply keyboard so its labels switch language as well.
 	b.dropKeyboard(ctx, c)
-	if _, err := b.sendMarkup(ctx, c.chatID, b.t(lang, "bot.lang.changed"), b.mainMenu(lang, c.actor.Role)); err != nil {
+	if _, err := b.sendMarkup(ctx, c.chatID, b.t(lang, "bot.lang.changed"), b.mainMenu(ctx, c.home.ID, lang, c.actor.Role)); err != nil {
 		b.log.Warn("telegram: send language confirmation", "chat", c.chatID, "err", err)
 	}
 }
@@ -315,7 +320,7 @@ func (b *Bot) dropChatCommands(ctx context.Context, chatID int64) {
 
 // setChatCommands publishes the commands of role to one chat, in lang.
 func (b *Bot) setChatCommands(ctx context.Context, chatID int64, lang domain.Language, role domain.Role) {
-	b.publishCommands(ctx, chatID, lang, commandsFor(role))
+	b.publishCommands(ctx, chatID, lang, b.commandsFor(role))
 }
 
 // setWizardCommands publishes the commands of the set-up to one chat.

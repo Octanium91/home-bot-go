@@ -135,7 +135,7 @@ func TestRunRefreshesChatCommands(t *testing.T) {
 			continue
 		}
 		for _, c := range p.Commands {
-			if c.Command == cmdStatus && c.Description == "Power, battery and payments now" {
+			if c.Command == cmdStatus && c.Description == "Home: power, battery, what is due" {
 				found = true
 			}
 		}

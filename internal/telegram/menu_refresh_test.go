@@ -26,7 +26,7 @@ func TestRefreshMenus(t *testing.T) {
 		t.Fatalf("sent %d messages, want 1", len(tb.api.msgs)-before)
 	}
 	m := tb.api.last()
-	if m.text != "🔄 The menu below is updated, new: 📝 Lists, 👥 People, ❓ Help." {
+	if m.text != "🔄 The menu below is updated, new: 📝 Lists, 💸 Bills, ❓ Help.\n💸 Record payment, 🔢 Readings and 📊 Reports are in «💸 Bills» now." {
 		t.Errorf("text = %q", m.text)
 	}
 	if kb, ok := m.markup.(*models.ReplyKeyboardMarkup); !ok || !strings.Contains(fmt.Sprint(kb.Keyboard), "❓ Help") {
@@ -50,5 +50,19 @@ func TestRefreshMenus(t *testing.T) {
 	tb.refreshMenus(ctx)
 	if got := tb.api.last().text; got != "🔄 The menu below is updated." {
 		t.Errorf("after a label changed = %q", got)
+	}
+
+	// The menu of the builds before 💸 Bills: the owner is told where its
+	// buttons went.
+	old := []string{"status", "lists", "pay", "meters", "reports", "users", "settings", "help"}
+	if err := store.Update(func(c *config.Config) { c.MenuSent = map[string][]string{"superuser": old} }); err != nil {
+		t.Fatal(err)
+	}
+	tb.refreshMenus(ctx)
+	want := "🔄 The menu below is updated, new: 💸 Bills.\n" +
+		"💸 Record payment, 🔢 Readings and 📊 Reports are in «💸 Bills» now.\n" +
+		"👥 People are in «⚙️ Settings» now."
+	if got := tb.api.last().text; got != want {
+		t.Errorf("after the sections = %q", got)
 	}
 }

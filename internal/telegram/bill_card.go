@@ -73,7 +73,8 @@ func (b *Bot) payScreen(ctx context.Context, c *call) (string, *models.InlineKey
 		rows = append(rows, row(btn(label, cbPay+"rent")))
 	}
 	rows = append(rows, row(btn(b.t(lang, "finance.btn_pay_utilities"), cbPay+"util")),
-		row(btn(b.t(lang, "finance.btn_pay_other"), cbPay+"bill:"+string(domain.CategoryOther))))
+		row(btn(b.t(lang, "finance.btn_pay_other"), cbPay+"bill:"+string(domain.CategoryOther))),
+		b.backRow(lang, cbBills+"menu"))
 	return b.t(lang, "finance.pay_title"), keyboard(rows...)
 }
 

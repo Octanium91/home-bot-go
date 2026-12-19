@@ -830,10 +830,10 @@ func TestReports(t *testing.T) {
 
 	tb.text(t, "/report")
 	menu := tb.expectLast(t, "📊 Which month to show?")
-	if got := strings.Join(menu.inlineData(), " "); got != "report:m:2026-03 report:m:2026-02 report:3 report:6 report:12" {
+	if got := strings.Join(menu.inlineData(), " "); got != "report:m:2026-03 report:m:2026-02 report:3 report:6 report:12 bills:menu" {
 		t.Errorf("reports menu = %s", got)
 	}
-	if got := strings.Join(menu.inlineButtons(), " | "); got != "📅 March | 📅 February | 📈 3 months | 📈 6 months | 📈 Year" {
+	if got := strings.Join(menu.inlineButtons(), " | "); got != "📅 March | 📅 February | 📈 3 months | 📈 6 months | 📈 Year | ◀️ Back" {
 		t.Errorf("reports menu labels = %s", got)
 	}
 	tb.text(t, "/report 3")
