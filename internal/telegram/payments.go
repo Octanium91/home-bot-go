@@ -88,6 +88,10 @@ func (b *Bot) cbPay(ctx context.Context, c *call, arg string) {
 		b.startBill(ctx, c, map[string]any{keyBillCategory: string(domain.CategoryUtilities)})
 	case "utility":
 		b.startBill(ctx, c, nil)
+	case "util":
+		text, kb := b.utilitiesPayScreen(c)
+		b.answer(ctx, c, "", false)
+		b.edit(ctx, c, text, kb)
 	case "receipt":
 		b.startReceiptUpload(ctx, c, nil)
 	case "cancel":

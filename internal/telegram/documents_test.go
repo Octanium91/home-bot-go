@@ -306,11 +306,10 @@ func TestPDFReceipt(t *testing.T) {
 		pdftest.OtherPage(bankPay("ВИВIЗ СМIТТЯ", "110,00", "100,00", "10,00")),
 		pdftest.OtherPage(bankPay("ВОДА", "20,50", "20,50", "0,00")),
 	))
-	want := "🧾 Bill for ₴1,630.50\n" +
+	want := "🧾 Bill for February: ₴1,630.50 · paid Mar 5\n" +
 		"• 🔥 Gas (ГАЗ): ₴1,500\n" +
 		"• 📦 Other (ВИВІЗ СМІТТЯ): ₴110 (incl. ₴10 commission)\n" +
 		"• 💧 Water (ВОДА): ₴20.50\n" +
-		"For February · paid Mar 5\n" +
 		"💳 Including the bank commission: ₴10\n" +
 		"\n" +
 		"Is it right? Save it per service or as one sum?"
@@ -394,7 +393,7 @@ func TestPDFGroupOneBill(t *testing.T) {
 	d.later(albumSettle + time.Second)
 	d.readPhotos()
 	card := d.cardOf(t, progress)
-	for _, want := range []string{"🧾 Bill for ₴1,630\n", "• 🔥 Gas (ДОСТАВКА ГАЗУ): ₴20\n", "• ⚡ Electricity (ЕЛЕКТРОЕНЕРГІЯ): ₴500\n",
+	for _, want := range []string{"🧾 Bill for February: ₴1,630 · paid Mar 5\n", "• 🔥 Gas (ДОСТАВКА ГАЗУ): ₴20\n", "• ⚡ Electricity (ЕЛЕКТРОЕНЕРГІЯ): ₴500\n",
 		"💳 Including the bank commission: ₴10\n", "📎 Put together from 2 files."} {
 		if !strings.Contains(card.text, want) {
 			t.Errorf("card lacks %q:\n%s", want, card.text)
@@ -614,7 +613,7 @@ func TestPDFLayoutLearnedOnce(t *testing.T) {
 	card := d.pdfAndRead(t, "doc-1", pdftest.Build(
 		pdftest.OtherPage(bankPay("ВИВIЗ СМIТТЯ", "110,00", "100,00", "10,00")),
 		pdftest.OtherPage(bankPay("ВОДОПОСТАЧАННЯ", "200,00", "200,00", "0,00"))))
-	if !strings.HasPrefix(card.text, "🧾 Bill for ₴310\n• 📦 Other (ВИВІЗ СМІТТЯ): ₴110 (incl. ₴10 commission)\n• 💧 Water (ВОДОПОСТАЧАННЯ): ₴200\nFor February · paid Mar 5\n") {
+	if !strings.HasPrefix(card.text, "🧾 Bill for February: ₴310 · paid Mar 5\n• 📦 Other (ВИВІЗ СМІТТЯ): ₴110 (incl. ₴10 commission)\n• 💧 Water (ВОДОПОСТАЧАННЯ): ₴200\n") {
 		t.Fatalf("card =\n%s", card.text)
 	}
 	if chat.calls() != 1 || chat.asked[0] != "layout" {

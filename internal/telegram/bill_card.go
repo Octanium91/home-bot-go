@@ -71,10 +71,24 @@ func (b *Bot) payScreen(ctx context.Context, c *call) (string, *models.InlineKey
 		}
 		rows = append(rows, row(btn(label, cbPay+"rent")))
 	}
-	rows = append(rows, row(btn(b.t(lang, "finance.btn_pay_total"), cbPay+"total")),
-		row(btn(b.t(lang, "finance.btn_upload_receipt"), cbPay+"receipt")))
+	rows = append(rows, row(btn(b.t(lang, "finance.btn_pay_utilities"), cbPay+"util")),
+		row(btn(b.t(lang, "finance.btn_pay_other"), cbPay+"bill:"+string(domain.CategoryOther))))
+	return b.t(lang, "finance.pay_title"), keyboard(rows...)
+}
+
+// utilitiesPayScreen is the utilities of /pay: a receipt to upload, the
+// total, or one utility.
+func (b *Bot) utilitiesPayScreen(c *call) (string, *models.InlineKeyboardMarkup) {
+	lang := c.lang
+	rows := [][]models.InlineKeyboardButton{
+		row(btn(b.t(lang, "finance.btn_upload_receipt"), cbPay+"receipt")),
+		row(btn(b.t(lang, "finance.btn_pay_total"), cbPay+"total")),
+	}
 	var cur []models.InlineKeyboardButton
 	for _, cat := range payCategories {
+		if cat == domain.CategoryOther {
+			continue
+		}
 		cur = append(cur, btn(b.categoryName(lang, string(cat)), cbPay+"bill:"+string(cat)))
 		if len(cur) == 3 {
 			rows = append(rows, cur)
@@ -84,7 +98,8 @@ func (b *Bot) payScreen(ctx context.Context, c *call) (string, *models.InlineKey
 	if len(cur) > 0 {
 		rows = append(rows, cur)
 	}
-	return b.t(lang, "finance.pay_title"), keyboard(rows...)
+	rows = append(rows, b.backRow(lang, cbPay+"menu"))
+	return b.t(lang, "finance.pay_utilities_title"), keyboard(rows...)
 }
 
 // monthName is the month alone ("сентябрь"), with the year when it is not

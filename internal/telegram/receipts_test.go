@@ -282,12 +282,11 @@ func TestPhotoUtilityBillItems(t *testing.T) {
 	readers := setupOCR(t, tb, utilityBill(1042.5), nil)
 
 	card := sendPhotoAndWait(t, tb, "file-bill", "", "🧾 Bill for")
-	want := "🧾 Bill for ₴1,042.50\n" +
+	want := "🧾 Bill for February: ₴1,042.50 · paid Mar 10\n" +
 		"• ⚡ Electricity (Електроенергія): ₴512.40\n" +
 		"• 💧 Water (Водопостачання): ₴230.10\n" +
 		"• 🔥 Gas (Газ): ₴180\n" +
 		"• 📦 Other (Вивіз сміття): ₴120\n" +
-		"For February · paid Mar 10\n" +
 		"\n" +
 		"Is it right? Save it per service or as one sum?"
 	if card.text != want {
@@ -301,7 +300,7 @@ func TestPhotoUtilityBillItems(t *testing.T) {
 	}
 	tb.press(t, card.messageID, photoData("ri", p.ID))
 	done := tb.cardOf(t, card)
-	if !strings.HasPrefix(done.text, "✅ Recorded per service: ₴1,042.50\n") || !strings.HasSuffix(done.text, "\nFor February · paid Mar 10") ||
+	if !strings.HasPrefix(done.text, "✅ Recorded per service for February: ₴1,042.50 · paid Mar 10\n") ||
 		!strings.Contains(done.text, "• 📦 Other (Вивіз сміття): ₴120") {
 		t.Errorf("confirmation = %q", done.text)
 	}
@@ -343,7 +342,7 @@ func TestPhotoUtilityBillItems(t *testing.T) {
 	readers.ollama.set(&ocr.Extraction{Kind: ocr.KindReceipt, Currency: "UAH", Category: "utilities", Items: []ocr.Item{
 		{Name: "Газопостачання", Category: "gas", Amount: 300}, {Name: "Розподіл газу", Category: "gas", Amount: 95.5},
 	}}, nil)
-	card = sendPhotoAndWait(t, tb, "file-gas", "", "🧾 Bill for ₴395.50")
+	card = sendPhotoAndWait(t, tb, "file-gas", "", "🧾 Bill for February: ₴395.50")
 	tb.press(t, card.messageID, photoData("rs", tb.lastPhoto(t).ID))
 	if pays := tb.payments(t); len(pays) != 6 || pays[5].Category != "gas" || pays[5].Amount != 39550 {
 		t.Fatalf("payments = %+v", pays)

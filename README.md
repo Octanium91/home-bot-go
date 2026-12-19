@@ -187,7 +187,7 @@ people use; the rest answer when typed.
 | `/start` | the main menu (start or resume the setup wizard before that) |
 | `/status` | the home: the power (how long it has been out) and the battery (how long it lasts), the house load, then the rent, the utilities of the previous month, the meter readings and the last internet outage, with a Refresh button |
 | `/lists` | 📝 the home's plans and notes (a date and a time in the text: "Guests 20.12 18:00", "Movie tomorrow 19:00") and the shopping list, ticked when bought; for everybody or just for you; the digest reminds of them |
-| `/pay` | record the rent (a rented home only), the utilities as one sum, or a utility bill: the amount is all it takes ("850", "20$"), the card that follows changes the month, the date or the note, or undoes it |
+| `/pay` | record the rent (a rented home only), the utilities (a receipt to upload, all of them as one sum or one utility) or another payment: the amount is all it takes ("850", "20$"), the card that follows changes the month, the date or the note, or undoes it |
 | `/meters` | a checklist of the month's meter readings (or the previous month's): tap a meter and type its value, or send its photo; a value lower than last month's, or far above what the meter uses, is asked about first |
 | `/current_month` | the current month: the rent, the bills with their dates, the total; ◀️ / ▶️ walk the months, and a payment entered by mistake can be deleted there |
 | `/report [3\|6\|12]` | the reports menu; with a number, the last N months: per month, the total, the monthly average and what it went on |

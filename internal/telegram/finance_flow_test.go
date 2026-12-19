@@ -355,17 +355,25 @@ func TestUtilityBillFlow(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
 
-	// The reply-keyboard label works like /pay; the utilities are on the
-	// first screen.
+	// The reply-keyboard label works like /pay; the utilities are a
+	// screen of their own, another payment stays on the first one.
 	tb.text(t, "💸 Record payment")
-	menu := tb.expectLast(t, "What did you pay?")
+	first := tb.expectLast(t, "What did you pay?")
+	if !first.hasButton(cbPay+"util") || !first.hasButton(cbPay+"bill:other") || first.hasButton(cbPay+"total") || first.hasButton(cbPay+"bill:gas") {
+		t.Errorf("pay screen = %v", first.inlineData())
+	}
+	tb.press(t, first.messageID, cbPay+"util")
+	menu := tb.expectLast(t, "Which utilities were paid?")
+	if !menu.edit || menu.messageID != first.messageID {
+		t.Errorf("the utilities replace the pay screen: %+v", menu)
+	}
 	for _, cat := range payCategories {
-		if !menu.hasButton(cbPay + "bill:" + string(cat)) {
-			t.Errorf("pay screen lacks %s: %v", cat, menu.inlineData())
+		if has := menu.hasButton(cbPay + "bill:" + string(cat)); has == (cat == domain.CategoryOther) {
+			t.Errorf("utilities screen and %s: %v", cat, menu.inlineData())
 		}
 	}
-	if !menu.hasButton(cbPay+"total") || menu.hasButton(cbPay+"utility") {
-		t.Errorf("pay screen = %v", menu.inlineData())
+	if !menu.hasButton(cbPay+"total") || !menu.hasButton(cbPay+"receipt") || !menu.hasButton(cbPay+"menu") || menu.hasButton(cbPay+"utility") {
+		t.Errorf("utilities screen = %v", menu.inlineData())
 	}
 	if got := tb.buttonText(t, menu, cbPay+"bill:electricity"); got != "⚡ Electricity" {
 		t.Errorf("electricity button = %q", got)

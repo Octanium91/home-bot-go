@@ -114,7 +114,7 @@ func TestOnboardingOwnedHome(t *testing.T) {
 
 	tb.text(t, "/pay")
 	menu := tb.expectLast(t, "What did you pay?")
-	if menu.hasButton(cbPay+"rent") || !menu.hasButton(cbPay+"total") || !menu.hasButton(cbPay+"bill:gas") {
+	if menu.hasButton(cbPay+"rent") || !menu.hasButton(cbPay+"util") {
 		t.Errorf("pay menu = %v", menu.inlineData())
 	}
 	// A stale rent button is refused.
@@ -187,9 +187,11 @@ func TestPayUtilitiesTotal(t *testing.T) {
 
 	tb.text(t, "/pay")
 	menu := tb.expectLast(t, "What did you pay?")
-	if !menu.hasButton(cbPay+"rent") || !menu.hasButton(cbPay+"total") || !menu.hasButton(cbPay+"bill:electricity") {
+	if !menu.hasButton(cbPay+"rent") || !menu.hasButton(cbPay+"util") {
 		t.Fatalf("pay menu = %v", menu.inlineData())
 	}
+	tb.press(t, menu.messageID, cbPay+"util")
+	menu = tb.expectLast(t, "Which utilities were paid?")
 	if got := tb.buttonText(t, menu, cbPay+"total"); got != "🧾 All utilities as one sum" {
 		t.Errorf("total button = %q", got)
 	}

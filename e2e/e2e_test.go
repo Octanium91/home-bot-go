@@ -376,6 +376,8 @@ func TestFromScratch(t *testing.T) {
 	paid := time.Date(shown.Year(), shown.Month(), 15, 12, 0, 0, 0, loc)
 	me.send("/pay")
 	pay := s.expect("What did you pay?", wait)
+	me.press(pay.MessageID, "pay:util")
+	pay = s.expect("Which utilities were paid?", wait)
 	me.press(pay.MessageID, "pay:bill:water")
 	s.expect("💧 Water: the bill for "+shown.month(now), wait)
 	me.send("350")

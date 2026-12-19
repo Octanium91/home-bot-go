@@ -55,7 +55,8 @@ func TestUploadReceiptPDF(t *testing.T) {
 	}
 
 	d.text(t, "/pay")
-	menu := d.expectLast(t, "What did you pay?")
+	d.press(t, d.expectLast(t, "What did you pay?").messageID, cbPay+"util")
+	menu := d.expectLast(t, "Which utilities were paid?")
 	if got := d.buttonText(t, menu, cbPay+"receipt"); got != "📄 Upload receipt" {
 		t.Fatalf("button = %q in %v", got, menu.inlineData())
 	}
@@ -159,7 +160,7 @@ func TestUploadReceiptMonth(t *testing.T) {
 	d.later(albumSettle + time.Second)
 	d.readPhotos()
 	card := d.cardOf(t, progress)
-	for _, want := range []string{"🧾 Bill for ₴1,110\n", "For January · paid Mar 5", "📎 Put together from 2 files."} {
+	for _, want := range []string{"🧾 Bill for January: ₴1,110 · paid Mar 5\n", "📎 Put together from 2 files."} {
 		if !strings.Contains(card.text, want) {
 			t.Errorf("card lacks %q:\n%s", want, card.text)
 		}
@@ -198,11 +199,13 @@ func TestUploadReceiptMonth(t *testing.T) {
 		t.Errorf("photo = %+v, receipt %+v", p, p.Receipt)
 	}
 
-	// From the /pay screen "Back" is the screen again, and nothing waits.
+	// From the utilities of /pay "Back" is that screen again, and nothing
+	// waits.
 	d.text(t, "/pay")
+	d.press(t, d.api.last().messageID, cbPay+"util")
 	d.press(t, d.api.last().messageID, cbPay+"receipt")
 	d.pressOn(t, d.api.last(), cbPay+"back")
-	d.expectLast(t, "What did you pay?")
+	d.expectLast(t, "Which utilities were paid?")
 	if d.state(t) != "" {
 		t.Errorf("state after Back = %q", d.state(t))
 	}

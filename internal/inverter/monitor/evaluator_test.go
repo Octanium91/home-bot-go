@@ -220,6 +220,37 @@ func TestEvaluate_GridLossAndRestore(t *testing.T) {
 	})
 }
 
+// The sample of the switch-over reads no load: the outage tells the load
+// of the home before it, and so does the battery taking over next.
+func TestEvaluate_GridLostKeepsTheLoadOfTheHome(t *testing.T) {
+	runScenario(t, testInverter(), domain.MonitorConfig{}, nil, []step{
+		{name: "init", at: 0, t: sample(load(430))},
+		{name: "steady", at: 10 * time.Second, t: sample(load(450))},
+		{
+			name: "switch-over reads 0 W",
+			at:   20 * time.Second,
+			t:    sample(gridOff, load(0), battery(-20)),
+			want: []domain.EventType{domain.EventGridLost},
+			check: func(t *testing.T, _ *domain.InverterState, evs []domain.InverterEvent) {
+				if got := detail(t, evs, domain.EventGridLost, detailLoadW); got != 450 {
+					t.Errorf("grid_lost load = %v, want the 450 W before", got)
+				}
+			},
+		},
+		{
+			name: "battery takes over with a real load",
+			at:   30 * time.Second,
+			t:    sample(gridOff, load(520), battery(-600)),
+			want: []domain.EventType{domain.EventOnBattery},
+			check: func(t *testing.T, _ *domain.InverterState, evs []domain.InverterEvent) {
+				if got := detail(t, evs, domain.EventOnBattery, detailLoadW); got != 520 {
+					t.Errorf("on_battery load = %v, want 520", got)
+				}
+			},
+		},
+	})
+}
+
 func TestEvaluate_BatteryLowHysteresis(t *testing.T) {
 	cfg := domain.MonitorConfig{BatteryLowHysteresisPct: 5}
 	runScenario(t, testInverter(), cfg, nil, []step{

@@ -883,7 +883,7 @@ is what the wording of the instructions is there to prevent.
 ### 6.2 "Upload receipt" (`internal/telegram/receipt_upload.go`)
 
 The person can say what the files are before sending them: "📄 Upload
-receipt" on the `/pay` screen (`pay:receipt`), at the amount step of the
+receipt" on the utilities screen of `/pay` (`pay:receipt`), at the amount step of the
 bill dialogue (`pay:upload`) and under the utilities reminder
 (`util:receipt:<YYYY-MM>`). The bot asks for the receipt ("PDF files from
 the bank or photos, several at once is fine") and waits in `bill_receipt`:
@@ -892,8 +892,8 @@ payment (`photos.as_receipt`), for the month of the reminder or the one
 picked at the amount step (`photos.bill_period`; none chosen: the month
 before the payment date, as for any receipt). Once a file came the prompt
 keeps one button, "That is all" (`pay:done`); before that "Back" leads to
-the amount of the bill (to the `/pay` screen when the button was pressed
-there) and Cancel ends it. The wait also ends by itself: a file that comes
+the amount of the bill (to the utilities screen of `/pay` when the button
+was pressed there) and Cancel ends it. The wait also ends by itself: a file that comes
 more than 30 minutes after the button (after the latest file) is an
 ordinary one again. A card button that starts a dialogue (editing the
 receipt just read) takes the place of the wait.
@@ -1191,11 +1191,13 @@ Rent and money are for those who see the money (`permRecord`).
 The detailed card of one inverter (`monitor.FormatStatus`) stays behind the
 Status button of the alerts (`inv:status:<id>`) and in the inverter menu.
 
-**Recording a payment.** `/pay` is one screen: the rent of the upcoming
-month (a rented home), all the utilities as one sum (category `utilities`),
-"📄 Upload receipt" (`pay:receipt`; the amount step of a bill has it too,
-`pay:upload`: the bill is then read from the bank's receipt and not typed,
-§6.2) and a button per utility (`pay:bill:<category>`). A bill needs its amount
+**Recording a payment.** `/pay` asks what was paid: the rent of the
+upcoming month (a rented home), the utilities (`pay:util`) or another
+payment (`pay:bill:other`). The utilities are a screen of their own, with
+"⬅️ Back" to the first one: "📄 Upload receipt" (`pay:receipt`; the amount
+step of a bill has it too, `pay:upload`: the bill is then read from the
+bank's receipt and not typed, §6.2), all the utilities as one sum (category
+`utilities`) and a button per utility (`pay:bill:<category>`). A bill needs its amount
 only (a currency may be typed with it: "20$", "50 €", "100 грн"): it is
 recorded at once, paid today, for the month before the current one and in
 the household currency unless the amount step picks the month (`pay:per:`)

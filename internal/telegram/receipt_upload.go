@@ -163,7 +163,7 @@ func (b *Bot) stBillReceipt(ctx context.Context, c *call, s *fsm.Session, ev fsm
 	case ev.Kind == fsm.EventCallback && ev.Data == cbPay+"back":
 		b.answer(ctx, c, "", false)
 		if !domain.UtilityCategory(s.String(keyBillCategory)).Valid() {
-			text, kb := b.payScreen(ctx, c)
+			text, kb := b.utilitiesPayScreen(c)
 			b.edit(ctx, c, text, kb)
 			return fsm.StateIdle, nil
 		}

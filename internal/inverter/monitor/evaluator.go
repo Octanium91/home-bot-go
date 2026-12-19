@@ -128,7 +128,7 @@ func Evaluate(prev *domain.InverterState, inv *domain.Inverter, t *domain.Teleme
 	if emit && next.GridPresent && !gridPresent {
 		details := map[string]any{
 			detailSOC:    t.BatterySOC,
-			detailLoadW:  t.LoadPowerW,
+			detailLoadW:  homeLoad(prev, t),
 			detailPowerW: t.BatteryPowerW,
 		}
 		// The voltage just before: a sag the inverter left the grid for
@@ -166,7 +166,7 @@ func Evaluate(prev *domain.InverterState, inv *domain.Inverter, t *domain.Teleme
 		fire(domain.EventOnBattery, map[string]any{
 			detailSOC:    t.BatterySOC,
 			detailPowerW: -t.BatteryPowerW, // discharge watts as a positive number
-			detailLoadW:  t.LoadPowerW,
+			detailLoadW:  homeLoad(prev, t),
 		})
 	}
 	next.OnBattery = onBattery
@@ -878,4 +878,14 @@ func evaluateRelay(st *domain.InverterState, t *domain.Telemetry, now time.Time,
 		st.RelayOffAt = nil
 	}
 	st.RelayKnown, st.RelayOn = true, on
+}
+
+// homeLoad is the load of the home a grid_lost or on_battery tells. The
+// sample taken while the inverter switches over reads no load at all; the
+// home did not stop then, so its load is the one of the sample before.
+func homeLoad(prev *domain.InverterState, t *domain.Telemetry) int {
+	if t.LoadPowerW <= 0 && prev != nil && prev.Last != nil && prev.Last.LoadPowerW > 0 {
+		return prev.Last.LoadPowerW
+	}
+	return t.LoadPowerW
 }

@@ -1,5 +1,26 @@
 [
   {
+    "id": 48,
+    "date": "2026-12-19",
+    "lines": {
+      "en": [
+        "🧾 A receipt card and the payment it records now start with the month of the bill and the payment date, above the list of services.",
+        "💸 /pay is tidier: the rent, 💡 Utilities and 📦 Another payment. The utilities have a screen of their own with the receipt upload, the total as one sum and a button per utility.",
+        "🔌 The blackout alert tells the real load of the home: the inverter reads 0 W while it switches to the battery, and the bot now takes the load from just before."
+      ],
+      "uk": [
+        "🧾 Картка квитанції та записаний за нею платіж тепер починаються з місяця рахунку та дати оплати — над списком послуг.",
+        "💸 /pay охайніший: оренда, 💡 Комуналка та 📦 Інший платіж. У комуналки свій екран: завантаження квитанції, уся сума одним платежем і кнопка для кожної послуги.",
+        "🔌 Сповіщення про відключення показує справжнє споживання дому: поки інвертор перемикається на батарею, він показує 0 Вт, тож бот тепер бере навантаження за мить до того."
+      ],
+      "ru": [
+        "🧾 Карточка квитанции и записанный по ней платёж теперь начинаются с месяца счёта и даты оплаты — над списком услуг.",
+        "💸 /pay стал аккуратнее: аренда, 💡 Коммуналка и 📦 Другой платёж. У коммуналки свой экран: загрузка квитанции, вся сумма одним платежом и кнопка для каждой услуги.",
+        "🔌 Уведомление об отключении показывает настоящее потребление дома: пока инвертор переключается на батарею, он показывает 0 Вт, поэтому бот теперь берёт нагрузку за миг до этого."
+      ]
+    }
+  },
+  {
     "id": 47,
     "date": "2026-12-19",
     "lines": {
