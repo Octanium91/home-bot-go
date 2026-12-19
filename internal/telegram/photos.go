@@ -44,6 +44,10 @@ import (
 // photos of an album read as one receipt follow the photo whose card
 // carries it (LeadID).
 //
+// A PDF file is stored and queued the same way (domain.PhotoDocument) and
+// read from its text by the bot itself (documents.go); the PDF files sent
+// together become one bill.
+//
 // The buttons carry the photo id, "pho:<action>:<id>[:<arg>]", so any number
 // of photos can wait for the user at the same time:
 //
@@ -54,6 +58,8 @@ import (
 //	gemini  read again with Gemini only; retry: with every reader
 //	rs      save a receipt as one bill; ri: one bill per service
 //	re      edit a receipt in the bill dialogue
+//	cat     the services of a receipt read from a file (cat:<id>:<n>: the
+//	        utilities for one of them); cs:<id>:<n>.<utility> sets it
 //	del     forget the photo; back: show the card again
 //	stop    cancel the value prompt
 //
@@ -171,7 +177,7 @@ func (b *Bot) readerReady(s *domain.HomeSettings, name string) bool {
 // Google (finance.reader.*).
 func (b *Bot) readerName(lang domain.Language, name string) string {
 	switch name {
-	case ocr.ReaderOllama, ocr.ReaderGemini, "telegram":
+	case ocr.ReaderOllama, ocr.ReaderGemini, readerPDF, "telegram":
 		return b.t(lang, "finance.reader."+name)
 	}
 	return name
@@ -227,7 +233,11 @@ func (b *Bot) handlePhoto(ctx context.Context, c *call) {
 		b.reportError(ctx, c, err)
 		return
 	}
-	b.savePhoto(ctx, c, settings, domain.PhotoAuto, b.currentPeriod(c), "")
+	purpose := domain.PhotoAuto
+	if c.in.pdf {
+		purpose = domain.PhotoDocument
+	}
+	b.savePhoto(ctx, c, settings, purpose, b.currentPeriod(c), "")
 }
 
 // saveMeterPhoto stores a photo sent in the meter dialogue: a meter photo of
@@ -510,9 +520,15 @@ func (b *Bot) readPhoto(ctx context.Context, p *domain.Photo) (retry bool) {
 	switch {
 	case err != nil:
 		return b.requeueLater(ctx, []*domain.Photo{p}, err)
+	case failure != "" && p.Purpose == domain.PhotoDocument:
+		b.failDocument(ctx, user, settings, lang, p, []string{failure}, time.Now())
+		return false
 	case failure != "":
 		b.finishRead(ctx, user, settings, lang, p, ocr.Result{}, []string{failure}, time.Now())
 		return false
+	}
+	if p.Purpose == domain.PhotoDocument {
+		return b.readDocuments(ctx, user, settings, lang, []*domain.Photo{p}, [][]byte{img})
 	}
 	return b.readOne(ctx, user, settings, lang, p, img)
 }
@@ -549,19 +565,30 @@ func (b *Bot) readAlbum(ctx context.Context, unit []*domain.Photo) (retry bool) 
 		return b.requeueLater(ctx, unit, err)
 	}
 	var (
-		ps     []*domain.Photo
-		images [][]byte
+		ps, docs      []*domain.Photo
+		images, files [][]byte
 	)
 	for _, p := range unit {
 		img, failure, err := b.photoImage(ctx, p)
 		if err != nil {
 			return b.requeueLater(ctx, unit, err)
 		}
+		if failure != "" && p.Purpose == domain.PhotoDocument {
+			b.failDocument(ctx, user, settings, lang, p, []string{failure}, time.Now())
+			continue
+		}
 		if failure != "" {
 			b.finishRead(ctx, user, settings, lang, p, ocr.Result{}, []string{failure}, time.Now())
 			continue
 		}
+		if p.Purpose == domain.PhotoDocument {
+			docs, files = append(docs, p), append(files, img)
+			continue
+		}
 		ps, images = append(ps, p), append(images, img)
+	}
+	if len(docs) > 0 && b.readDocuments(ctx, user, settings, lang, docs, files) {
+		return true
 	}
 	if len(ps) > 1 && !slices.ContainsFunc(ps, (*domain.Photo).MeterPhoto) {
 		if readers := b.photoReaders(settings, albumReaders(ps)); len(readers) > 0 {
@@ -741,8 +768,14 @@ func (b *Bot) requeueLater(ctx context.Context, ps []*domain.Photo, err error) b
 // finishRead applies the outcome of reading p, stores and journals it and
 // shows the card.
 func (b *Bot) finishRead(ctx context.Context, user *domain.User, settings *domain.HomeSettings, lang domain.Language, p *domain.Photo, res ocr.Result, failures []string, start time.Time) {
+	b.finishReceipt(ctx, user, settings, lang, p, res, b.receiptOf(user, settings, res.Extraction), failures, start)
+}
+
+// finishReceipt is finishRead with the receipt rc that was read (nil for
+// none).
+func (b *Bot) finishReceipt(ctx context.Context, user *domain.User, settings *domain.HomeSettings, lang domain.Language, p *domain.Photo, res ocr.Result, rc *domain.Receipt, failures []string, start time.Time) {
 	b.logFailures(p, res)
-	applyRead(p, settings, res, failures, b.receiptOf(user, settings, res.Extraction))
+	applyRead(p, settings, res, failures, rc)
 	p.CardPending = true
 	if !b.storePhoto(ctx, p) {
 		return
@@ -1009,6 +1042,8 @@ func (b *Bot) deliverCard(ctx context.Context, p *domain.Photo) {
 func (b *Bot) photoProgress(lang domain.Language, s *domain.HomeSettings, p *domain.Photo) string {
 	readers := b.photoReaders(s, p.Readers)
 	switch {
+	case p.Purpose == domain.PhotoDocument:
+		return b.t(lang, "finance.pdf_reading")
 	case len(readers) == 0:
 		return b.t(lang, "finance.photo_saved")
 	case len(p.Readers) > 0 || len(p.Tried) > 0:
@@ -1033,7 +1068,10 @@ func (b *Bot) photoCard(ctx context.Context, lang domain.Language, user *domain.
 	case p.Status == domain.PhotoQueued || p.Status == domain.PhotoReading:
 		return b.photoProgress(lang, s, p), nil
 	case p.Status == domain.PhotoReview && p.Receipt != nil:
-		return b.receiptCard(lang, user, s, p)
+		return b.receiptCard(ctx, lang, user, s, p)
+	case p.Purpose == domain.PhotoDocument && p.Kind != ocr.KindReceipt:
+		// A file no bill was read from: there is no value to type.
+		return b.documentFailed(lang, user, p), nil
 	case p.Status == domain.PhotoReview && p.Value != nil:
 		return b.reviewCard(ctx, lang, user, s, p)
 	case p.Status == domain.PhotoReview || p.Status == domain.PhotoManual:
@@ -1176,6 +1214,8 @@ func (b *Bot) rereadButton(lang domain.Language, s *domain.HomeSettings, p *doma
 	id := strconv.FormatInt(p.ID, 10)
 	label := b.t(lang, "finance.btn_photo_reread")
 	switch {
+	case p.ReadBy == readerPDF:
+		// The bot read the text itself: another read says the same.
 	case p.ReadBy == ocr.ReaderOllama && b.readerReady(s, ocr.ReaderGemini):
 		return btn(label, cbPhoto+"gemini:"+id), true
 	case len(b.photoReaders(s, nil)) > 0:
@@ -1413,6 +1453,21 @@ func (b *Bot) photoAction(ctx context.Context, c *call, action string, id int64,
 			return nil, errors.New("telegram: save the currency of the receipt")
 		}
 		b.answer(ctx, c, "", false)
+		show()
+	case "cat":
+		// The services of a receipt read from a file, then the utilities
+		// for one of them.
+		text, kb, ok := b.categoryPicker(lang, p, arg)
+		if !receipt || !ok {
+			return invalidChoice()
+		}
+		b.answer(ctx, c, "", false)
+		b.edit(ctx, c, text, kb)
+	case "cs":
+		if !receipt || !b.setServiceCategory(ctx, p, arg) {
+			return invalidChoice()
+		}
+		b.answer(ctx, c, b.t(lang, "finance.receipt_category_toast"), false)
 		show()
 	case "rs", "ri":
 		if !receipt {

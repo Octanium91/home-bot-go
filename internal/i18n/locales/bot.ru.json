@@ -626,5 +626,15 @@
   "bot.me.evening_title": "🌙 Вечерняя сводка\nКаждый вечер в выбранный час — что ждёт завтра: отмеченные ниже пункты.\n\nСостояние: {{.State}}\nЧас: {{.Hour}}:00",
   "bot.me.btn_evening_toggle": "🌙 Сводка",
   "bot.me.part.events": "🏙 События города (ИИ)",
-  "bot.me.digest_events_note": "🏙 События города ищет только Google (Gemini): с домашним сервером этот пункт не придёт."
+  "bot.me.digest_events_note": "🏙 События города ищет только Google (Gemini): с домашним сервером этот пункт не придёт.",
+  "bot.settings.ocr.btn_templates": "📄 Виды PDF-квитанций ({{.Count}})",
+  "bot.settings.ocr.tpl_title": "📄 Виды PDF-квитанций\nКаждый из них модель описала один раз; с тех пор бот читает такие квитанции сам, без модели. Квитанция относится к виду, только если в ней есть все его подписи в том же порядке.",
+  "bot.settings.ocr.tpl_none": "Пока ничего не изучено.",
+  "bot.settings.ocr.tpl_line_new": "• {{.Name}}: изучен {{.Learned}}, с тех пор не пригодился",
+  "bot.settings.ocr.tpl_line": {"one": "• {{.Name}}: изучен {{.Learned}}, с тех пор прочитан {{.Count}} файл, последний {{.Last}}", "few": "• {{.Name}}: изучен {{.Learned}}, с тех пор прочитано {{.Count}} файла, последний {{.Last}}", "many": "• {{.Name}}: изучен {{.Learned}}, с тех пор прочитано {{.Count}} файлов, последний {{.Last}}", "other": "• {{.Name}}: изучен {{.Learned}}, с тех пор прочитано {{.Count}} файла, последний {{.Last}}"},
+  "bot.settings.ocr.tpl_card": "Описала модель: {{.Model}}\n\nЕго подписи по порядку:\n{{.Labels}}",
+  "bot.settings.ocr.tpl_broken": "(не удаётся показать)",
+  "bot.settings.ocr.btn_tpl_delete": "🗑 Забыть этот вид",
+  "bot.settings.ocr.tpl_deleted": "Забыл",
+  "bot.settings.ocr.tpl_gone": "Этого вида уже нет."
 }

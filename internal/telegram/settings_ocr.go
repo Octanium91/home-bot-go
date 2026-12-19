@@ -82,15 +82,18 @@ func (b *Bot) ocrMenu(ctx context.Context, c *call, note string) (string, *model
 	if note != "" {
 		text += "\n\n" + note
 	}
-	kb := keyboard(
+	rows := [][]models.InlineKeyboardButton{
 		row(toggleButton(ol.on, b.t(lang, "bot.settings.ocr.btn_home"), cbSet+"ocr:ollama"),
 			toggleButton(gm.on, b.t(lang, "bot.settings.ocr.btn_google"), cbSet+"ocr:gemini")),
 		row(btn(b.t(lang, "bot.settings.ocr.btn_key"), cbSet+"ocr:key")),
 		row(btn(b.t(lang, "bot.settings.ocr.btn_check"), cbSet+"ocr:check")),
-		row(btn(b.t(lang, "bot.settings.ocr.btn_advanced"), cbSet+"ocr:adv")),
-		b.backRow(lang, cbSet+"menu"),
-	)
-	return text, kb
+	}
+	if n := len(b.receiptTemplates(ctx, c.home.ID)); n > 0 {
+		// The PDF receipt layouts the home has learned (settings_receipts.go).
+		rows = append(rows, row(btn(b.t(lang, "bot.settings.ocr.btn_templates", map[string]any{"Count": n}), cbSet+"ocr:tpl")))
+	}
+	rows = append(rows, row(btn(b.t(lang, "bot.settings.ocr.btn_advanced"), cbSet+"ocr:adv")), b.backRow(lang, cbSet+"menu"))
+	return text, keyboard(rows...)
 }
 
 // ocrAdvanced is the menu for those who set the readers up: the address and
@@ -190,7 +193,9 @@ func (b *Bot) cbOCRSettings(ctx context.Context, c *call, arg string) {
 		b.typing(ctx, c.chatID)
 		show(b.checkReaders(ctx, c))
 	default:
-		b.answer(ctx, c, b.t(lang, "core.invalid_choice"), false)
+		if !b.cbReceiptTemplates(ctx, c, arg) {
+			b.answer(ctx, c, b.t(lang, "core.invalid_choice"), false)
+		}
 	}
 }
 

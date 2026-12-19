@@ -120,29 +120,18 @@ func (b *Bot) receiptOf(user *domain.User, s *domain.HomeSettings, ext *ocr.Extr
 	if !ext.IsReceipt() || !ok || amount <= 0 {
 		return nil
 	}
-	now := b.now().In(user.Location())
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	r := &domain.Receipt{Amount: amount, Currency: homeCurrencyOf(s)}
 	if cur, ok := ext.CurrencyCode(); ok {
 		r.Currency = cur
 	} else if printed := strings.TrimSpace(ext.Currency); printed != "" {
 		r.Foreign = truncateRunes(printed, 8)
 	}
-	date := today
-	if d, ok := ext.ParsedDate(); ok {
-		d = time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, now.Location())
-		if !d.Before(today.AddDate(0, -13, 0)) && !d.After(today.AddDate(0, 1, 0)) {
-			date = d
-		}
+	printedDate, hasDate := ext.ParsedDate()
+	var printedPeriod *domain.Period
+	if p, ok := ext.ParsedPeriod(); ok {
+		printedPeriod = &p
 	}
-	cur := domain.PeriodOf(now)
-	period := domain.PeriodOf(date).Prev()
-	if p, ok := ext.ParsedPeriod(); ok && receiptPeriodOK(cur, p) {
-		period = p
-	} else if !receiptPeriodOK(cur, period) {
-		period = cur.Prev()
-	}
-	r.Date, r.Period = date.Format(isoDate), period.String()
+	r.Date, r.Period = b.receiptWhen(user, printedDate, hasDate, printedPeriod)
 	cat, ok := ext.UtilityCategory()
 	if !ok {
 		cat = domain.CategoryOther
@@ -158,6 +147,31 @@ func (b *Bot) receiptOf(user *domain.User, s *domain.HomeSettings, ext *ocr.Extr
 	}
 	r.Category = cat
 	return r
+}
+
+// receiptWhen is the payment date and the month of a receipt, as the card
+// keeps them ("2006-01-02", "2006-01"): the printed date when it lies
+// within 13 months back and one month ahead (today otherwise), the printed
+// month when it is plausible (receiptPeriodOK), else the month before the
+// payment.
+func (b *Bot) receiptWhen(user *domain.User, printed time.Time, hasDate bool, printedPeriod *domain.Period) (date, period string) {
+	now := b.now().In(user.Location())
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	day := today
+	if hasDate {
+		d := time.Date(printed.Year(), printed.Month(), printed.Day(), 0, 0, 0, 0, now.Location())
+		if !d.Before(today.AddDate(0, -13, 0)) && !d.After(today.AddDate(0, 1, 0)) {
+			day = d
+		}
+	}
+	cur := domain.PeriodOf(now)
+	p := domain.PeriodOf(day).Prev()
+	if printedPeriod != nil && receiptPeriodOK(cur, *printedPeriod) {
+		p = *printedPeriod
+	} else if !receiptPeriodOK(cur, p) {
+		p = cur.Prev()
+	}
+	return day.Format(isoDate), p.String()
 }
 
 // receiptPeriodOK accepts the month printed on a receipt when it is a year
@@ -231,6 +245,12 @@ func (b *Bot) itemLines(lang domain.Language, items []domain.ReceiptItem, cur do
 		if it.Name != "" && !strings.EqualFold(it.Name, label) {
 			label += " (" + it.Name + ")"
 		}
+		if it.Fee > 0 {
+			lines = append(lines, b.t(lang, "finance.ocr_item_line_fee", map[string]any{
+				"Item": label, "Amount": money(lang, it.Amount, cur), "Fee": money(lang, it.Fee, cur),
+			}))
+			continue
+		}
 		lines = append(lines, b.t(lang, "finance.ocr_item_line", map[string]any{"Item": label, "Amount": money(lang, it.Amount, cur)}))
 	}
 	return strings.Join(lines, "\n")
@@ -243,7 +263,7 @@ func (b *Bot) itemLines(lang domain.Language, items []domain.ReceiptItem, cur do
 // and on how sure the reading is; saved as one bill or per service (the
 // main row), edited or moved to another month, its currency set to the
 // home's, read again, or dropped on a row of its own.
-func (b *Bot) receiptCard(lang domain.Language, user *domain.User, s *domain.HomeSettings, p *domain.Photo) (string, *models.InlineKeyboardMarkup) {
+func (b *Bot) receiptCard(ctx context.Context, lang domain.Language, user *domain.User, s *domain.HomeSettings, p *domain.Photo) (string, *models.InlineKeyboardMarkup) {
 	r := p.Receipt
 	loc := user.Location()
 	now := b.now()
@@ -265,8 +285,22 @@ func (b *Bot) receiptCard(lang domain.Language, user *domain.User, s *domain.Hom
 			"Amount": money(lang, r.Amount, r.Currency), "Category": b.categoryName(lang, string(r.Category)), "Period": period, "Date": date,
 		}))
 	}
-	if r.Photos > 1 {
+	if r.Fee > 0 {
+		lines = append(lines, b.t(lang, "finance.receipt_fee", map[string]any{"Fee": money(lang, r.Fee, r.Currency)}))
+	}
+	switch {
+	case r.Photos > 1 && p.Purpose == domain.PhotoDocument:
+		lines = append(lines, b.n(lang, "finance.receipt_files", r.Photos))
+	case r.Photos > 1:
 		lines = append(lines, b.n(lang, "finance.receipt_photos", r.Photos))
+	}
+	// The same bill typed by hand before (or the same file sent twice) is
+	// said on the card: saving it adds another payment.
+	billPeriod := receiptPeriodOf(r, domain.PeriodOf(now.In(loc)))
+	if dup := b.duplicateBill(ctx, user.ID, r.Category, r.Amount, r.Currency, billPeriod); dup != nil {
+		lines = append(lines, b.t(lang, "finance.receipt_duplicate", map[string]any{
+			"Period": b.monthName(lang, billPeriod), "Line": b.paymentLine(lang, dup, loc),
+		}))
 	}
 	id := strconv.FormatInt(p.ID, 10)
 	var currencyRow []models.InlineKeyboardButton
@@ -295,6 +329,10 @@ func (b *Bot) receiptCard(lang domain.Language, user *domain.User, s *domain.Hom
 		rows = append(rows, row(btn(b.t(lang, "finance.btn_save"), cbPhoto+"rs:"+id)))
 	}
 	rows = append(rows, append(row(btn(b.t(lang, "finance.btn_edit"), cbPhoto+"re:"+id)), b.photoPeriodRow(lang, user, p)...))
+	if len(receiptServices(p)) > 0 {
+		// The utility of a service read from a file: set once, remembered.
+		rows = append(rows, row(btn(b.t(lang, "finance.btn_receipt_categories"), cbPhoto+"cat:"+id)))
+	}
 	if currencyRow != nil {
 		rows = append(rows, currencyRow)
 	}

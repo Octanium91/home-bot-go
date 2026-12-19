@@ -145,7 +145,9 @@ func (b *Bot) withCall(h stateHandler) fsm.Handler {
 			b.deny(ctx, c)
 			return fsm.StateIdle, nil
 		}
-		if ev.Kind == fsm.EventPhoto && c.actor.Onboarded && !photoStates[s.State] {
+		// A PDF is a bill whatever the dialogue (no meter photo of the
+		// meter dialogue).
+		if ev.Kind == fsm.EventPhoto && c.actor.Onboarded && (!photoStates[s.State] || c.in.pdf) {
 			b.handlePhoto(ctx, c)
 			return s.State, nil
 		}

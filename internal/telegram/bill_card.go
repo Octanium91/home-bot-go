@@ -189,7 +189,12 @@ func (b *Bot) saveQuickBill(ctx context.Context, c *call, s *fsm.Session) (fsm.S
 // findDuplicate returns a bill of the same utility, month and amount the
 // home has already, or nil.
 func (b *Bot) findDuplicate(ctx context.Context, c *call, cat domain.UtilityCategory, amount int64, cur domain.Currency, p domain.Period) *domain.Payment {
-	pays, err := b.deps.Bills.List(ctx, c.home.ID, p)
+	return b.duplicateBill(ctx, c.home.ID, cat, amount, cur, p)
+}
+
+// duplicateBill is findDuplicate for the home homeID.
+func (b *Bot) duplicateBill(ctx context.Context, homeID int64, cat domain.UtilityCategory, amount int64, cur domain.Currency, p domain.Period) *domain.Payment {
+	pays, err := b.deps.Bills.List(ctx, homeID, p)
 	if err != nil {
 		return nil
 	}

@@ -329,9 +329,10 @@ func (s *Photos) reopenReceipt(ctx context.Context, p *domain.Photo, perService 
 	if perService && saved > 0 {
 		r := *p.Receipt
 		r.Items = append([]domain.ReceiptItem(nil), r.Items[saved:]...)
-		r.Amount = 0
+		r.Amount, r.Fee = 0, 0
 		for _, it := range r.Items {
 			r.Amount += it.Amount
+			r.Fee += it.Fee
 		}
 		if len(r.Items) == 1 {
 			// One service left: a plain bill of its utility.

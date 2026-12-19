@@ -92,6 +92,8 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 | `payments` | rent payments and utility bills; `period` = first day of covered month; `created_by` who recorded it |
 | `meter_readings` | one row per meter per period; `submitted_at` set on confirmation (`submitted_by` who confirmed); `created_by` who recorded it |
 | `photos` | every photo sent to the bot with its downloaded copy, the queue of the background reader (`status`, `retry_at`, `attempts`), the value or the receipt (`receipt JSONB`) read and by whom, whether its card still has to reach the user (`card_pending`), its album (`group_id`, `lead_id`: the photo whose card carries the album's receipt), the reading recorded from it, when its card waiting for a check was last brought back (`nudged_at`, `nudges`, migration 00012) (§6); the copy goes once the photo is recorded, and with the journal after `history_months` |
+| `receipt_templates` | the layouts of PDF receipts a home has learned (§6.1, migration 00029): `name` (the issuer), `signature` (the hash of its labels in order, unique per home), `spec` (JSONB: a `pdfreceipt.Template`, data and no code), the `model` that described it, `created_by`, `hits` and `last_used_at` |
+| `receipt_services` | the utility of a service named on receipts, per home (§6.1): `service` (the name folded), `category`, `source` (`user`: set on a card; `model`: a model's answer, never over a person's) |
 | `reminder_log` | idempotency ledger `(user, kind, period, stage)` for the scheduler |
 | `inverters` | host/port/protocol/logger serial, rated power (+ source), thresholds, enabled, `mode` (`auto` / `backup` / `solar`, §4.4), `grid_trace` (the records of the grid, §4.4, migration 00026) |
 | `grid_traces` | the records of the grid around its events (§4.4): the inverter, the journal entry of the event, its kind and time, the samples as one JSON array, `done`; pruned with the history (`history_months`) |
@@ -574,9 +576,9 @@ exact").
 happens: the Telegram file id, the user's message and the bot's progress
 message (a reply to the photo), the purpose (`auto`: meter or receipt, the
 reader tells; `meter`: sent in the meter dialogue, with its meter when the
-dialogue asked for one) and the month (the current one; the dialogue's
-month in `/meters`). Images sent as files count as photos (JPEG, PNG,
-WebP; other formats are refused with a hint). A meter reading and a receipt
+dialogue asked for one; `document`: a PDF file, §6.1) and the month (the
+current one; the dialogue's month in `/meters`). Images sent as files count
+as photos (JPEG, PNG, WebP; other formats are refused with a hint). A meter reading and a receipt
 always wait for the user's check.
 
 **Albums.** Photos sent together as one message (a Telegram media group,
@@ -719,6 +721,76 @@ shown masked) and checks the readers (`Reader.Check`: the Ollama model is
 pulled, the key is accepted), with what to do about a failure; a reader
 switched on and a key entered are checked at once. The address and the
 models are in "🛠 For specialists" (`set:ocr:adv`).
+
+### 6.1 PDF receipts (`internal/pdfreceipt`, `internal/telegram/documents.go`)
+
+A PDF sent as a file (`application/pdf`, 10 MB at most) is a bill: a payment
+receipt of a bank, one payment per page. It is stored and queued like a
+photo (`purpose` `document`, its copy in `image`), whatever dialogue is
+open, and ends on the card of a receipt: the pages are the services (the
+service as printed, without the payer and the account; its utility; what
+was paid, the commission included and shown), the total with the
+commissions, the day of the receipt and the month before it. The PDF files
+sent together (a media group) are one bill, as the photos of an album are.
+The card says when the home has such a bill already (same utility, month
+and amount: typed by hand before, or the same file again); this goes for
+receipts read from photos too.
+
+**The server does the work, a model as little as can be.** Whatever Go can
+parse, compute or format is done in Go; a model costs tokens and is asked
+only for what the server cannot know, once, with the smallest input, and
+its answer is kept so that the question never comes again. This is the rule
+for every use of a model in the bot (the assistant computes in SQL and Go,
+§16; the digests send facts, §5.1); here it reads:
+
+1. **The text** is taken out of the file in Go (`pdfreceipt.Text`, the
+   library `github.com/ledongthuc/pdf`: pure Go, no OCR, the fonts'
+   `ToUnicode` maps give the Cyrillic): the pieces of text of a page, top
+   to bottom and left to right. A scan (no text), a damaged or protected
+   file, more than 60 pages: the file is not read, and says why.
+2. **A known layout is read in Go** (`pdfreceipt.Template`). A template is
+   data, never code: the labels of the layout (the pieces that are the same
+   on every receipt of the kind: field captions, headers, the issuer), in
+   the order of the page, and for each field (date, total, amount,
+   commission, purpose) the label it belongs to and how many pieces after
+   it the value stands. A page has the layout only when the labels it
+   carries are exactly those, each once and in that order (`Signature`: a
+   hash of the folded labels; a label missing, added or moved is another
+   layout), and every page of the file must have it. What is read is then
+   checked: a date, a positive amount, a commission not below zero, a total
+   that is the amount plus the commission, a purpose, and one day and one
+   currency for all the pages. A file that has the layout and fails the
+   check is not read by that template (journal `receipt_template_missed`).
+   `pdfreceipt.Builtin` has the layouts the bot knows by itself (Testbank's
+   "Квитанція електронна"); the others are the home's own
+   (`receipt_templates`).
+3. **An unknown layout is described by a model once** (`learn.go`), when
+   the home has a photo reader set up (the readers' models, in their order,
+   behind `llm.Chatter`): the model gets the numbered pieces of the first
+   page only (never the file, never the other pages) and answers with
+   numbers: which pieces are labels, which label and which piece each
+   field is, and the total it read. Go makes the template out of that and
+   keeps it only when it reads that very file right, every page of it, the
+   first to the total the model read (`receipt_template_learned`; anything
+   else is thrown away, `receipt_template_discarded`, and the file stays
+   unread). Every later file of the layout is read at step 2, with no
+   model (`receipt_template_used`, `hits`). An issuer that changes its
+   layout has a new signature: the new layout is learned, the old template
+   stays until the owner forgets it (`/settings` → 📷 → 📄, with the labels
+   of each layout; `receipt_template_deleted`).
+4. **The utility of a service** is what the home said (the 🏷 button of the
+   card sets the category of a service and remembers it,
+   `receipt_services`), else what the words of its name say
+   (`pdfreceipt.CategoryOf`: the bank's shorthand in capitals, with Latin
+   look-alikes among the Cyrillic letters, compared folded). A name nobody
+   knows is asked of a model, the name alone, once (the answer is
+   remembered, and a person's answer is never replaced); without a model it
+   is "other" until somebody corrects it.
+
+Without a reader set up, steps 3 and 4 ask nobody: an unknown layout is not
+read ("Record the bill with /pay"), an unknown service is "other". The
+questions to a model are logged with the assistant's (`assistant_requests`,
+"[receipt] layout" / "[receipt] services", with their tokens).
 
 ## 7. Constructor contract (what `internal/app` calls)
 
@@ -914,7 +986,8 @@ repository is a no-op, a failure is logged).
 | `reminder` | `reminder_sent` | scheduler | `kind` (`rent`, `meter`, `plan`, the digests), `period`, `stage` (a plan's `i<id>:<date>:<HH:MM>`) |
 | `reminder` | `plan_done`, `plan_snoozed` | service (`Items.Done`, `Items.Snooze`: ✅ and ⏰ on a plan's reminder, or the assistant) | `item_id`, `text`, `day` / `until`, `by` |
 | `finance` | `rent_paid`, `bill_added`, `payment_changed`, `payment_deleted`, `meter_reading`, `meters_submitted` | services Rent, Bills, Meters | amounts in minor units, currency, period, meter, value, source (`ocr`: confirmed as read from a photo, `manual`: typed); a payment corrected on its card: `payment_id` and the `from` / `to` of what changed (`period`, `paid_at`, `note`); a payment deleted (an undo, a report): its `kind`, `category`, `amount`, `currency`, `period` |
-| `finance` | `photo_read` (every read of a photo or an album, failed ones included), `photo_deleted` | service Photos | `photo_id`, `purpose`, `kind`, `period`, `reader`, `model`, `meter`, `value`, a receipt's `amount`, `currency`, `items` and `photos` (of an album), `failures` (`reader:reason`), `seconds`; `status` of a deleted photo |
+| `finance` | `receipt_template_learned`, `receipt_template_used`, `receipt_template_discarded`, `receipt_template_missed`, `receipt_template_deleted` | telegram (`documents.go`, `settings_receipts.go`; §6.1) | `photo_id`, `template_id`, `template` (its name), `model`, `labels` (how many), `pages`, `hits`, `builtin`, the `reason` a description was thrown away or a file was not read, `by` who forgot a layout |
+| `finance` | `photo_read` (every read of a photo, an album or a PDF file, failed ones included; `reader` `pdf` and `model` the layout for a file the bot read itself), `photo_deleted` | service Photos | `photo_id`, `purpose`, `kind`, `period`, `reader`, `model`, `meter`, `value`, a receipt's `amount`, `currency`, `items` and `photos` (of an album), `failures` (`reader:reason`), `seconds`; `status` of a deleted photo |
 | `settings` | `rent_enabled`, `rent_disabled`, `meters_changed` | service Home (`SaveSettings`) | the rent `amount`, `currency`, `day`; the `meters` of the home |
 | `device` | `inverter_added`, `inverter_removed`, `inverter_enabled`, `inverter_disabled`, `inverter_moved` | service Inverters | name, address, protocol, rated power; `from` / `to` of a moved one |
 | `device` | `device_added`, `device_removed`, `device_key_renewed`, `device_registered`, `device_online`, `device_offline`, `device_action`, `device_checked`, `device_notified`, `device_rejected` | `devices.Hub` (§18) | `device` (its id) always; a manifest's `name`, `fw` and counts; an action's `action`, `params`, `req` and `ok` / `text` / `ms` or `error`; a check's `req`, `ok` / `text` / `ms` or `error`; a notification's `id`, `text`; a refused message's `kind`, `why` (at most once an hour per device and kind); `schedule` on an action a schedule sent |

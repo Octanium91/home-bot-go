@@ -352,7 +352,7 @@ func TestPhotoUtilityBillItems(t *testing.T) {
 
 // TestScreenshotAsFile: an image sent as a file is a photo like any other;
 // an image the readers cannot take is refused with a hint, other files are
-// ignored.
+// ignored (a PDF is read as a bill: documents_test.go).
 func TestScreenshotAsFile(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
@@ -367,9 +367,9 @@ func TestScreenshotAsFile(t *testing.T) {
 		}})
 	}
 	before := len(tb.api.all())
-	document("application/pdf")
+	document("application/zip")
 	if len(tb.api.all()) != before {
-		t.Errorf("a PDF is not a photo: %+v", tb.api.last())
+		t.Errorf("an archive is not a photo: %+v", tb.api.last())
 	}
 	document("image/heic")
 	if m := tb.api.last(); !strings.Contains(m.text, "This image format cannot be read") {

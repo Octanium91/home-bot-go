@@ -352,6 +352,9 @@ type Repositories struct {
 	Journal JournalRepository
 	// Photos is the queue of photos to read and confirm.
 	Photos PhotoRepository
+	// Receipts is what the homes learned about their PDF receipts; nil
+	// learns nothing (tests).
+	Receipts ReceiptRepository
 	// Invites are the invitations to the home.
 	Invites InviteRepository
 	// AssistantLog keeps the questions to the assistant; nil records

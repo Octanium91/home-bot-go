@@ -56,6 +56,9 @@ type input struct {
 	groupID      string
 	// badImage marks an image file the readers cannot take (HEIC, GIF, ...).
 	badImage bool
+	// pdf marks a PDF file (inputPhoto: it is stored and read like a photo,
+	// documents.go); docSize is its size.
+	pdf bool
 	// voiceSeconds and voiceMime describe a voice message (inputVoice; its
 	// file is fileID).
 	voiceSeconds int
@@ -117,6 +120,14 @@ func parseUpdate(upd *models.Update) (in input, ok bool) {
 			in.badImage = !readableImages[strings.ToLower(d.MimeType)]
 			return in, true
 		}
+		// A PDF is read as a bill (a bank payment receipt).
+		if d := m.Document; d != nil && isPDFDocument(d) {
+			in.kind, in.pdf = inputPhoto, true
+			in.fileID, in.fileUniqueID = d.FileID, d.FileUniqueID
+			in.docName, in.docSize = d.FileName, d.FileSize
+			in.text, in.groupID = strings.TrimSpace(m.Caption), m.MediaGroupID
+			return in, true
+		}
 		if d := m.Document; d != nil {
 			in.kind = inputDocument
 			in.fileID, in.fileUniqueID = d.FileID, d.FileUniqueID
@@ -146,6 +157,18 @@ func parseUpdate(upd *models.Update) (in input, ok bool) {
 		return in, true
 	}
 	return input{}, false
+}
+
+// isPDFDocument reports whether the file is a PDF: by its type, or by its
+// name when the sender's app gave it no type of its own.
+func isPDFDocument(d *models.Document) bool {
+	switch strings.ToLower(d.MimeType) {
+	case "application/pdf", "application/x-pdf":
+		return true
+	case "", "application/octet-stream":
+		return strings.HasSuffix(strings.ToLower(d.FileName), ".pdf")
+	}
+	return false
 }
 
 // parseCommand splits "/report@HomeBot 6" into ("report", "6", true).
@@ -411,6 +434,10 @@ func (b *Bot) route(ctx context.Context, c *call) {
 	}
 	if c.in.kind == inputPhoto && c.in.badImage {
 		b.replyT(ctx, c, "finance.photo_format")
+		return
+	}
+	if c.in.pdf && c.in.docSize > maxOCRPhotoBytes {
+		b.replyT(ctx, c, "finance.pdf_too_large")
 		return
 	}
 	if !c.actor.Onboarded {

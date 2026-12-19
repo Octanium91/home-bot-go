@@ -48,7 +48,8 @@ questions in plain words.
   confirm, correct or move to another meter or month. Electricity (with day
   and night zones), gas, cold and hot water, heating.
 * **Payments and reports.** The amount is all it takes ("850", "20$"); a
-  photo or a screenshot of a receipt is read as one bill or one per service.
+  photo or a screenshot of a receipt is read as one bill or one per service,
+  and so is a PDF receipt from the bank, which the bot reads by itself.
   The current month, reports for 3, 6 or 12 months, who recorded what.
 * **The inverter.** Deye, through its Solarman Wi-Fi logger or Modbus TCP,
   found on the home network by itself. Alerts: the
@@ -214,6 +215,20 @@ photo or a screenshot of a receipt is saved as one utility bill, or one per
 service when it lists several, in its currency and for the month printed on
 it.
 
+**PDF receipts** from the bank (sent as files, one or several at once) need
+no reader at all: the bot takes the text out of the file and reads a layout
+it knows by itself (Testbank's electronic receipt is built in). Each page
+is a service with its amount and the bank commission; the card shows them
+with the total, the day of the payment and the month before it, says when
+such a bill is recorded already, and saves it as one bill or one per
+service. A layout the bot does not know is described by the AI once (the
+text of the first page goes to the reader you set up, never the file);
+after that the bot reads such receipts itself. A layout is recognised only
+by all of its labels in the same order and every reading is checked, so a
+changed receipt is never half-read. A service in the wrong category is put
+right on the card and remembered. The learned layouts are listed in
+`/settings` → 🧰 More → 📷 Photos, where each can be forgotten.
+
 **The assistant** (/settings → 🧰 More → 🤖 Assistant): once the owner
 switches it on, anybody in the home can ask in their own words ("how much
 power did we have yesterday?", "compare last week with the week before")
@@ -234,7 +249,8 @@ talks to:
   Without a city nothing goes there. The bot cannot clear a city once set
   yet, so leave it unset if you want none of this.
 * **Google Gemini**, only if you give it an API key: the photos it is asked
-  to read, the assistant's questions with the data each needs, voice
+  to read, the text of the first page of a PDF receipt of a kind the bot
+  does not know yet (once per kind), the assistant's questions with the data each needs, voice
   messages, and the city for its events. The assistant starts set to
   Google, but without a key it does not answer and sends nothing: switch it
   to the home server (🧰 More → 🤖 Assistant) to keep the questions at home. With Ollama on your own machine and no key, nothing

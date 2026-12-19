@@ -36,6 +36,9 @@ const (
 	PhotoAuto PhotoPurpose = "auto"
 	// PhotoMeter: a meter (sent from the meter readings dialogue).
 	PhotoMeter PhotoPurpose = "meter"
+	// PhotoDocument: a PDF file (Image is the file), read from its text: a
+	// bank payment receipt or another bill, never a meter.
+	PhotoDocument PhotoPurpose = "document"
 )
 
 // Photo is a photo sent to the bot together with what was read from it.
@@ -111,8 +114,9 @@ type Photo struct {
 	UpdatedAt time.Time
 }
 
-// Receipt is a bill read from a photo, or from the photos of an album read as
-// one document. Amounts are in minor units of Currency.
+// Receipt is a bill read from a photo, from the photos of an album read as
+// one document, or from the pages of PDF files. Amounts are in minor units
+// of Currency.
 type Receipt struct {
 	// Amount is the total to pay.
 	Amount int64 `json:"amount"`
@@ -132,8 +136,14 @@ type Receipt struct {
 	// amounts (two at least); after a save per service broke off, the ones
 	// still to save.
 	Items []ReceiptItem `json:"items,omitempty"`
-	// Photos is the number of photos the receipt was read from.
+	// Service is, for a receipt of one payment read from a file, the
+	// service it names (as an item's Name).
+	Service string `json:"service,omitempty"`
+	// Photos is the number of photos (of files) the receipt was read from.
 	Photos int `json:"photos,omitempty"`
+	// Fee is the bank commission that Amount includes (a payment receipt
+	// of a bank prints it), 0 for none.
+	Fee int64 `json:"fee,omitempty"`
 }
 
 // ReceiptItem is one service of a bill.
@@ -142,6 +152,8 @@ type ReceiptItem struct {
 	Name     string          `json:"name"`
 	Category UtilityCategory `json:"category"`
 	Amount   int64           `json:"amount"`
+	// Fee is the bank commission that Amount includes, 0 for none.
+	Fee int64 `json:"fee,omitempty"`
 }
 
 // MeterPhoto reports whether the photo is known to show a meter: sent from

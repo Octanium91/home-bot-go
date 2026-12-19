@@ -60,7 +60,10 @@ func (b *Bot) waitingText(lang domain.Language, s *domain.HomeSettings, p *domai
 		}
 		return b.t(lang, "finance.photo_queued", map[string]any{"Ahead": ahead})
 	}
-	if album > 1 {
+	switch {
+	case album > 1 && p.Purpose == domain.PhotoDocument:
+		return b.n(lang, "finance.pdf_album_reading", album)
+	case album > 1:
 		return b.albumProgress(lang, s, album)
 	}
 	return b.photoProgress(lang, s, p)
