@@ -7,7 +7,7 @@
 > receipts read by the bot itself, a Deye solar inverter on the local
 > network, lists, morning and evening digests, an optional assistant, voice
 > messages (a whisper.cpp server of the home, Ollama or Gemini), a ledger of
-> what the models cost, own MQTT devices and stock Wi-Fi devices (Tuya,
+> what the models cost with optional limits on the paid requests, own MQTT devices and stock Wi-Fi devices (Tuya,
 > Xiaomi, Shelly, Tasmota, Yeelight, Sonoff) with schedules. UI in English,
 > Ukrainian and Russian. MIT license.
 

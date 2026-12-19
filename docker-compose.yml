@@ -2,7 +2,7 @@
 #
 # Policy: every image in this file MUST be an Alpine image.
 #   - postgres:18.7-alpine   (database)
-#   - golang:1.27.4-alpine   (build stage, see Dockerfile)
+#   - golang:1.27.5-alpine   (build stage, see Dockerfile)
 #   - alpine:3.25            (runtime stage, see Dockerfile)
 #   - eclipse-mosquitto:2.1.4-alpine (the MQTT broker of the devices)
 #

@@ -208,6 +208,13 @@ The address and the model are changed in 📷 Photos → 🛠 For specialists.
   ([aistudio.google.com/apikey](https://aistudio.google.com/apikey)), in
   the same menu.
 
+**PDF receipts** from the bank (sent as files) are read by the bot itself.
+A reader is asked only once per bank, to describe a layout the bot has not
+seen (the text of the first page, never the file); without a reader such a
+receipt is not read and the bill is recorded with `/pay`. 📄 Upload receipt
+in `/pay` → 💡 Utilities tells the bot beforehand that the files are a
+utilities receipt.
+
 **The assistant** (🧰 More → 🤖 Assistant) uses the photo reader's
 Ollama or Google key. It starts set to **Google**, but without a Google key
 it does not answer and nothing goes to Google; switch it to the home server
@@ -215,6 +222,14 @@ to keep the questions at home. A local model must support tool
 calling and fit an 8k context (`OLLAMA_CONTEXT_LENGTH=8192`); with no model
 chosen it takes the photo model. A free Google
 key allows a few requests a minute and a limited number a day.
+
+**What the models are asked** is counted in 🧰 More → 📊 AI usage: today and
+this month, by feature, person and model, in dollars (an estimate) once you
+type the prices of your models there. 🚦 Limits on that screen cap the
+requests to Google: of the home a day and a month, of one person a day, and
+those with a web search a month. Nothing is limited until you set a limit,
+and Ollama and the speech server of the home are never limited. A home over
+a limit keeps working without those requests, and the owner is told once.
 
 ### Voice messages: speech recognition
 

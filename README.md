@@ -195,7 +195,7 @@ people use; the rest answer when typed.
 | `/meters` | a checklist of the month's meter readings (or the previous month's): tap a meter and type its value, or send its photo; a value lower than last month's, or far above what the meter uses, is asked about first |
 | `/current_month` | the current month: the rent, the bills with their dates, the total; ◀️ / ▶️ walk the months, and a payment entered by mistake can be deleted there |
 | `/report [3\|6\|12]` | the reports menu; with a number, the last N months: per month, the total, the monthly average and what it went on |
-| `/settings` | the owner: the rent, the meters, the hour of the reminders, the inverters and their alerts, their own alerts, the digests, the update news, the people, the language and the time zone; 🧰 More: the address, the utilities line of the home status, 🧾 the utilities reminder, photo recognition (with the learned PDF receipt layouts), the assistant, 🎙 speech recognition, 📊 AI usage, 📡 devices, the event history, About, the settings of the bot, the reset. Everybody else: their alerts, the digests, the update news and the language |
+| `/settings` | the owner: the rent, the meters, the hour of the reminders, the inverters and their alerts, their own alerts, the digests, the update news, the people, the language and the time zone; 🧰 More: the address, the utilities line of the home status, 🧾 the utilities reminder, photo recognition (with the learned PDF receipt layouts), the assistant, 🎙 speech recognition, 📊 AI usage with 🚦 limits, 📡 devices, the event history, About, the settings of the bot, the reset. Everybody else: their alerts, the digests, the update news and the language |
 | `/users` | the people of the home: invite somebody with a one-time link, change a role, block or remove a member, withdraw an unused link |
 | `/devices` | the devices of the home (MQTT and Wi-Fi): their states and actions, schedules, adding and searching, the broker |
 | `/rescan` | rescan the network for inverters |
@@ -237,8 +237,9 @@ as paid today and the card says what was printed.
 no reader once the bot knows their layout: it takes the text out of the
 file and reads it by itself. No bank's layout is built in; each one is
 learned once, from the first receipt of that bank. Each page
-is a service with its amount and the bank commission; the card shows them
-with the total, the day of the payment and the month before it, says when
+is a service with its amount and the bank commission; the card starts with
+the month of the bill (the one before the payment), the total and the day
+of the payment, lists the services under them, says when
 such a bill is recorded already, and saves it as one bill or one per
 service. A layout the bot does not know is described by the AI once (the
 text of the first page goes to the reader you set up, never the file);
@@ -251,8 +252,8 @@ changed receipt is never half-read. A service in the wrong category is put
 right on the card and remembered. The learned layouts are listed in
 `/settings` → 🧰 More → 📷 Photos, where each can be forgotten.
 
-**📄 Upload receipt** saves the guessing: press it in `/pay` (on the first
-screen, or after choosing the utilities and the month) or under the
+**📄 Upload receipt** saves the guessing: press it in `/pay` → 💡 Utilities
+(or at the amount of a bill, after picking its month there) or under the
 utilities reminder, then send the bank's PDF files or photos, several at
 once if you like, and press ✅ That is all. The bot then knows that these
 are receipts of a utilities payment: it does not check whether a file looks

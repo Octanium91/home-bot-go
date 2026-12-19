@@ -5,7 +5,7 @@ bills, reports) and monitors solar/hybrid inverters on the local network.
 
 * **Language:** Go 1.27.4 (`go.mod` pins the toolchain).
 * **Database:** PostgreSQL 18.7 (`postgres:18.7-alpine`).
-* **Containers:** Alpine images only (`golang:1.27.4-alpine` build stage,
+* **Containers:** Alpine images only (`golang:1.27.5-alpine` build stage,
   `alpine:3.25` runtime, `postgres:18.7-alpine`).
 * **OCR (optional):** a local Ollama vision model first, Google Gemini
   second, each switched on per home (§6).
@@ -351,6 +351,13 @@ nothing is told for an idle house (< 50 W) or beyond a week. The projection
 runs to 0%, like the drain forecast. The same estimate, times a hundred, is
 the battery of the technical data of the inverter (`Monitor.BatteryKWh`).
 
+**The load an outage tells.** `grid_lost` and `on_battery` carry the load of
+the house (`load_w`), told in the alert. The sample taken while the inverter
+switches over to the battery reads 0 W although the house did not stop: the
+events then take the load of the sample before (`homeLoad`, from
+`InverterState.Last`). The forecast above still reckons with the sample's
+own load and battery discharge.
+
 **History and days.** Every `HistoryInterval` (1 min) the last sample becomes
 a row of `inverter_telemetry`. Its energy counters are checked first
 (`acceptEnergy`, the last accepted readings in `InverterState.Counters`): a
@@ -522,8 +529,8 @@ its people, the weather only when somebody wants it or a tip.
 
 **Weather.** Open-Meteo, free and without a key; only the city leaves the
 bot, never the address. The geocoding matches names by their beginning, so a
-Ukrainian name looked up in Russian finds a village that starts like it
-("Березань" → "Березанка", far away): the city is looked up in
+Ukrainian name looked up in Russian finds a village whose name only starts
+like it, far away: the city is looked up in
 Ukrainian, Russian and English in turn, the first language with a place of
 exactly that name wins (the most populous of them), otherwise the most
 populous place the first language found. Places are cached for good,
@@ -713,7 +720,9 @@ of photos can wait at once:
   else the month before the payment), the payment date (one outside 13
   months back .. tomorrow is today, and the card says what was printed:
   `Receipt.PrintedDate`) and, for a bill that lists
-  several services, the services. ✅ saves it as one bill (its payment card
+  several services, the services: such a card starts with the month, the
+  total and the payment date, the services under them, and so does the
+  confirmation of the bills saved per service. ✅ saves it as one bill (its payment card
   follows, as after `/pay`), or one bill per service (each with its category
   and the service as the note), ✏️ edits it in the bill dialogue with every
   recognised value a "Keep" button away (the caption of the photo is the
@@ -989,6 +998,7 @@ each returns nil on context cancellation.
 | `inverter.*` | monitor alert messages, status output |
 | `assistant.*` | the assistant in the chat: its settings screen, thinking, failures, feedback, undo |
 | `lists.*` | 📝 Lists: plans, notes, shopping, their cards |
+| `lively.*` | the hand-written lines of the lively digest style (§5.1) |
 | `voice.*` | voice messages: what was heard, why it could not be; the speech recognition screen (`voice.settings.*`) |
 | `devices.*` | 📡 Devices: the list and cards, the broker, the schedules, the conditions, the Wi-Fi devices |
 | `web.*` | the web panel (§15) |
@@ -1121,7 +1131,7 @@ repository is a no-op, a failure is logged).
 | `finance` | `receipt_template_learned`, `receipt_template_used`, `receipt_template_discarded`, `receipt_template_missed`, `receipt_template_deleted` | telegram (`documents.go`, `settings_receipts.go`; §6.1) | `photo_id`, `template_id`, `template` (its name), `model`, `labels` (how many), `pages`, `hits`, the `reason` a description was thrown away or a file was not read, `by` who forgot a layout |
 | `finance` | `photo_read` (every read of a photo, an album or a PDF file, failed ones included; `reader` `pdf` and `model` the layout for a file the bot read itself), `photo_deleted` | service Photos | `photo_id`, `purpose`, `kind`, `period`, `reader`, `model`, `meter`, `value`, a receipt's `amount`, `currency`, `items` and `photos` (of an album), `failures` (`reader:reason`), `seconds`; `status` of a deleted photo |
 | `settings` | `rent_enabled`, `rent_disabled`, `meters_changed` | service Home (`SaveSettings`) | the rent `amount`, `currency`, `day`; the `meters` of the home |
-| `device` | `inverter_added`, `inverter_removed`, `inverter_enabled`, `inverter_disabled`, `inverter_moved` | service Inverters | name, address, protocol, rated power; `from` / `to` of a moved one |
+| `device` | `inverter_added`, `inverter_removed`, `inverter_enabled`, `inverter_disabled`, `inverter_moved`, `grid_trace_on`, `grid_trace_off` | service Inverters | name, address, protocol, rated power; `from` / `to` of a moved one; the records of the grid of an inverter switched on or off (§4.4): the inverter alone, no details |
 | `device` | `device_added`, `device_removed`, `device_key_renewed`, `device_registered`, `device_online`, `device_offline`, `device_action`, `device_checked`, `device_notified`, `device_rejected` | `devices.Hub` (§18) | `device` (its id) always; a manifest's `name`, `fw` and counts; an action's `action`, `params`, `req` and `ok` / `text` / `ms` or `error`; a check's `req`, `ok` / `text` / `ms` or `error`; a notification's `id`, `text`; a refused message's `kind`, `why` (at most once an hour per device and kind); `schedule` on an action a schedule sent |
 | `device` | `device_schedule_added`, `device_schedule_changed`, `device_schedule_removed`, `device_schedule_paused`, `device_schedule_resumed`, `device_schedule_missed`, `device_schedule_skipped` | `devices.Schedules` (§18) | `schedule` (its id), `device`, `action`; when: `kind`, `spec`, `params`, `conditions`; a pause's `why`; a skip's `due`, `condition` and `now` (its value then, "" not known); a miss's `due` and `why` (`bot_down`, `offline`, `broker`, `clock`, `unknown`, or why a command checked a moment before was refused: `not_allowed`, `action_gone`, `params`, `error`) |
 | `bot` | `update_available` | telegram (updates.go) | `build` (the newer release), `current`, `entries` (how many new), `url`, `told` (how many people) |
@@ -1142,7 +1152,9 @@ default 3). The pruner (`journal.Pruner`, every 6 hours) deletes, as of now,
 the user's journal entries, the telemetry samples of their inverters, the
 questions to their assistant and the copies of their photos older than that, bot-wide entries and reported
 outages older than the longest retention of any user. The days of the
-inverters (`inverter_days`, a row a day) are kept for good. The first round
+inverters (`inverter_days`, a row a day) are kept for good, and the usage
+ledger of the models (`ai_usage`, with `ai_limit_notices`) for 13 months
+whatever the home chose (`domain.AIUsageMonths`). The first round
 runs 5 minutes after start-up, when the bot has heard from Telegram, and a
 round prunes only by a wall clock within 10 min of Telegram's time
 (`domain.ServerTime`, §4.4): a clock running ahead would otherwise take the
@@ -1198,8 +1210,8 @@ upcoming month (a rented home), the utilities (`pay:util`) or another
 payment (`pay:bill:other`). The utilities are a screen of their own, with
 "⬅️ Back" to the first one: "📄 Upload receipt" (`pay:receipt`; the amount
 step of a bill has it too, `pay:upload`: the bill is then read from the
-bank's receipt and not typed, §6.2), all the utilities as one sum (category
-`utilities`) and a button per utility (`pay:bill:<category>`). A bill needs its amount
+bank's receipt and not typed, §6.2), all the utilities as one sum
+(`pay:total`, category `utilities`) and a button per utility (`pay:bill:<category>`). A bill needs its amount
 only (a currency may be typed with it: "20$", "50 €", "100 грн"): it is
 recorded at once, paid today, for the month before the current one and in
 the household currency unless the amount step picks the month (`pay:per:`)
@@ -1282,7 +1294,7 @@ hides the money and the settings buttons accordingly. The menu of a chat
 without one of its own is `/start` only: a stranger can do nothing else,
 and a member who is blocked or removed loses the chat's menu and gets that
 one. The "/" menu of a member lists the commands people use
-(`publishedCommands`; `/current_month`, `/rescan`, `/reset`, `/about`, `/changes` are
+(`publishedCommands`; `/current_month`, `/devices`, `/rescan`, `/reset`, `/about`, `/changes` are
 menu buttons and still answer when typed), `/start`, `/language` and
 `/cancel` while the set-up runs. Navigation (`nav.go`): ❓ Help explains the
 buttons of the role (`helpScreen`, with About and the language), text the
@@ -1329,7 +1341,7 @@ the language, and 🧰 More (the address, the utilities line and, while it
 is on, 🧾 the utilities reminder (`set:util`: the day of the month or off,
 and again every 2, 3, 5 or 7 days; §5), photo recognition with the learned
 PDF layouts (§6.1), 🤖 Assistant (§16), 🎙 Speech recognition (§16), 📊 AI
-usage (§16.1), 📡 Devices (§18), the history, About, 🛠 For technicians,
+usage with its 🚦 Limits (§16.1, §16.2), 📡 Devices (§18), the history, About, 🛠 For technicians,
 the reset). A change typed comes back to the screen it
 was opened from; the time zone of the home is the people's too. A member's
 `/settings` is their own: their alerts, the morning and evening digests,
@@ -1638,8 +1650,8 @@ whoever asked the most today).
   knows how many a question takes before it is asked. Dollars are an
   estimate from prices the owner may not have set.
 * **Only the paid providers.** Ollama and the local speech server
-  (`domain.AILocalProviders`) cost nothing: their requests are neither
-  counted nor stopped, whatever the limits.
+  (`domain.AILocalProviders`) cost nothing: their requests count against
+  no limit and are never stopped (the ledger of §16.1 still shows them).
 * **The check is in Go, before the model is asked** (`aiBlocked`,
   `aiSearchBlocked`): one sum over `ai_usage` for the home's local day and
   month (`AIUsageRepository.Used`), and none at all for a home without
