@@ -73,6 +73,14 @@ type chatResponse struct {
 	Candidates []struct {
 		Content      chatContent `json:"content"`
 		FinishReason string      `json:"finishReason"`
+		// URLContextMetadata lists the pages the URL context tool was to
+		// fetch and how each went.
+		URLContextMetadata *struct {
+			URLMetadata []struct {
+				RetrievedURL       string `json:"retrievedUrl"`
+				URLRetrievalStatus string `json:"urlRetrievalStatus"`
+			} `json:"urlMetadata"`
+		} `json:"urlContextMetadata"`
 	} `json:"candidates"`
 	PromptFeedback *struct {
 		BlockReason string `json:"blockReason"`
@@ -84,6 +92,9 @@ type chatResponse struct {
 	} `json:"usageMetadata"`
 	ModelVersion string `json:"modelVersion"`
 }
+
+// urlRetrieved is the status of a page the URL context tool fetched.
+const urlRetrieved = "URL_RETRIEVAL_STATUS_SUCCESS"
 
 // Chat implements llm.Chatter. The system message becomes the system
 // instruction; the results of the calls of one model turn go back together
@@ -141,6 +152,9 @@ func (c *Client) Chat(ctx context.Context, messages []llm.Message, tools []llm.T
 	if opts.Search {
 		req.Tools = append(req.Tools, map[string]any{"google_search": map[string]any{}})
 	}
+	if opts.URLContext {
+		req.Tools = append(req.Tools, map[string]any{"url_context": map[string]any{}})
+	}
 
 	status, data, err := c.do(ctx, "chat", http.MethodPost, c.modelPath()+":generateContent", req)
 	if err != nil {
@@ -181,5 +195,15 @@ func (c *Client) Chat(ctx context.Context, messages []llm.Message, tools []llm.T
 		}
 	}
 	reply.Message.Content = text.String()
+	if opts.URLContext {
+		// Fetched: the tool reports at least one page, every one a success.
+		meta := cand.URLContextMetadata
+		reply.URLFailed = meta == nil || len(meta.URLMetadata) == 0
+		for i := 0; meta != nil && i < len(meta.URLMetadata); i++ {
+			if meta.URLMetadata[i].URLRetrievalStatus != urlRetrieved {
+				reply.URLFailed = true
+			}
+		}
+	}
 	return reply, nil
 }

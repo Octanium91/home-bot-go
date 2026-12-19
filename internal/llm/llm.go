@@ -75,6 +75,9 @@ type Options struct {
 	// Search lets the model look things up on the web (Gemini's Google
 	// Search grounding); a model without it ignores it.
 	Search bool
+	// URLContext lets the model fetch the pages whose addresses are in the
+	// request (Gemini's URL context); a model without it ignores it.
+	URLContext bool
 }
 
 // Usage counts the tokens of one request.
@@ -92,6 +95,9 @@ type Reply struct {
 	// FinishReason is the provider's reason the answer ended ("stop",
 	// "length", "STOP", "MAX_TOKENS", ...).
 	FinishReason string
+	// URLFailed tells that a page the model was to fetch (URLContext) was
+	// not retrieved.
+	URLFailed bool
 }
 
 // Chatter is a model that answers a conversation and may call tools.

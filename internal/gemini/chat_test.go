@@ -133,3 +133,46 @@ func TestChatSearch(t *testing.T) {
 		t.Errorf("request = %s", body)
 	}
 }
+
+// The URL context tool: the request names it, and the reply tells whether
+// the page was fetched (every page a success) or not (no metadata, or a
+// page that failed).
+func TestChatURLContext(t *testing.T) {
+	withMeta := func(statuses ...string) map[string]any {
+		a := answer(map[string]any{"text": "The title\nThe text of the page."})
+		if statuses != nil {
+			var pages []any
+			for _, s := range statuses {
+				pages = append(pages, map[string]any{"retrievedUrl": "https://example.com/a", "urlRetrievalStatus": s})
+			}
+			a["candidates"].([]any)[0].(map[string]any)["urlContextMetadata"] = map[string]any{"urlMetadata": pages}
+		}
+		return a
+	}
+	ask := []llm.Message{{Role: llm.RoleUser, Content: "Fetch https://example.com/a"}}
+	var body []byte
+	c := server(t, http.StatusOK, withMeta("URL_RETRIEVAL_STATUS_SUCCESS"), nil, &body)
+	r, err := c.Chat(context.Background(), ask, nil, llm.Options{URLContext: true})
+	if err != nil || r.URLFailed || r.Message.Content != "The title\nThe text of the page." {
+		t.Errorf("a fetched page = %+v, %v", r, err)
+	}
+	if !strings.Contains(string(body), `"tools":[{"url_context":{}}]`) {
+		t.Errorf("request = %s", body)
+	}
+	for name, a := range map[string]map[string]any{
+		"an error":    withMeta("URL_RETRIEVAL_STATUS_ERROR"),
+		"unsafe":      withMeta("URL_RETRIEVAL_STATUS_UNSAFE"),
+		"one of two":  withMeta("URL_RETRIEVAL_STATUS_SUCCESS", "URL_RETRIEVAL_STATUS_PAYWALL"),
+		"no metadata": withMeta(),
+	} {
+		c := server(t, http.StatusOK, a, nil, nil)
+		if r, err := c.Chat(context.Background(), ask, nil, llm.Options{URLContext: true}); err != nil || !r.URLFailed {
+			t.Errorf("%s: %+v, %v", name, r, err)
+		}
+	}
+	// Without the option nothing is asked for and nothing is told.
+	c = server(t, http.StatusOK, withMeta(), nil, &body)
+	if r, err := c.Chat(context.Background(), ask, nil, llm.Options{}); err != nil || r.URLFailed || strings.Contains(string(body), "url_context") {
+		t.Errorf("without the option = %+v, %v, %s", r, err, body)
+	}
+}
