@@ -90,7 +90,11 @@ questions in plain words.
   Thursday", with ↩️ Undo. A local model (Ollama) or Google Gemini.
   📊 AI usage (/settings → 🧰 More) shows what the models cost: today and
   this month, by feature, person and model, in dollars once you set the
-  prices.
+  prices. 🚦 Limits there cap the requests to the paid models (none by
+  default): for the home a day and a month, for one person a day, and the
+  web searches a month. Models on your own server are never limited, and a
+  home over its limit keeps working without those requests: the owner is
+  told once.
 * **No internet, no problem.** Notifications that cannot reach Telegram
   (no internet, the server restarting after a power cut) are kept and
   delivered as one message, with the outages and what happened meanwhile,

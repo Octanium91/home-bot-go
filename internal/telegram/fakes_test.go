@@ -17,6 +17,7 @@ import (
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 
+	"github.com/Octanium91/home-bot-go/internal/aiusage"
 	"github.com/Octanium91/home-bot-go/internal/config"
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/i18n"
@@ -56,6 +57,8 @@ type memDB struct {
 	// aiUsage and aiPrices are the usage ledger (memAIUsage).
 	aiUsage  []domain.AIUsage
 	aiPrices map[string]domain.AIPrice
+	// aiNotices are the limits the owner was told about (LimitNotice).
+	aiNotices map[string]bool
 	// clock is the time the photo rows see (RetryAt, UpdatedAt): the bot's.
 	clock func() time.Time
 	// rentCheckDelay makes Payments.HasRentForPeriod pause after its lookup
@@ -138,6 +141,32 @@ func (m *memAIUsage) DeletePrice(_ context.Context, _ int64, model string) error
 	defer m.db.mu.Unlock()
 	delete(m.db.aiPrices, model)
 	return nil
+}
+
+func (m *memAIUsage) Used(_ context.Context, homeID, actorID int64, day time.Time) (domain.AIUsed, error) {
+	m.db.mu.Lock()
+	defer m.db.mu.Unlock()
+	var rows []domain.AIUsage
+	for _, u := range m.db.aiUsage {
+		if u.HomeID == homeID && !u.Day.Before(aiusage.MonthStart(day)) && !u.Day.After(day) {
+			rows = append(rows, u)
+		}
+	}
+	return aiusage.Used(rows, actorID, day), nil
+}
+
+func (m *memAIUsage) LimitNotice(_ context.Context, homeID int64, kind domain.AILimitKind, period time.Time) (bool, error) {
+	m.db.mu.Lock()
+	defer m.db.mu.Unlock()
+	key := fmt.Sprint(homeID, kind, period.Format(time.DateOnly))
+	if m.db.aiNotices[key] {
+		return false, nil
+	}
+	if m.db.aiNotices == nil {
+		m.db.aiNotices = map[string]bool{}
+	}
+	m.db.aiNotices[key] = true
+	return true, nil
 }
 
 // aiRows returns the usage rows recorded.

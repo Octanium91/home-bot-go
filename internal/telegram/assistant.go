@@ -107,6 +107,10 @@ func (b *Bot) askAssistant(ctx context.Context, c *call) bool {
 		b.reply(ctx, c, b.t(c.lang, "assistant.too_many"), nil)
 		return true
 	}
+	if kind := b.aiBlocked(ctx, c.home, s, c.actor.ID, domain.AIAssistant, model.Name()); kind != "" {
+		b.reply(ctx, c, b.aiLimitText(c.lang, kind), nil)
+		return true
+	}
 	placeholder, err := b.sendTextID(ctx, c.chatID, b.t(c.lang, "assistant.thinking"), nil)
 	if err != nil {
 		b.log.Warn("telegram: send the assistant placeholder", "chat", c.chatID, "err", err)

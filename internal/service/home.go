@@ -312,6 +312,9 @@ func ValidateSettings(s *domain.HomeSettings) error {
 	if err := ValidateVoice(s.Voice); err != nil {
 		return err
 	}
+	if !s.AILimits.Valid() {
+		return invalid(ReasonAILimit)
+	}
 	return ValidateOCR(s.OCR)
 }
 

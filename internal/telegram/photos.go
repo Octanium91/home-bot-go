@@ -206,8 +206,10 @@ func (b *Bot) readTimeout(readers []ocr.Reader) time.Duration {
 // readWith asks the readers in turn within their timeouts; fallback (when
 // not nil) runs when a reader takes over from one that could not read.
 // Every request goes to the usage ledger of the home, on the person who
-// sent the photo.
-func (b *Bot) readWith(ctx context.Context, home *domain.User, sentBy int64, readers []ocr.Reader, req ocr.Request, fallback func(string)) ocr.Result {
+// sent the photo. A reader the limits of the home stop (ai_limits.go) is
+// not asked: the others read, and when nobody did it is among the failures.
+func (b *Bot) readWith(ctx context.Context, home *domain.User, s *domain.HomeSettings, sentBy int64, readers []ocr.Reader, req ocr.Request, fallback func(string)) ocr.Result {
+	readers, stopped := b.withinLimits(ctx, home, s, sentBy, readers)
 	for _, r := range readers {
 		if r.Name() == ocr.ReaderOllama {
 			// The home server's model works for one at a time.
@@ -226,6 +228,9 @@ func (b *Bot) readWith(ctx context.Context, home *domain.User, sentBy int64, rea
 			u.Failed = 1
 		}
 		aiusage.Record(ctx, b.deps.Repos.AIUsage, b.log, u)
+	}
+	if res.Extraction == nil {
+		res.Failures = append(res.Failures, stopped...)
 	}
 	return res
 }
@@ -556,7 +561,7 @@ func (b *Bot) readOne(ctx context.Context, user *domain.User, settings *domain.H
 	start := time.Now()
 	var res ocr.Result
 	if readers := b.photoReaders(settings, p.Readers); len(readers) > 0 {
-		res = b.readWith(ctx, user, p.SentBy, readers, ocr.Request{Images: [][]byte{img}, Meter: p.MeterPhoto(), Meters: settings.Meters, Receipt: p.AsReceipt},
+		res = b.readWith(ctx, user, settings, p.SentBy, readers, ocr.Request{Images: [][]byte{img}, Meter: p.MeterPhoto(), Meters: settings.Meters, Receipt: p.AsReceipt},
 			b.fallbackProgress(ctx, lang, p))
 		if ctx.Err() != nil {
 			return true
@@ -609,7 +614,7 @@ func (b *Bot) readAlbum(ctx context.Context, unit []*domain.Photo) (retry bool) 
 	if len(ps) > 1 && !slices.ContainsFunc(ps, (*domain.Photo).MeterPhoto) {
 		if readers := b.photoReaders(settings, albumReaders(ps)); len(readers) > 0 {
 			start := time.Now()
-			res := b.readWith(ctx, user, ps[0].SentBy, readers, ocr.Request{Images: images, Meters: settings.Meters, Receipt: knownReceipts(ps)},
+			res := b.readWith(ctx, user, settings, ps[0].SentBy, readers, ocr.Request{Images: images, Meters: settings.Meters, Receipt: knownReceipts(ps)},
 				b.fallbackProgress(ctx, lang, albumLead(ps, nil)))
 			if ctx.Err() != nil {
 				return true
@@ -920,7 +925,7 @@ func photoMeter(ext *ocr.Extraction, s *domain.HomeSettings) domain.MeterType {
 func failureCodes(fs []ocr.Failure) []string {
 	out := make([]string, 0, len(fs))
 	for _, f := range fs {
-		out = append(out, f.Reader+":"+ocr.Reason(f.Err))
+		out = append(out, f.Reader+":"+failureReason(f.Err))
 	}
 	return out
 }
@@ -1264,23 +1269,30 @@ func (b *Bot) rereadButton(lang domain.Language, s *domain.HomeSettings, p *doma
 }
 
 // failureNotes says why the readers failed, for the owner of the home only
-// (a reader is theirs to set up); others are not told about servers.
+// (a reader is theirs to set up); others are not told about servers. A
+// limit of the home that stopped a reader is told to everybody.
 func (b *Bot) failureNotes(lang domain.Language, user *domain.User, p *domain.Photo) string {
-	if p.SentBy != 0 && p.SentBy != user.ID {
-		return ""
+	var notes []string
+	if p.SentBy == 0 || p.SentBy == user.ID {
+		if lines := b.failureLines(lang, p.Failures); lines != "" {
+			notes = append(notes, b.t(lang, "finance.photo_failed"), lines)
+		}
 	}
-	notes := b.failureLines(lang, p.Failures)
-	if notes == "" {
-		return ""
+	if limit := b.limitNote(lang, p.Failures); limit != "" {
+		notes = append(notes, limit)
 	}
-	return b.t(lang, "finance.photo_failed") + "\n" + notes
+	return strings.Join(notes, "\n")
 }
 
-// failureLines renders the reasons why the readers failed, one per line.
+// failureLines renders the reasons why the readers failed, one per line
+// (a reader a limit stopped has a line of its own, limitNote).
 func (b *Bot) failureLines(lang domain.Language, failures []string) string {
 	lines := make([]string, 0, len(failures))
 	for _, f := range failures {
 		name, reason, _ := strings.Cut(f, ":")
+		if strings.HasPrefix(reason, limitReason) {
+			continue
+		}
 		lines = append(lines, b.t(lang, "finance.photo_fail_line", map[string]any{
 			"Reader": b.readerName(lang, name), "Reason": b.t(lang, "finance.photo_fail."+reason),
 		}))

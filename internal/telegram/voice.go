@@ -93,9 +93,16 @@ func (b *Bot) voiceToText(ctx context.Context, c *call) bool {
 	var (
 		text   string
 		failed voiceListener
+		asked  bool
+		limit  domain.AILimitKind
 	)
-	for i, l := range listeners {
-		if i > 0 {
+	for _, l := range listeners {
+		if kind := b.aiBlocked(ctx, c.home, s, c.actor.ID, domain.AIVoice, l.provider); kind != "" {
+			// The limit of the home: this provider is not asked.
+			limit = kind
+			continue
+		}
+		if asked {
 			// Google takes over from the server of the home: allowed by the
 			// owner, and never silent.
 			b.log.Info("telegram: voice falls back", "home", c.home.ID, "from", failed.provider, "to", l.provider, "err", err)
@@ -104,6 +111,7 @@ func (b *Bot) voiceToText(ctx context.Context, c *call) bool {
 			})
 		}
 		text, err = b.listen(ctx, c, s, l, audio)
+		asked = true
 		if err == nil {
 			break
 		}
@@ -111,6 +119,9 @@ func (b *Bot) voiceToText(ctx context.Context, c *call) bool {
 		b.log.Warn("telegram: transcribe a voice message", "user", c.actor.ID, "provider", l.provider, "model", l.model, "err", err)
 	}
 	switch {
+	case !asked:
+		b.reply(ctx, c, b.aiLimitText(lang, limit), nil)
+		return false
 	case err != nil:
 		reason := stt.Reason(err)
 		b.journalVoice(ctx, c, domain.EntryVoiceFailed, map[string]any{
@@ -120,6 +131,9 @@ func (b *Bot) voiceToText(ctx context.Context, c *call) bool {
 		switch {
 		case errors.Is(err, ocr.ErrQuota):
 			msg = b.t(lang, "assistant.fail.quota")
+		case limit != "":
+			// Google would have taken over, but for the limit.
+			msg += "\n" + b.aiLimitText(lang, limit)
 		case c.actor.Role.Configures():
 			// Whoever sets the home up reads why.
 			msg += "\n" + b.t(lang, "voice.fail_line", map[string]any{

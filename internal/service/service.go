@@ -148,6 +148,9 @@ const (
 	ReasonModel = "model"
 	// ReasonVoiceProvider: the speech recognition provider is not known.
 	ReasonVoiceProvider = "voice_provider"
+	// ReasonAILimit: a limit on the requests to the models is not a number
+	// within 0..domain.MaxAILimit.
+	ReasonAILimit = "ai_limit"
 	// ReasonAPIKey: the Gemini API key is malformed, or Gemini is switched
 	// on without one.
 	ReasonAPIKey = "api_key"

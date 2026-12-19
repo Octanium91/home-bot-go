@@ -107,6 +107,11 @@ const (
 	// and a voice message nobody could turn into text.
 	EntryVoiceFallback = "voice_fallback"
 	EntryVoiceFailed   = "voice_failed"
+
+	// A limit on the requests to the paid models was reached for the first
+	// time that day or month, and the owner was told (JournalBot;
+	// internal/telegram/ai_limits.go).
+	EntryAILimitReached = "ai_limit_reached"
 )
 
 // JournalEntry is one entry of the house event journal.

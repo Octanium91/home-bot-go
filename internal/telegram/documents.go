@@ -342,6 +342,12 @@ func (b *Bot) learnLayout(ctx context.Context, user *domain.User, settings *doma
 		system = pdfreceipt.LearnSystemKnown
 	}
 	for _, model := range chatters {
+		if kind := b.aiBlocked(ctx, user, settings, d.p.SentBy, domain.AILearning, model.Name()); kind != "" {
+			// The limit of the home: this model is not asked, the file is
+			// typed by hand unless a model of the home's server reads it.
+			d.failures = append(d.failures, model.Name()+":"+limitReason+string(kind))
+			continue
+		}
 		answer, name, err := b.askModel(ctx, user, d.p, model, "layout", system, pdfreceipt.LearnText(d.pages[0]))
 		if ctx.Err() != nil {
 			return
@@ -453,6 +459,9 @@ func (b *Bot) nameServices(ctx context.Context, user *domain.User, settings *dom
 		return
 	}
 	for _, model := range b.documentModels(settings) {
+		if b.aiBlocked(ctx, user, settings, first.SentBy, domain.AILearning, model.Name()) != "" {
+			continue
+		}
 		answer, _, err := b.askModel(ctx, user, first, model, "services", pdfreceipt.CategoriesSystem, pdfreceipt.CategoriesText(unknown))
 		if ctx.Err() != nil {
 			return
@@ -568,7 +577,12 @@ func (b *Bot) documentFailed(lang domain.Language, user *domain.User, p *domain.
 		}
 	}
 	if len(readers) > 0 && (p.SentBy == 0 || p.SentBy == user.ID) {
-		lines = append(lines, b.t(lang, "finance.photo_failed"), b.failureLines(lang, readers))
+		if notes := b.failureLines(lang, readers); notes != "" {
+			lines = append(lines, b.t(lang, "finance.photo_failed"), notes)
+		}
+	}
+	if limit := b.limitNote(lang, readers); limit != "" {
+		lines = append(lines, limit)
 	}
 	return strings.Join(append(lines, b.t(lang, "finance.pdf_manual_hint")), "\n")
 }

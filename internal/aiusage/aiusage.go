@@ -6,6 +6,7 @@ package aiusage
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"sort"
 	"time"
 
@@ -48,7 +49,48 @@ func Local(t time.Time, loc *time.Location) time.Time {
 // Billed reports whether requests to the provider cost money: Ollama and
 // the local speech server ("local", stt.ProviderLocal) run on the home's
 // own machine.
-func Billed(provider string) bool { return provider != "ollama" && provider != "local" }
+func Billed(provider string) bool { return !slices.Contains(domain.AILocalProviders, provider) }
+
+// Used counts rows against the limits of a home (domain.AILimits): the
+// requests to the paid providers on day and in all the rows (those of its
+// month), of the person actorID on day, and those with a search. It is
+// what AIUsageRepository.Used sums in SQL.
+func Used(rows []domain.AIUsage, actorID int64, day time.Time) domain.AIUsed {
+	var u domain.AIUsed
+	for _, r := range rows {
+		if !Billed(r.Provider) {
+			continue
+		}
+		u.HomeMonth += r.Requests
+		u.SearchesMonth += r.Searches
+		if r.Day.Equal(day) {
+			u.HomeDay += r.Requests
+			if r.ActorID == actorID {
+				u.PersonDay += r.Requests
+			}
+		}
+	}
+	return u
+}
+
+// TopPerson is the most requests to the paid providers one person made on
+// day (the home's own requests, actor 0, aside).
+func TopPerson(rows []domain.AIUsage, day time.Time) int {
+	by := map[int64]int{}
+	top := 0
+	for _, r := range rows {
+		if Billed(r.Provider) && r.ActorID != 0 && r.Day.Equal(day) {
+			by[r.ActorID] += r.Requests
+			top = max(top, by[r.ActorID])
+		}
+	}
+	return top
+}
+
+// MonthStart is the first day of the month of day.
+func MonthStart(day time.Time) time.Time {
+	return time.Date(day.Year(), day.Month(), 1, 0, 0, 0, 0, time.UTC)
+}
 
 // Totals is a sum of usage rows.
 type Totals struct {

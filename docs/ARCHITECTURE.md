@@ -88,10 +88,11 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 | `home_items` | the lists of a home (§17): `kind` `plan` (with `due_date` and maybe `due_time`: a plan; without: a note) or `shopping`, `text`, `owner_id` (NULL: the home's, the default; else one person's own), `done` / `done_at`, `created_by`; bought entries go a week after the tick, past plans with the journal (migration 00017). A plan's reminder (§17, migration 00027): `notes` (its steps, one per line), `repeat_days` (the weekdays, bit 1 << weekday; 0 once) from `due_date` to `until_date` (inclusive; none: for good, never pruned), `remind` (a message at `due_time`), `last_done`, `snooze_until`, `skip_from` / `skip_until` |
 | `ai_usage` | the usage ledger of the models (§16.1): one row per home, local day, person (0: the home itself), feature (`assistant`, `digest`, `ocr`, `voice`, `learning`), provider and model, adding up requests, failed ones, prompt and output tokens and searches; kept 13 months whatever `history_months` (migration 00030) |
 | `ai_prices` | the prices the owner set per model, US dollars per 1M prompt/output tokens and per 1000 searches, for the estimate on the AI usage screen (migration 00030) |
+| `ai_limit_notices` | the owner was told that a limit on the paid requests was reached (§16.2): home, `kind` (`home_day`, `home_month`, `person_day`, `searches_month`) and `period` (the day, or the first day of the month, by the home's local date), so that they are told once; pruned with `ai_usage` (migration 00033) |
 | `assistant_requests` | every question to the assistant (§16): the home and who asked (role, language of the answer), the question, the answer, the status and error, provider, model, `prompt_version`, rounds, tokens, duration, the 👍/👎 `feedback`; pruned with the journal (`history_months`) (migration 00014) |
 | `assistant_steps` | the tool calls of a question in order: round, tool, arguments (`JSONB`), the result the model got, rows, whether rows were left out, error, duration |
 | `locations` | city + address (1:1 with user; set in `/settings` → More, the wizard does not ask) |
-| `home_settings` | whether the home is rented (`rent_enabled`; an own home has no rent, `rent_currency` stays the household currency) and since when (`rent_since`: months due before are never overdue), rent amount (minor units) / currency / due day / remind-days, `utilities_enabled` (the utilities line of the home status), `utilities_day` / `utilities_repeat_days` (the utilities reminder: 0 is off; again every 2, 3, 5 or 7 days), meter day / remind-days, the meters of the home (`meters`, all five by default; empty: no readings; a day/night electricity meter is `electricity_day` and `electricity_night` in place of `electricity`; `meters_since`: when a home without meters got some), notify hour, history retention (`history_months`, 1..24, default 3), the photo readers (`ocr_ollama_*`, `ocr_gemini_*`: switches, address, models, the Gemini key), the assistant (`assistant_enabled`, `assistant_provider` `ollama`/`gemini`, `assistant_model`, empty: the photo reader's model; migration 00015), speech recognition (§16: `voice_provider` ``/`local`/`ollama`/`gemini`, empty: off; `voice_local_url`, `voice_local_model`, `voice_ollama_model`, `voice_language` ``: the speaker's / `auto` / a language code, `voice_fallback`: Google may take over; migration 00031, which sets `gemini` for the homes whose assistant was on with a Google key) |
+| `home_settings` | whether the home is rented (`rent_enabled`; an own home has no rent, `rent_currency` stays the household currency) and since when (`rent_since`: months due before are never overdue), rent amount (minor units) / currency / due day / remind-days, `utilities_enabled` (the utilities line of the home status), `utilities_day` / `utilities_repeat_days` (the utilities reminder: 0 is off; again every 2, 3, 5 or 7 days), meter day / remind-days, the meters of the home (`meters`, all five by default; empty: no readings; a day/night electricity meter is `electricity_day` and `electricity_night` in place of `electricity`; `meters_since`: when a home without meters got some), notify hour, history retention (`history_months`, 1..24, default 3), the photo readers (`ocr_ollama_*`, `ocr_gemini_*`: switches, address, models, the Gemini key), the assistant (`assistant_enabled`, `assistant_provider` `ollama`/`gemini`, `assistant_model`, empty: the photo reader's model; migration 00015), speech recognition (§16: `voice_provider` ``/`local`/`ollama`/`gemini`, empty: off; `voice_local_url`, `voice_local_model`, `voice_ollama_model`, `voice_language` ``: the speaker's / `auto` / a language code, `voice_fallback`: Google may take over; migration 00031, which sets `gemini` for the homes whose assistant was on with a Google key), the limits on the requests to the paid models (`ai_limit_home_day`, `ai_limit_home_month`, `ai_limit_person_day`, `ai_limit_searches_month`: 0, the default, is no limit; §16.2, migration 00033) |
 | `dialog_states` | persisted FSM session (`state`, `data JSONB`) — the "onboarding params" while the wizard runs |
 | `payments` | rent payments and utility bills; `period` = first day of covered month; `created_by` who recorded it |
 | `meter_readings` | one row per meter per period; `submitted_at` set on confirmation (`submitted_by` who confirmed); `created_by` who recorded it |
@@ -570,8 +571,8 @@ of N), and a tip request a person only on the days with a reason. Every
 request is logged in `assistant_requests` (question `[digest] holidays,fun`
 or `[digest] tip`) and counted in the usage ledger (§16.1) on the person
 whose digest made it; a part taken from the cache costs and records
-nothing. Without the model, or when it fails, the digest goes without
-those lines.
+nothing. Without the model, when it fails, or when a limit of the home
+stops the request (§16.2), the digest goes without those lines.
 
 **The evening digest** is the same machinery about tomorrow
 (`digestKind`: `morningDigest`, offset 0, and `eveningDigest`, offset 1,
@@ -1125,6 +1126,7 @@ repository is a no-op, a failure is logged).
 | `device` | `device_schedule_added`, `device_schedule_changed`, `device_schedule_removed`, `device_schedule_paused`, `device_schedule_resumed`, `device_schedule_missed`, `device_schedule_skipped` | `devices.Schedules` (§18) | `schedule` (its id), `device`, `action`; when: `kind`, `spec`, `params`, `conditions`; a pause's `why`; a skip's `due`, `condition` and `now` (its value then, "" not known); a miss's `due` and `why` (`bot_down`, `offline`, `broker`, `clock`, `unknown`, or why a command checked a moment before was refused: `not_allowed`, `action_gone`, `params`, `error`) |
 | `bot` | `update_available` | telegram (updates.go) | `build` (the newer release), `current`, `entries` (how many new), `url`, `told` (how many people) |
 | `bot` | `voice_fallback`, `voice_failed` | telegram (voice.go; §16) | Google took over from a server of the home (allowed by the owner): `from`, `to`, `reason`, `seconds`; a voice message nobody turned into text: `provider`, `model`, `reason` (`unavailable`, `timeout`, `model`, `no_audio`, `no_endpoint`, `no_decoder`, `auth`, `quota`, `invalid`, `failed`), `seconds` |
+| `bot` | `ai_limit_reached` | telegram (ai_limits.go; §16.2) | a limit on the requests to the paid models stopped a request for the first time in its day or month, and the owner was told: `limit` (`home_day`, `home_month`, `person_day`, `searches_month`), `value` (the limit), `used`, `feature` (what was asked for); the actor is the person whose request it was |
 | `people` | `invite_created`, `invite_revoked`, `member_joined`, `member_role`, `member_blocked`, `member_unblocked`, `member_removed` | service Home (members.go) | `invite_id`, `role` and `expires_at`; the `member_id`, `name`, `role` (`from` / `to`), `again` for a member who came back |
 
 Every entry names who caused it (`actor_id`, from the context of the request:
@@ -1616,8 +1618,57 @@ totals, by feature, the five people who used the most and the models. The
 owner may type a price for a billed model (`set:aiu:p:<n>`, "input output
 [search]", 0 forgets it, stored in `ai_prices`); the screen then shows an
 estimate in dollars, labelled as one: free quotas and discounts are not
-known to the bot. There are no limits yet; the ledger is what they will
-read.
+known to the bot.
+
+### 16.2 AI limits (`internal/telegram/ai_limits.go`, `domain.AILimits`)
+
+The owner may cap what the home asks of the paid models: 🚦 Limits on the
+AI usage screen (`set:aiu:l`, a limit typed after `set:aiu:l:<kind>`, 0
+takes it off) sets the requests of the home a day (`home_day`) and a month
+(`home_month`), of one person a day (`person_day`) and the requests with
+Google Search a month (`searches_month`). They are kept in `home_settings`
+and are 0, no limit, until set; the usage screen shows each limit that is
+set next to what is used of it ("Home, today: 37 / 100"; for one person,
+whoever asked the most today).
+
+* **What is counted: requests**, as the ledger counts them (a question to
+  the assistant is one per round, failed requests too). A request is a
+  number everybody understands, and the same one the screen shows; tokens
+  differ a hundredfold between a voice message and a photo, and nobody
+  knows how many a question takes before it is asked. Dollars are an
+  estimate from prices the owner may not have set.
+* **Only the paid providers.** Ollama and the local speech server
+  (`domain.AILocalProviders`) cost nothing: their requests are neither
+  counted nor stopped, whatever the limits.
+* **The check is in Go, before the model is asked** (`aiBlocked`,
+  `aiSearchBlocked`): one sum over `ai_usage` for the home's local day and
+  month (`AIUsageRepository.Used`), and none at all for a home without
+  limits. The month's limit is looked at first, then the day's, then the
+  person's (the home's own requests, actor 0, have no person). The check
+  comes before the request, so requests at the same moment, or the rounds
+  of one question, may pass a limit by a few. A ledger that cannot be read
+  stops nothing.
+* **A stopped feature degrades, it does not break.** The assistant answers
+  that the limit of today or of the month is reached and when it starts
+  anew, and so does a voice message Google would have heard (a server of
+  the home that failed keeps its own explanation, with the limit under it:
+  Google does not take over). `Advise` asks about the limits only when a
+  request is needed: the digest keeps the shared lines of the day already
+  written (§5.1) and the parts the bot writes itself, and gets no new AI
+  line; once the searches of the month are used the events of the city
+  are not asked for, the other parts are. `readWith` leaves out a reader
+  that is stopped: the reader of the home's server reads the photo, and
+  when nobody did the card says that the limit is reached (failure
+  `gemini:limit_<kind>`, told to whoever sent the photo, not only to the
+  owner) and the value is typed as ever. A PDF layout nobody knows is not
+  described by a stopped model, nor are its services named: the card says
+  so and points to `/pay`.
+* **The owner is told once.** The first request a limit stops in its day
+  or month sends the owner one message, with a button to the limits
+  (`ai_limit_notices` keeps what was told; its insert is the test of
+  "first"), and the journal keeps it (`ai_limit_reached`). The checks of a
+  provider in the settings (the assistant's and the speech recognition's
+  "check") are the owner's own and are not limited nor counted.
 
 ## 17. Lists (`internal/service/items.go`, `internal/telegram/lists.go`)
 

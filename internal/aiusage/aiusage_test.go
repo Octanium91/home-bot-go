@@ -105,3 +105,28 @@ func TestBilled(t *testing.T) {
 		}
 	}
 }
+
+// TestUsed: the limits count the requests to the paid providers only: of
+// the day, of the rows given (the month), of the person on the day, and
+// those with a search.
+func TestUsed(t *testing.T) {
+	day := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
+	rows := []domain.AIUsage{
+		{ActorID: 7, Day: day, Provider: "gemini", Requests: 4, Searches: 1},
+		{ActorID: 8, Day: day, Provider: "gemini", Requests: 6},
+		{ActorID: 0, Day: day, Provider: "gemini", Requests: 9, Searches: 2},
+		{ActorID: 7, Day: day, Provider: "ollama", Requests: 50},
+		{ActorID: 7, Day: day, Provider: "local", Requests: 30},
+		{ActorID: 7, Day: day.AddDate(0, 0, -2), Provider: "gemini", Requests: 10, Searches: 5},
+	}
+	if got, want := Used(rows, 7, day), (domain.AIUsed{HomeDay: 19, HomeMonth: 29, PersonDay: 4, SearchesMonth: 8}); got != want {
+		t.Errorf("Used = %+v, want %+v", got, want)
+	}
+	// The home's own requests (actor 0) are nobody's.
+	if got := TopPerson(rows, day); got != 6 {
+		t.Errorf("TopPerson = %d", got)
+	}
+	if got := MonthStart(day); !got.Equal(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("MonthStart = %v", got)
+	}
+}

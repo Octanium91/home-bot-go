@@ -100,7 +100,9 @@ func (c *digestCache) entry(k digestKey, day time.Time) *digestShared {
 // home; nothing when the home has none. The shared parts come from the
 // day's cache, and only those not there yet are asked for, in one request
 // with the shared facts alone; the tip is asked in a request of its own,
-// with the person's facts.
+// with the person's facts. A home that reached a limit on its requests
+// (ai_limits.go) gets what the cache holds and nothing new: the digest goes
+// out with the parts the bot writes itself.
 func (b *Bot) Advise(ctx context.Context, a scheduler.Advice) map[domain.DigestPart]string {
 	s, err := b.deps.Home.Settings(ctx, a.Home.ID)
 	if err != nil {
@@ -123,6 +125,15 @@ func (b *Bot) Advise(ctx context.Context, a scheduler.Advice) map[domain.DigestP
 			tip = true
 		}
 	}
+	// The limits of the home are asked about when a request is needed, not
+	// for what the day's cache holds, and once a digest.
+	var asked, stopped bool
+	blocked := func() bool {
+		if !asked {
+			asked, stopped = true, b.aiBlocked(ctx, a.Home, s, a.Person.ID, domain.AIDigest, model.Name()) != ""
+		}
+		return stopped
+	}
 	out := map[domain.DigestPart]string{}
 	if len(shared) > 0 {
 		key := digestKey{home: a.Home.ID, day: a.Day.Format(time.DateOnly), evening: a.Evening, lively: a.Person.DigestStyle.Lively(),
@@ -137,6 +148,13 @@ func (b *Bot) Advise(ctx context.Context, a scheduler.Advice) map[domain.DigestP
 				out[p] = text
 			}
 		}
+		if len(missing) > 0 && blocked() {
+			missing = nil
+		}
+		if i := slices.Index(missing, domain.DigestEvents); i >= 0 && b.aiSearchBlocked(ctx, a.Home, s, a.Person.ID, domain.AIDigest) {
+			// No more searches this month: the other parts are asked for.
+			missing = slices.Delete(missing, i, i+1)
+		}
 		if len(missing) > 0 {
 			written, none := b.askDigest(ctx, model, a, missing, a.Shared)
 			for _, p := range missing {
@@ -149,7 +167,7 @@ func (b *Bot) Advise(ctx context.Context, a scheduler.Advice) map[domain.DigestP
 		}
 		e.mu.Unlock()
 	}
-	if tip {
+	if tip && !blocked() {
 		written, _ := b.askDigest(ctx, model, a, []domain.DigestPart{domain.DigestTip}, a.Personal)
 		if text := written[domain.DigestTip]; text != "" {
 			out[domain.DigestTip] = text

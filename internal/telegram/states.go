@@ -70,6 +70,7 @@ const (
 	stSettingsVoiceOllamaModel fsm.State = "settings_voice_ollama_model"
 	// stSettingsAIPrice takes the price of a model (settings_ai.go).
 	stSettingsAIPrice fsm.State = "settings_ai_price"
+	stSettingsAILimit fsm.State = "settings_ai_limit"
 	// the settings of the bot (settings_bot.go)
 	stSettingsBotDB            fsm.State = "settings_bot_db"
 	stSettingsBotToken         fsm.State = "settings_bot_token"

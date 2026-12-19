@@ -174,6 +174,9 @@ type HomeSettings struct {
 	// Voice selects who turns voice messages into text.
 	Voice VoiceSettings
 
+	// AILimits cap the requests to the paid models (none by default).
+	AILimits AILimits
+
 	UpdatedAt time.Time
 }
 

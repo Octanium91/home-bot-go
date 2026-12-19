@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Octanium91/home-bot-go/internal/aiusage"
 	"github.com/Octanium91/home-bot-go/internal/domain"
 )
 
@@ -40,6 +41,20 @@ ON CONFLICT (user_id, model) DO UPDATE
    SET input = EXCLUDED.input, output = EXCLUDED.output, search = EXCLUDED.search, updated_at = now()`
 
 	sqlAIPriceDelete = `DELETE FROM ai_prices WHERE user_id = $1 AND model = $2`
+
+	// $2 the person, $3 the first day of the month, $4 the day, $5 the
+	// providers that are not counted (domain.AILocalProviders).
+	sqlAIUsed = `
+SELECT COALESCE(SUM(requests) FILTER (WHERE day = $4::date), 0)::int,
+       COALESCE(SUM(requests), 0)::int,
+       COALESCE(SUM(requests) FILTER (WHERE day = $4::date AND actor_id = $2), 0)::int,
+       COALESCE(SUM(searches), 0)::int
+  FROM ai_usage
+ WHERE user_id = $1 AND day BETWEEN $3::date AND $4::date AND provider <> ALL($5::text[])`
+
+	sqlAILimitNotice = `
+INSERT INTO ai_limit_notices (user_id, kind, period) VALUES ($1, $2, $3::date)
+ON CONFLICT (user_id, kind, period) DO NOTHING`
 )
 
 // date is the calendar date of t as written, for a DATE column.
@@ -105,4 +120,21 @@ func (r *AIUsage) SetPrice(ctx context.Context, homeID int64, p domain.AIPrice) 
 func (r *AIUsage) DeletePrice(ctx context.Context, homeID int64, model string) error {
 	_, err := r.pool.Exec(ctx, sqlAIPriceDelete, homeID, model)
 	return wrapErr("delete AI price", err)
+}
+
+// Used implements domain.AIUsageRepository.
+func (r *AIUsage) Used(ctx context.Context, homeID, actorID int64, day time.Time) (domain.AIUsed, error) {
+	var u domain.AIUsed
+	err := r.pool.QueryRow(ctx, sqlAIUsed, homeID, actorID, date(aiusage.MonthStart(day)), date(day), domain.AILocalProviders).
+		Scan(&u.HomeDay, &u.HomeMonth, &u.PersonDay, &u.SearchesMonth)
+	return u, wrapErr("sum AI usage", err)
+}
+
+// LimitNotice implements domain.AIUsageRepository.
+func (r *AIUsage) LimitNotice(ctx context.Context, homeID int64, kind domain.AILimitKind, period time.Time) (bool, error) {
+	tag, err := r.pool.Exec(ctx, sqlAILimitNotice, homeID, string(kind), date(period))
+	if err != nil {
+		return false, wrapErr("note an AI limit notice", err)
+	}
+	return tag.RowsAffected() == 1, nil
 }

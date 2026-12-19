@@ -79,6 +79,8 @@ var sqlPrune = []string{
 	          (SELECT s.history_months::int FROM home_settings s WHERE s.user_id = a.user_id), $2::int))`,
 	`DELETE FROM ai_usage
 	  WHERE day < ($1::timestamptz - make_interval(months => ` + aiUsageMonths + `))::date AND $2::int IS NOT NULL`,
+	`DELETE FROM ai_limit_notices
+	  WHERE period < ($1::timestamptz - make_interval(months => ` + aiUsageMonths + `))::date AND $2::int IS NOT NULL`,
 	`UPDATE photos p SET image = NULL
 	  WHERE p.image IS NOT NULL
 	    AND p.created_at < $1::timestamptz - make_interval(months => COALESCE(
@@ -97,6 +99,7 @@ var sqlPruneFuture = []string{
 	`DELETE FROM bot_outages WHERE started_at > $1::timestamptz + interval '1 day'`,
 	`DELETE FROM assistant_requests WHERE asked_at > $1::timestamptz + interval '1 day'`,
 	`DELETE FROM ai_usage WHERE day > ($1::timestamptz + interval '1 day')::date`,
+	`DELETE FROM ai_limit_notices WHERE period > ($1::timestamptz + interval '1 day')::date`,
 }
 
 // aiUsageMonths is domain.AIUsageMonths in SQL.

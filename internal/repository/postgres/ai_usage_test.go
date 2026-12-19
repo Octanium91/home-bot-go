@@ -54,3 +54,57 @@ func TestAIUsageLedger(t *testing.T) {
 		t.Errorf("after forgetting = %+v", prices)
 	}
 }
+
+// TestAILimits: the limits of a home are kept with its settings, the sums
+// they are checked against count the paid providers only, and a limit
+// reached is noted once a period.
+func TestAILimits(t *testing.T) {
+	db := newTestDB(t)
+	u := db.newUser(t, 1)
+	repo := db.repos.AIUsage
+	day := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
+	add := func(d time.Time, actor int64, provider string, requests, searches int) {
+		t.Helper()
+		mustNoErr(t, "add", repo.Add(db.ctx, domain.AIUsage{HomeID: u.ID, ActorID: actor, Day: d, Feature: domain.AIAssistant,
+			Provider: provider, Model: "m", Requests: requests, Searches: searches}))
+	}
+	add(day, u.ID, "gemini", 4, 1)
+	add(day, 0, "gemini", 2, 2)
+	add(day, u.ID, "ollama", 50, 0)
+	add(day, u.ID, "local", 7, 0)
+	add(day.AddDate(0, 0, -3), u.ID, "gemini", 10, 5)
+	add(day.AddDate(0, -1, 0), u.ID, "gemini", 100, 100) // the month before
+	add(day.AddDate(0, 0, 1), u.ID, "gemini", 9, 9)      // tomorrow
+
+	used, err := repo.Used(db.ctx, u.ID, u.ID, day)
+	mustNoErr(t, "used", err)
+	if want := (domain.AIUsed{HomeDay: 6, HomeMonth: 16, PersonDay: 4, SearchesMonth: 8}); used != want {
+		t.Errorf("used = %+v, want %+v", used, want)
+	}
+	if empty, err := repo.Used(db.ctx, u.ID+1000, 0, day); err != nil || empty != (domain.AIUsed{}) {
+		t.Errorf("a home without rows = %+v, %v", empty, err)
+	}
+
+	for i, want := range []bool{true, false} {
+		first, err := repo.LimitNotice(db.ctx, u.ID, domain.AILimitHomeDay, day)
+		mustNoErr(t, "notice", err)
+		if first != want {
+			t.Errorf("notice %d: first = %v", i, first)
+		}
+	}
+	if first, _ := repo.LimitNotice(db.ctx, u.ID, domain.AILimitHomeDay, day.AddDate(0, 0, 1)); !first {
+		t.Error("another day is told again")
+	}
+	if first, _ := repo.LimitNotice(db.ctx, u.ID, domain.AILimitSearches, day); !first {
+		t.Error("another limit is told again")
+	}
+
+	s := domain.DefaultHomeSettings(u.ID)
+	s.AILimits = domain.AILimits{HomeDay: 100, HomeMonth: 2000, PersonDay: 20, SearchesMonth: 50}
+	mustNoErr(t, "save", db.repos.HomeSettings.Upsert(db.ctx, s))
+	got, err := db.repos.HomeSettings.Get(db.ctx, u.ID)
+	mustNoErr(t, "get", err)
+	if got.AILimits != s.AILimits {
+		t.Errorf("limits = %+v", got.AILimits)
+	}
+}
