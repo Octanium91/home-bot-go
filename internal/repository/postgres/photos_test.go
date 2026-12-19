@@ -312,7 +312,7 @@ func TestVoiceSettingsMigration(t *testing.T) {
 	for name, h := range homes {
 		n++
 		var id int64
-		mustNoErr(t, "user", pool.QueryRow(ctx, `INSERT INTO users (telegram_id, chat_id) VALUES ($1, $1) RETURNING id`, n).Scan(&id))
+		mustNoErr(t, "user", pool.QueryRow(ctx, `INSERT INTO users (telegram_id, chat_id, role) VALUES ($1, $1, 'superuser') RETURNING id`, n).Scan(&id))
 		_, err = pool.Exec(ctx, `INSERT INTO home_settings (user_id, assistant_enabled, assistant_provider, ocr_gemini_key) VALUES ($1, $2, $3, $4)`,
 			id, h.assistant, h.provider, h.key)
 		mustNoErr(t, "settings before the migration: "+name, err)
@@ -332,7 +332,7 @@ SELECT voice_provider, voice_local_url, voice_local_model, voice_ollama_model, v
 	}
 	// A home that registers after the migration has it off.
 	var fresh string
-	mustNoErr(t, "user", pool.QueryRow(ctx, `INSERT INTO users (telegram_id, chat_id) VALUES (999, 999) RETURNING id`).Scan(&n))
+	mustNoErr(t, "user", pool.QueryRow(ctx, `INSERT INTO users (telegram_id, chat_id, role) VALUES (999, 999, 'superuser') RETURNING id`).Scan(&n))
 	mustNoErr(t, "new settings", pool.QueryRow(ctx, `INSERT INTO home_settings (user_id) VALUES ($1) RETURNING voice_provider`, n).Scan(&fresh))
 	if fresh != domain.VoiceOff {
 		t.Errorf("a new home listens with %q", fresh)
