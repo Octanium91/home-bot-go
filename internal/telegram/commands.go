@@ -68,7 +68,7 @@ const (
 	cbPhoto         = "pho:"      // + <action>:<photo id>[:<arg>] (photos.go)
 	cbReset         = "reset:"    // + yes | no
 	cbUsers         = "usr:"      // + the people of the home (users.go)
-	cbHomePrefix    = "home:"     // + refresh (the /status home status)
+	cbHomePrefix    = "home:"     // + refresh | menu | new | power | inv:<id> (status.go)
 	cbOnbLang       = "onb:lang:" // + language code
 	cbOnbCur        = "onb:cur:"  // + currency
 	cbOnbBack       = "onb:back:" // + the step the button was shown at

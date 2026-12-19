@@ -253,7 +253,6 @@
   "bot.status.updated_at": "🕒 Updated {{.Time}}",
   "bot.status.refresh_failed": "⚠️ The inverter did not answer just now: these are the last figures.",
   "bot.home.title": "🏠 Home · {{.Time}}",
-  "bot.home.btn_detail": "📊 Details",
   "bot.home.internet_last": "📶 Last internet outage: {{.When}} ({{.Duration}})",
   "bot.home.rent_paid": "💰 Rent for {{.Period}}: ✅ paid",
   "bot.home.rent_due": {"one": "💰 Rent for {{.Period}}: ⏳ due {{.Date}}, in {{.Count}} day ({{.Amount}})", "other": "💰 Rent for {{.Period}}: ⏳ due {{.Date}}, in {{.Count}} days ({{.Amount}})"},
@@ -687,5 +686,7 @@
   "bot.menu.placeholder_view_ask": "Ask a question or tap «🏠 Home»",
   "bot.menu_moved_bills": "💸 Record payment, 🔢 Readings and 📊 Reports are in «💸 Bills» now.",
   "bot.menu_moved_users": "👥 People are in «⚙️ Settings» now.",
-  "bot.help.line.bills": "💸 Bills — record the rent or a utility bill, enter the meter readings, upload a receipt, see the reports (and delete a wrong record there)."
+  "bot.help.line.bills": "💸 Bills — record the rent or a utility bill, enter the meter readings, upload a receipt, see the reports (and delete a wrong record there).",
+  "bot.home.btn_power": "⚡ Power",
+  "bot.home.power_pick": "⚡ Power: which inverter?"
 }

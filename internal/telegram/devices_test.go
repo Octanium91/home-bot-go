@@ -235,6 +235,33 @@ func TestDevicesList(t *testing.T) {
 	if !status.hasButton(cbDevices + "list") {
 		t.Errorf("status buttons %v", status.inlineData())
 	}
+	// The devices open in the message of the home and go back to it.
+	tb.press(t, status.messageID, cbDevices+"list")
+	if list := tb.expectLast(t, "📡 Devices"); !list.edit || lastButton(list) != cbHomePrefix+"menu" {
+		t.Errorf("devices from the home: edit=%v %v", list.edit, list.inlineData())
+	}
+	tb.press(t, status.messageID, cbHomePrefix+"menu")
+	tb.expectLast(t, "🏠 Home · ")
+}
+
+// TestDevicesButtonForOwner: the owner has 📡 Devices on the home before
+// the first device (they add it there); the others once there is one.
+func TestDevicesButtonForOwner(t *testing.T) {
+	tb := newTestBot(t)
+	onboardWithoutInverter(t, tb)
+	tb.text(t, "/status")
+	if tb.api.last().hasButton(cbDevices + "list") {
+		t.Error("a bot without the devices offers them")
+	}
+	hub := withDevices(t, tb)
+	hub.views = nil
+	tb.text(t, "/status")
+	if status := tb.api.last(); !status.hasButton(cbDevices+"list") || strings.Contains(status.text, "📡") {
+		t.Errorf("the owner of a home without devices: %q %v", status.text, status.inlineData())
+	}
+	if got := tb.commandsFor(domain.RoleSuperuser); !slices.Contains(got, cmdDevices) {
+		t.Errorf("commands = %v", got)
+	}
 }
 
 func TestDevicesActions(t *testing.T) {

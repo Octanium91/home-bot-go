@@ -785,7 +785,7 @@ func TestStatusAndRescan(t *testing.T) {
 	tb.api.reset()
 	tb.text(t, "/status")
 	status := tb.expectLast(t, "🏠 Home · 14:00:00") // 12:00 UTC in Europe/Kyiv (UTC+2 in March)
-	if got := status.inlineData(); len(got) != 2 || got[0] != cbHomePrefix+"refresh" || got[1] != domain.CBInverterStatus+strconv.FormatInt(invs[0].ID, 10) {
+	if got := status.inlineData(); len(got) != 2 || got[0] != cbHomePrefix+"refresh" || got[1] != cbHomePrefix+"power" {
 		t.Fatalf("status buttons = %v", got)
 	}
 	if !strings.Contains(status.text, "🔋 Battery 78%, charging +1500 W") {
@@ -801,6 +801,27 @@ func TestStatusAndRescan(t *testing.T) {
 	tb.mon.refreshErr = domain.ErrDeviceUnreachable
 	tb.press(t, status.messageID, cbHomePrefix+"refresh")
 	tb.expectLast(t, "⚠️ The inverter did not answer just now")
+	// ⚡ Power of a home with one inverter is its card, read afresh, with
+	// the Back to the home; its Refresh keeps the Back.
+	tb.mon.refreshErr = nil
+	tb.press(t, status.messageID, cbHomePrefix+"power")
+	card := tb.api.last()
+	own := cbHomePrefix + "inv:" + strconv.FormatInt(invs[0].ID, 10)
+	if !card.edit || strings.HasPrefix(card.text, "🏠 Home") || card.inlineData()[0] != own || lastButton(card) != cbHomePrefix+"menu" {
+		t.Errorf("power card = %q %v", card.text, card.inlineData())
+	}
+	tb.press(t, status.messageID, own)
+	if again := tb.api.last(); lastButton(again) != cbHomePrefix+"menu" {
+		t.Errorf("refreshed card = %v", again.inlineData())
+	}
+	tb.press(t, status.messageID, cbHomePrefix+"menu")
+	tb.expectLast(t, "🏠 Home · ")
+	// The Status button of the alerts and of older messages still opens
+	// the card.
+	tb.press(t, status.messageID, domain.CBInverterStatus+strconv.FormatInt(invs[0].ID, 10))
+	if old := tb.api.last(); strings.HasPrefix(old.text, "🏠 Home") || old.hasButton(cbHomePrefix+"menu") {
+		t.Errorf("alert card = %q %v", old.text, old.inlineData())
+	}
 	// The per-inverter Status button of the alerts still refuses unknown ids.
 	tb.press(t, status.messageID, domain.CBInverterStatus+"999")
 	if got := tb.api.answers[len(tb.api.answers)-1]; !strings.Contains(got, "Not found") {

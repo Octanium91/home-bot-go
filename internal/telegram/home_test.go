@@ -68,8 +68,28 @@ func TestHomeStatus(t *testing.T) {
 	if status.text != want {
 		t.Errorf("home status =\n%s\nwant\n%s", status.text, want)
 	}
-	if got := strings.Join(status.inlineData(), " "); got != "home:refresh" {
+	if got := strings.Join(status.inlineData(), " "); got != "home:refresh home:power" {
 		t.Errorf("buttons of a home with two inverters = %s", got)
+	}
+	// ⚡ Power of a home with two inverters asks which one; the card goes
+	// back to the choice, the choice to the home.
+	tb.press(t, status.messageID, cbHomePrefix+"power")
+	pick := tb.expectLast(t, "⚡ Power: which inverter?")
+	garageCard := cbHomePrefix + "inv:" + strconv.FormatInt(garage.ID, 10)
+	if got := strings.Join(pick.inlineButtons(), " | "); !pick.edit || got != "Garage | Roof | ◀️ Back" || !pick.hasButton(garageCard) || lastButton(pick) != cbHomePrefix+"menu" {
+		t.Errorf("the choice: edit=%v %s %v", pick.edit, got, pick.inlineData())
+	}
+	tb.press(t, status.messageID, garageCard)
+	card := tb.api.last()
+	if !card.edit || !strings.Contains(card.text, "Garage") || strings.HasPrefix(card.text, "⚡ Power: which") {
+		t.Errorf("card = %q", card.text)
+	}
+	if got := card.inlineData(); got[0] != garageCard || lastButton(card) != cbHomePrefix+"power" {
+		t.Errorf("card buttons = %v", got)
+	}
+	tb.press(t, status.messageID, cbHomePrefix+"menu")
+	if back := tb.api.last(); !back.edit || back.text != want {
+		t.Errorf("back at home =\n%s", back.text)
 	}
 
 	// February and March paid, February's readings submitted: the status
@@ -202,8 +222,8 @@ func TestHomeStatusPowerOut(t *testing.T) {
 	if !strings.HasPrefix(status.text, want) {
 		t.Errorf("home status =\n%s\nwant it to start with\n%s", status.text, want)
 	}
-	if !status.hasButton(domain.CBInverterStatus + strconv.FormatInt(garage.ID, 10)) {
-		t.Errorf("no details button: %v", status.inlineData())
+	if !status.hasButton(cbHomePrefix + "power") {
+		t.Errorf("no power button: %v", status.inlineData())
 	}
 }
 

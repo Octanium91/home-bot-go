@@ -245,6 +245,8 @@ func (b *Bot) devicesPage(ctx context.Context, c *call, page int) (string, *mode
 	if owner {
 		rows = append(rows, row(btn(b.t(lang, "devices.btn_add"), cbDevices+"add"), btn(b.t(lang, "devices.btn_broker"), cbDevices+"broker")))
 	}
+	// The devices are a part of the home: back to its status.
+	rows = append(rows, b.backRow(lang, cbHomePrefix+"menu"))
 	return strings.Join(lines, "\n"), keyboard(rows...)
 }
 

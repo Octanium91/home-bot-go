@@ -35,28 +35,92 @@ func (b *Bot) cmdStatus(ctx context.Context, c *call) {
 	b.reply(ctx, c, text, kb)
 }
 
-// cbHome handles "home:refresh": every inverter is read afresh, then the home
-// status replaces the message; "home:new" sends the home status as a new
-// message (the button of a message that must stay, the outage digest).
+// cbHome handles the buttons of the home status, "home:<arg>":
+//
+//	refresh   every inverter is read afresh, then the home status replaces
+//	          the message
+//	menu      the home status replaces the message as it is known (the Back
+//	          of what the home opens: the power, the devices)
+//	new       the home status as a new message (the button of a message
+//	          that must stay, the outage digest)
+//	power     the inverter in detail; a home with several asks which one
+//	inv:<id>  one inverter in detail, with the Back to the home
 func (b *Bot) cbHome(ctx context.Context, c *call, arg string) {
-	if arg == "new" {
+	if id, ok := strings.CutPrefix(arg, "inv:"); ok {
+		b.homeInverter(ctx, c, id)
+		return
+	}
+	switch arg {
+	case "new":
 		b.answer(ctx, c, "", false)
 		b.cmdStatus(ctx, c)
-		return
-	}
-	if arg != "refresh" {
+	case "power":
+		b.homePower(ctx, c)
+	case "refresh", "menu":
+		// Answer right away: the reads may take up to refreshTimeout each.
+		b.answer(ctx, c, "", false)
+		if arg == "refresh" {
+			b.typing(ctx, c.chatID)
+		}
+		text, kb, err := b.homeStatus(ctx, c, arg == "refresh")
+		if err != nil {
+			b.reportError(ctx, c, err)
+			return
+		}
+		b.edit(ctx, c, text, kb)
+	default:
 		b.answer(ctx, c, b.t(c.lang, "core.invalid_choice"), false)
-		return
 	}
-	// Answer right away: the reads may take up to refreshTimeout each.
-	b.answer(ctx, c, "", false)
-	b.typing(ctx, c.chatID)
-	text, kb, err := b.homeStatus(ctx, c, true)
+}
+
+// homePower opens the inverter of the home in detail; a home with several
+// asks which one first.
+func (b *Bot) homePower(ctx context.Context, c *call) {
+	invs, err := b.deps.Inverters.List(ctx, c.home.ID)
 	if err != nil {
 		b.reportError(ctx, c, err)
 		return
 	}
-	b.edit(ctx, c, text, kb)
+	switch len(invs) {
+	case 0:
+		b.answer(ctx, c, b.t(c.lang, "bot.status.no_inverters"), true)
+	case 1:
+		b.homeInverter(ctx, c, strconv.FormatInt(invs[0].ID, 10))
+	default:
+		var rows [][]models.InlineKeyboardButton
+		for _, inv := range invs {
+			rows = append(rows, row(btn(inv.Name, cbHomePrefix+"inv:"+strconv.FormatInt(inv.ID, 10))))
+		}
+		rows = append(rows, b.backRow(c.lang, cbHomePrefix+"menu"))
+		b.answer(ctx, c, "", false)
+		b.edit(ctx, c, b.t(c.lang, "bot.home.power_pick"), keyboard(rows...))
+	}
+}
+
+// homeInverter shows one inverter in detail in the message of the home
+// status: the card of "inv:status:<id>" read afresh, with a Back to the
+// home (to the choice of the inverter in a home with several).
+func (b *Bot) homeInverter(ctx context.Context, c *call, arg string) {
+	id, err := strconv.ParseInt(arg, 10, 64)
+	if err != nil {
+		b.answer(ctx, c, b.t(c.lang, "core.invalid_choice"), false)
+		return
+	}
+	inv, err := b.deps.Inverters.Get(ctx, c.home.ID, id)
+	if err != nil {
+		b.answer(ctx, c, b.errorMessage(c.lang, err), true)
+		return
+	}
+	back := cbHomePrefix + "menu"
+	if invs, lerr := b.deps.Inverters.List(ctx, c.home.ID); lerr == nil && len(invs) > 1 {
+		back = cbHomePrefix + "power"
+	}
+	b.answer(ctx, c, "", false)
+	b.typing(ctx, c.chatID)
+	kb := b.statusKeyboard(c.lang, id, c.may(permConfigure))
+	kb.InlineKeyboard[0][0].CallbackData = cbHomePrefix + "inv:" + arg
+	kb.InlineKeyboard = append(kb.InlineKeyboard, b.backRow(c.lang, back))
+	b.edit(ctx, c, b.freshStatus(ctx, c, inv), kb)
 }
 
 // homeStatus renders the status of the home for a phone: the time in the
@@ -131,9 +195,11 @@ func (b *Bot) homeStatus(ctx context.Context, c *call, refresh bool) (string, *m
 		lines = append(append(lines, ""), home...)
 	}
 
+	// What the home opens: the power in detail (a home with several
+	// inverters asks which one) and the devices.
 	buttons := row(btn(b.t(lang, "bot.status.btn_refresh"), cbHomePrefix+"refresh"))
-	if len(invs) == 1 {
-		buttons = append(buttons, btn(b.t(lang, "bot.home.btn_detail"), domain.CBInverterStatus+strconv.FormatInt(invs[0].ID, 10)))
+	if len(invs) > 0 {
+		buttons = append(buttons, btn(b.t(lang, "bot.home.btn_power"), cbHomePrefix+"power"))
 	}
 	rows := [][]models.InlineKeyboardButton{buttons}
 	// The devices: for everybody once the home has one, for the owner
@@ -351,18 +417,24 @@ func (b *Bot) cbInverterStatus(ctx context.Context, c *call, arg string) {
 	// unanswered callback keeps the client's spinner running.
 	b.answer(ctx, c, "", false)
 	b.typing(ctx, c.chatID)
-	rctx, cancel := context.WithTimeout(ctx, refreshTimeout)
-	_, rerr := b.deps.Monitor.Refresh(rctx, id)
-	cancel()
-	note := ""
-	if rerr != nil && !errors.Is(rerr, domain.ErrNotFound) {
-		b.log.Debug("telegram: inverter refresh failed", "inverter", id, "err", rerr)
-		note = b.t(c.lang, "bot.status.refresh_failed", map[string]any{"Error": b.errorMessage(c.lang, rerr)})
-	}
-	st, _ := b.deps.Monitor.State(id)
-	text := b.statusText(c, inv, st, note)
+	text := b.freshStatus(ctx, c, inv)
 	if head := b.alertHead(c, inv); head != "" {
 		text = head + "\n\n" + text
 	}
 	b.edit(ctx, c, text, b.statusKeyboard(c.lang, id, c.may(permConfigure)))
+}
+
+// freshStatus reads the inverter through the monitor and renders its
+// status; a failed read is noted under the state known before.
+func (b *Bot) freshStatus(ctx context.Context, c *call, inv *domain.Inverter) string {
+	rctx, cancel := context.WithTimeout(ctx, refreshTimeout)
+	_, rerr := b.deps.Monitor.Refresh(rctx, inv.ID)
+	cancel()
+	note := ""
+	if rerr != nil && !errors.Is(rerr, domain.ErrNotFound) {
+		b.log.Debug("telegram: inverter refresh failed", "inverter", inv.ID, "err", rerr)
+		note = b.t(c.lang, "bot.status.refresh_failed", map[string]any{"Error": b.errorMessage(c.lang, rerr)})
+	}
+	st, _ := b.deps.Monitor.State(inv.ID)
+	return b.statusText(c, inv, st, note)
 }
