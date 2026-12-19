@@ -90,45 +90,15 @@ func contentOf(cells []Cell) string {
 	return buf.String()
 }
 
-// Payment is one invented payment of a receipt page.
+// Payment is one invented payment of a receipt page. Nothing here comes
+// from a real document: the banks, the labels and the values are made up.
 type Payment struct {
 	// Service is the service as the bank prints it ("ВОДА").
 	Service string
-	// Total, Amount and Fee are printed as given ("93,40").
+	// Total, Amount and Fee are printed as given ("110,00").
 	Total, Amount, Fee string
-	// When is the date and time as printed ("09/11/2026 10:15").
+	// When is the date and time as printed ("05/03/2026 12:00").
 	When string
-}
-
-// BankPage is a page laid out like Testbank's electronic receipt: the
-// payer and the recipient side by side, then the payment. Every value is
-// invented.
-func BankPage(p Payment) []Cell {
-	return []Cell{
-		{406, 380, "вул. Вигадана, 1, м. Тестоград, 00000"},
-		{434, 372, "Тел.: 0000  E-mail: help@bank.example"},
-		{20, 355, "Квитанція електронна"},
-		{20, 341, "0000-1111-2222-3333"},
-		{20, 313, "Платник"}, {307, 313, "Отримувач"},
-		{20, 298, "ТЕСТЕНКО Т.Т."}, {307, 298, "ТЕСТ"},
-		{20, 273, "Банк-еквайр"}, {307, 273, "Код отримувача"},
-		{20, 261, "АТ КБ Тестбанк"}, {307, 261, "00000000"},
-		{20, 246, "Термінал"}, {307, 246, "Код діяльності"},
-		{20, 234, "TestTerminal"}, {307, 234, "0000"},
-		{20, 219, "ID платежу"}, {307, 219, "Рахунок отримувача"},
-		{20, 207, "0.0.0000000000.1"}, {307, 207, "UA000000000000000000000000000"},
-		{20, 192, "Унікальний номер платіжного інструмента"}, {307, 192, "Унікальний ідентифікатор отримувача"},
-		{20, 180, "0000********0000"}, {307, 180, "UA0000****00"},
-		{20, 137, "Платіж"}, {307, 137, "Загальна сума"},
-		{307, 122, p.Total + " UAH"},
-		{20, 116, "Призначення платежу"},
-		{20, 103, "100200 " + p.Service + " від ТЕСТЕНКО Т.Т."},
-		{307, 101, "Сума платежу"},
-		{307, 90, p.Amount + " UAH"},
-		{307, 73, "Сума комісії"},
-		{307, 62, p.Fee + " UAH"},
-		{20, 20, "Дата та час операції"}, {103, 20, p.When},
-	}
 }
 
 // OtherPage is a page of an invented bank with a layout of its own: the
@@ -144,5 +114,19 @@ func OtherPage(p Payment) []Cell {
 		{20, 240, "Сума"}, {20, 228, p.Amount + " грн"},
 		{20, 210, "Комісія банку"}, {20, 198, p.Fee + " грн"},
 		{20, 180, "Разом до сплати"}, {20, 168, p.Total + " грн"},
+	}
+}
+
+// SecondPage is a page of another invented issuer with a layout of its own:
+// the captions on the left, each value to the right of its caption.
+func SecondPage(p Payment) []Cell {
+	return []Cell{
+		{20, 400, "DEMO PAY"},
+		{20, 380, "Чек про оплату"},
+		{20, 360, "Коли"}, {300, 360, p.When},
+		{20, 340, "За що"}, {300, 340, p.Service},
+		{20, 320, "Нараховано"}, {300, 320, p.Amount + " UAH"},
+		{20, 300, "Збір"}, {300, 300, p.Fee + " UAH"},
+		{20, 280, "Усього"}, {300, 280, p.Total + " UAH"},
 	}
 }

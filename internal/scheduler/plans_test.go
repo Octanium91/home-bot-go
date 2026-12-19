@@ -23,10 +23,10 @@ func dayUTC(y int, m time.Month, d int) time.Time { return time.Date(y, m, d, 0,
 
 func TestRemindPlans(t *testing.T) {
 	f := newFixture(t, domain.LangEN, rentOnly(1, 0, 23))
-	cats := &domain.HomeItem{ID: 7, HomeID: 1, OwnerID: 1, Kind: domain.ItemPlan, Text: "the neighbours' plants",
+	plants := &domain.HomeItem{ID: 7, HomeID: 1, OwnerID: 1, Kind: domain.ItemPlan, Text: "Neighbours' plants",
 		Date: dayUTC(2026, 12, 19), Time: 19 * 60, Repeat: domain.EveryDay, Until: dayUTC(2026, 12, 30), Remind: true,
-		Notes: "feed\nclean up\n\nwrite her a report"}
-	f.sched.repos.Items = &planItems{items: []*domain.HomeItem{cats}}
+		Notes: "water\nair the rooms\n\nsend a photo"}
+	f.sched.repos.Items = &planItems{items: []*domain.HomeItem{plants}}
 	run := func(y int, m time.Month, d, h, min int) []sentMsg {
 		t.Helper()
 		f.notifier.reset()
@@ -43,7 +43,7 @@ func TestRemindPlans(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("at its time: %+v", got)
 	}
-	want := "🔔 19:00 · the neighbours' plants\n• feed\n• clean up\n• write her a report\n\n📅 Until Dec 30, 2026: 12 days left, today included."
+	want := "🔔 19:00 · Neighbours' plants\n• water\n• air the rooms\n• send a photo\n\n📅 Until Dec 30, 2026: 12 days left, today included."
 	if got[0].Text != want || got[0].ChatID != 100 {
 		t.Errorf("reminder = %q", got[0].Text)
 	}
@@ -56,7 +56,7 @@ func TestRemindPlans(t *testing.T) {
 	}
 
 	// Put off: told again at the new time.
-	cats.SnoozeUntil = at(t, "Europe/Kyiv", 2026, 12, 19, 19, 30)
+	plants.SnoozeUntil = at(t, "Europe/Kyiv", 2026, 12, 19, 19, 30)
 	if got := run(2026, 12, 19, 19, 29); len(got) != 0 {
 		t.Errorf("before the time put off: %+v", got)
 	}
@@ -65,7 +65,7 @@ func TestRemindPlans(t *testing.T) {
 	}
 
 	// Done today: no more that day; the next day it comes again.
-	cats.LastDone = dayUTC(2026, 12, 20)
+	plants.LastDone = dayUTC(2026, 12, 20)
 	if got := run(2026, 12, 20, 19, 5); len(got) != 0 {
 		t.Errorf("done today: %+v", got)
 	}
@@ -77,7 +77,7 @@ func TestRemindPlans(t *testing.T) {
 		t.Errorf("3 h late: %+v", got)
 	}
 	// Paused.
-	cats.SkipFrom, cats.SkipUntil = dayUTC(2026, 12, 23), dayUTC(2026, 12, 24)
+	plants.SkipFrom, plants.SkipUntil = dayUTC(2026, 12, 23), dayUTC(2026, 12, 24)
 	if got := run(2026, 12, 24, 19, 0); len(got) != 0 {
 		t.Errorf("paused: %+v", got)
 	}
@@ -131,7 +131,7 @@ func TestRemindPlansRecipientAndOnce(t *testing.T) {
 func TestRemindPlansClock(t *testing.T) {
 	f := newFixture(t, domain.LangEN, rentOnly(1, 0, 23))
 	f.sched.repos.Items = &planItems{items: []*domain.HomeItem{
-		{ID: 1, HomeID: 1, OwnerID: 1, Kind: domain.ItemPlan, Text: "Cats", Date: dayUTC(2028, 1, 1), Time: 0, Repeat: domain.EveryDay, Remind: true},
+		{ID: 1, HomeID: 1, OwnerID: 1, Kind: domain.ItemPlan, Text: "Plants", Date: dayUTC(2028, 1, 1), Time: 0, Repeat: domain.EveryDay, Remind: true},
 	}}
 	server := &domain.ServerTime{}
 	f.sched.SetServerTime(server)

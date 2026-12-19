@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -17,14 +18,16 @@ import (
 	"github.com/Octanium91/home-bot-go/internal/domain"
 	"github.com/Octanium91/home-bot-go/internal/llm"
 	"github.com/Octanium91/home-bot-go/internal/ocr"
+	"github.com/Octanium91/home-bot-go/internal/pdfreceipt"
 	"github.com/Octanium91/home-bot-go/internal/pdfreceipt/pdftest"
 	"github.com/Octanium91/home-bot-go/internal/service"
 )
 
 // documents_test.go covers the PDF receipts: read by the bot itself into
-// the card of a receipt, several files as one bill, a layout learned from a
-// model once and read without one afterwards, the utilities of services
-// remembered. Every receipt is invented (internal/pdfreceipt/pdftest).
+// the card of a receipt, several files as one bill, a file that is no
+// payment receipt turned away, a layout learned from a model once and read
+// without one afterwards, the utilities of services remembered. Every
+// receipt is invented, its bank included (internal/pdfreceipt/pdftest).
 
 // --- fakes -----------------------------------------------------------------------
 
@@ -254,25 +257,58 @@ func bankPay(service, total, amount, fee string) pdftest.Payment {
 	return pdftest.Payment{Service: service, Total: total, Amount: amount, Fee: fee, When: "05/03/2026 10:15"}
 }
 
-// --- the built-in layout ---------------------------------------------------------
+// newKnowingBot is a docBot whose home has learned the layout of
+// pdftest.OtherPage before (as "Testbank"): its files are read with no
+// model.
+func newKnowingBot(t *testing.T) *docBot {
+	t.Helper()
+	d := newDocBot(t)
+	pages, err := pdfreceipt.Text(pdftest.Build(pdftest.OtherPage(bankPay("ГАЗ", "110,00", "100,00", "10,00"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl, _, err := learnedLayout(otherLayout("110"), pages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, _ := json.Marshal(tpl)
+	if err := d.receipts.SaveTemplate(context.Background(), &domain.ReceiptTemplate{
+		UserID: d.user(t).ID, Name: tpl.Name, Signature: tpl.Signature(), Spec: spec, Model: "fake-doc-model", CreatedAt: d.now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
 
-// TestPDFReceipt: a PDF receipt of the bank becomes the card of a bill, its
-// pages the services with their commissions, read without any model; saved
+// brochure is a PDF file with text that is no payment receipt.
+func brochure() []byte {
+	return pdftest.Build([]pdftest.Cell{
+		{X: 20, Y: 100, Text: "Літня школа програмування"},
+		{X: 20, Y: 80, Text: "Початок 01.06.2026"},
+		{X: 20, Y: 60, Text: "Запрошуємо всіх охочих"},
+	})
+}
+
+// --- a layout the home knows -----------------------------------------------------
+
+// TestPDFReceipt: a PDF receipt of a bank whose layout the home has learned
+// becomes the card of a bill, its pages the services with their
+// commissions, read without any model; saved
 // as one bill it is one utilities payment for the total, paid on the day
 // of the receipt for the month before.
 func TestPDFReceipt(t *testing.T) {
-	d := newDocBot(t)
+	d := newKnowingBot(t)
 	card := d.pdfAndRead(t, "doc-1", pdftest.Build(
-		pdftest.BankPage(bankPay("ГАЗ ПОСТАЧ", "1 500,25", "1 500,25", "0,00")),
-		pdftest.BankPage(bankPay("ВИВІЗ СМІТТЯ", "93,40", "88,40", "5,00")),
-		pdftest.BankPage(bankPay("ВОДОВІДВЕДЕННЯ", "21,50", "21,50", "0,00")),
+		pdftest.OtherPage(bankPay("ГАЗ", "1 500,00", "1 500,00", "0,00")),
+		pdftest.OtherPage(bankPay("ВИВIЗ СМIТТЯ", "110,00", "100,00", "10,00")),
+		pdftest.OtherPage(bankPay("ВОДА", "20,50", "20,50", "0,00")),
 	))
-	want := "🧾 Bill for ₴1,615.15\n" +
-		"• 🔥 Gas (ГАЗ ПОСТАЧ): ₴1,500.25\n" +
-		"• 📦 Other (ВИВІЗ СМІТТ): ₴93.40 (incl. ₴5 commission)\n" +
-		"• 💧 Water (ВОДОВІДВЕДЕННЯ): ₴21.50\n" +
+	want := "🧾 Bill for ₴1,630.50\n" +
+		"• 🔥 Gas (ГАЗ): ₴1,500\n" +
+		"• 📦 Other (ВИВІЗ СМІТТЯ): ₴110 (incl. ₴10 commission)\n" +
+		"• 💧 Water (ВОДА): ₴20.50\n" +
 		"For February · paid Mar 5\n" +
-		"💳 Including the bank commission: ₴5\n" +
+		"💳 Including the bank commission: ₴10\n" +
 		"\n" +
 		"Is it right? Save it per service or as one sum?"
 	if card.text != want {
@@ -287,13 +323,13 @@ func TestPDFReceipt(t *testing.T) {
 		t.Errorf("card buttons = %s", got)
 	}
 	read := d.journaled(domain.EntryPhotoRead)
-	if len(read) != 1 || read[0]["reader"] != readerPDF || read[0]["purpose"] != "document" || read[0]["amount"] != int64(161515) || read[0]["items"] != 3 {
+	if len(read) != 1 || read[0]["reader"] != readerPDF || read[0]["purpose"] != "document" || read[0]["amount"] != int64(163050) || read[0]["items"] != 3 {
 		t.Errorf("photo_read = %+v", read)
 	}
 
 	d.press(t, card.messageID, photoData("rs", p.ID))
 	pays := d.payments(t)
-	if len(pays) != 1 || pays[0].Category != string(domain.CategoryUtilities) || pays[0].Amount != 161515 || pays[0].Currency != domain.CurrencyUAH ||
+	if len(pays) != 1 || pays[0].Category != string(domain.CategoryUtilities) || pays[0].Amount != 163050 || pays[0].Currency != domain.CurrencyUAH ||
 		pays[0].Period != period(time.February) || pays[0].PaidAt.Month() != time.March || pays[0].PaidAt.Day() != 5 || pays[0].Source != domain.SourceOCR {
 		t.Fatalf("payments = %+v", pays)
 	}
@@ -305,10 +341,10 @@ func TestPDFReceipt(t *testing.T) {
 // TestPDFReceiptPerService: saved per service, every page is a bill of its
 // utility, the commission included.
 func TestPDFReceiptPerService(t *testing.T) {
-	d := newDocBot(t)
+	d := newKnowingBot(t)
 	card := d.pdfAndRead(t, "doc-1", pdftest.Build(
-		pdftest.BankPage(bankPay("ЕЛЕКТРОЕНЕРГІЯ", "300,00", "300,00", "0,00")),
-		pdftest.BankPage(bankPay("ВИВІЗ СМІТТЯ", "93,40", "88,40", "5,00")),
+		pdftest.OtherPage(bankPay("ЕЛЕКТРОЕНЕРГІЯ", "300,00", "300,00", "0,00")),
+		pdftest.OtherPage(bankPay("ВИВIЗ СМIТТЯ", "110,00", "100,00", "10,00")),
 	))
 	d.press(t, card.messageID, photoData("ri", d.lastPhoto(t).ID))
 	pays := d.payments(t)
@@ -319,21 +355,21 @@ func TestPDFReceiptPerService(t *testing.T) {
 	for _, p := range pays {
 		byCat[p.Category] = p
 	}
-	if e, o := byCat["electricity"], byCat["other"]; e == nil || o == nil || e.Amount != 30000 || o.Amount != 9340 || o.Note != "ВИВІЗ СМІТТ" {
+	if e, o := byCat["electricity"], byCat["other"]; e == nil || o == nil || e.Amount != 30000 || o.Amount != 11000 || o.Note != "ВИВІЗ СМІТТЯ" {
 		t.Errorf("payments = %+v %+v", e, o)
 	}
 }
 
 // TestPDFSinglePayment: a file of one page is a plain bill of its utility.
 func TestPDFSinglePayment(t *testing.T) {
-	d := newDocBot(t)
-	card := d.pdfAndRead(t, "doc-1", pdftest.Build(pdftest.BankPage(bankPay("ВОДА", "216,50", "210,50", "6,00"))))
-	want := "🧾 Bill: 💧 Water, ₴216.50\nFor February · paid Mar 5\n💳 Including the bank commission: ₴6\n\nIs it right?"
+	d := newKnowingBot(t)
+	card := d.pdfAndRead(t, "doc-1", pdftest.Build(pdftest.OtherPage(bankPay("ВОДА", "210,00", "200,00", "10,00"))))
+	want := "🧾 Bill: 💧 Water, ₴210\nFor February · paid Mar 5\n💳 Including the bank commission: ₴10\n\nIs it right?"
 	if card.text != want {
 		t.Errorf("card =\n%s\nwant\n%s", card.text, want)
 	}
 	d.press(t, card.messageID, photoData("rs", d.lastPhoto(t).ID))
-	if pays := d.payments(t); len(pays) != 1 || pays[0].Category != "water" || pays[0].Amount != 21650 {
+	if pays := d.payments(t); len(pays) != 1 || pays[0].Category != "water" || pays[0].Amount != 21000 {
 		t.Errorf("payments = %+v", pays)
 	}
 }
@@ -341,22 +377,22 @@ func TestPDFSinglePayment(t *testing.T) {
 // TestPDFGroupOneBill: the PDF files sent together are one bill, as the
 // photos of an album are.
 func TestPDFGroupOneBill(t *testing.T) {
-	d := newDocBot(t)
+	d := newKnowingBot(t)
 	first := d.pdf(t, "doc-a", "group-1", pdftest.Build(
-		pdftest.BankPage(bankPay("ГАЗ ПОСТАЧ", "1 000,00", "1 000,00", "0,00")),
-		pdftest.BankPage(bankPay("ДОСТАВКА ГАЗУ", "15,45", "15,45", "0,00"))))
+		pdftest.OtherPage(bankPay("ГАЗ", "1 000,00", "1 000,00", "0,00")),
+		pdftest.OtherPage(bankPay("ДОСТАВКА ГАЗУ", "20,00", "20,00", "0,00"))))
 	progress := d.api.last()
 	d.pdf(t, "doc-b", "group-1", pdftest.Build(
-		pdftest.BankPage(bankPay("ЕЛЕКТРОЕНЕРГІЯ", "500,00", "500,00", "0,00")),
-		pdftest.BankPage(bankPay("ВИВІЗ СМІТТЯ", "95,40", "88,40", "7,00"))))
+		pdftest.OtherPage(bankPay("ЕЛЕКТРОЕНЕРГІЯ", "500,00", "500,00", "0,00")),
+		pdftest.OtherPage(bankPay("ВИВIЗ СМIТТЯ", "110,00", "100,00", "10,00"))))
 	if got := d.cardOf(t, progress).text; got != "📄 Got 2 files, reading…" || progress.replyTo != first {
 		t.Errorf("progress = %q (reply to %d)", got, progress.replyTo)
 	}
 	d.later(albumSettle + time.Second)
 	d.readPhotos()
 	card := d.cardOf(t, progress)
-	for _, want := range []string{"🧾 Bill for ₴1,610.85\n", "• 🔥 Gas (ГАЗРОЗПОДІЛ): ₴15.45\n", "• ⚡ Electricity (ЕЛЕКТРОЕНЕРГІЯ): ₴500\n",
-		"💳 Including the bank commission: ₴7\n", "📎 Put together from 2 files."} {
+	for _, want := range []string{"🧾 Bill for ₴1,630\n", "• 🔥 Gas (ДОСТАВКА ГАЗУ): ₴20\n", "• ⚡ Electricity (ЕЛЕКТРОЕНЕРГІЯ): ₴500\n",
+		"💳 Including the bank commission: ₴10\n", "📎 Put together from 2 files."} {
 		if !strings.Contains(card.text, want) {
 			t.Errorf("card lacks %q:\n%s", want, card.text)
 		}
@@ -366,7 +402,7 @@ func TestPDFGroupOneBill(t *testing.T) {
 		t.Fatalf("album = %+v / %+v", lead, d.storedPhoto(t, 2))
 	}
 	d.press(t, card.messageID, photoData("rs", lead.ID))
-	if pays := d.payments(t); len(pays) != 1 || pays[0].Amount != 161085 || pays[0].Category != string(domain.CategoryUtilities) || pays[0].Period != period(time.February) {
+	if pays := d.payments(t); len(pays) != 1 || pays[0].Amount != 163000 || pays[0].Category != string(domain.CategoryUtilities) || pays[0].Period != period(time.February) {
 		t.Errorf("payments = %+v", pays)
 	}
 }
@@ -374,10 +410,10 @@ func TestPDFGroupOneBill(t *testing.T) {
 // TestPDFDuplicate: the card says when the bill is recorded already (typed
 // by hand before the receipt came).
 func TestPDFDuplicate(t *testing.T) {
-	d := newDocBot(t)
+	d := newKnowingBot(t)
 	file := pdftest.Build(
-		pdftest.BankPage(bankPay("ГАЗ ПОСТАЧ", "1 000,00", "1 000,00", "0,00")),
-		pdftest.BankPage(bankPay("ЕЛЕКТРОЕНЕРГІЯ", "500,00", "500,00", "0,00")))
+		pdftest.OtherPage(bankPay("ГАЗ", "1 000,00", "1 000,00", "0,00")),
+		pdftest.OtherPage(bankPay("ЕЛЕКТРОЕНЕРГІЯ", "500,00", "500,00", "0,00")))
 	if card := d.pdfAndRead(t, "doc-1", file); strings.Contains(card.text, "Already recorded") {
 		t.Fatalf("a first bill is no duplicate:\n%s", card.text)
 	}
@@ -431,14 +467,14 @@ func TestPDFDuplicate(t *testing.T) {
 // TestPDFDateImpossible: a payment date in the future (or over a year back)
 // is not taken: the card puts down today and says what was printed.
 func TestPDFDateImpossible(t *testing.T) {
-	d := newDocBot(t)
+	d := newKnowingBot(t)
 	for when, want := range map[string]string{
 		"05/03/2027 10:15": "a day that has not come yet",
 		"05/01/2025 10:15": "over a year ago",
 	} {
-		pay := bankPay("ГАЗ ПОСТАЧ", "100,00", "100,00", "0,00")
+		pay := bankPay("ГАЗ", "100,00", "100,00", "0,00")
 		pay.When = when
-		card := d.pdfAndRead(t, "doc-"+when[6:10], pdftest.Build(pdftest.BankPage(pay)))
+		card := d.pdfAndRead(t, "doc-"+when[6:10], pdftest.Build(pdftest.OtherPage(pay)))
 		if !strings.Contains(card.text, "⚠️ The receipt says it was paid ") || !strings.Contains(card.text, want) {
 			t.Errorf("%s: card =\n%s", when, card.text)
 		}
@@ -447,9 +483,9 @@ func TestPDFDateImpossible(t *testing.T) {
 		}
 	}
 	// Tomorrow is still today somewhere: taken as printed.
-	pay := bankPay("ГАЗ ПОСТАЧ", "100,00", "100,00", "0,00")
+	pay := bankPay("ГАЗ", "100,00", "100,00", "0,00")
 	pay.When = d.now().AddDate(0, 0, 1).Format("02/01/2006") + " 10:15"
-	card := d.pdfAndRead(t, "doc-tomorrow", pdftest.Build(pdftest.BankPage(pay)))
+	card := d.pdfAndRead(t, "doc-tomorrow", pdftest.Build(pdftest.OtherPage(pay)))
 	if strings.Contains(card.text, "⚠️ The receipt says") {
 		t.Errorf("tomorrow:\n%s", card.text)
 	}
@@ -464,9 +500,10 @@ func TestPDFNotRead(t *testing.T) {
 		data []byte
 		want string
 	}{
-		"broken":  {[]byte("%PDF-1.4 and then nothing of a file"), "The file is damaged or protected with a password."},
-		"scan":    {pdftest.Build([]pdftest.Cell{}), "It is a scan without text: send it as a photo or a screenshot."},
-		"unknown": {pdftest.Build(pdftest.OtherPage(bankPay("ГАЗ", "93,40", "88,40", "5,00"))), "I do not know receipts of this kind yet."},
+		"broken":   {[]byte("%PDF-1.4 and then nothing of a file"), "The file is damaged or protected with a password."},
+		"scan":     {pdftest.Build([]pdftest.Cell{}), "It is a scan without text: send it as a photo or a screenshot."},
+		"unknown":  {pdftest.Build(pdftest.OtherPage(bankPay("ГАЗ", "110,00", "100,00", "10,00"))), "I do not know receipts of this kind yet."},
+		"brochure": {brochure(), "It does not look like a payment receipt: I read only receipts of utility payments."},
 	} {
 		card := d.pdfAndRead(t, fileID, c.data)
 		if want := "📄 Could not read a bill from this file.\n" + c.want + "\nRecord the bill with /pay."; card.text != want || len(card.inlineData()) != 0 {
@@ -476,7 +513,7 @@ func TestPDFNotRead(t *testing.T) {
 			t.Errorf("%s: photo = %+v", fileID, p)
 		}
 	}
-	if len(d.payments(t)) != 0 || len(d.journaled(domain.EntryPhotoRead)) != 3 {
+	if len(d.payments(t)) != 0 || len(d.journaled(domain.EntryPhotoRead)) != 4 {
 		t.Errorf("payments %d, reads %d", len(d.payments(t)), len(d.journaled(domain.EntryPhotoRead)))
 	}
 
@@ -502,12 +539,54 @@ func TestPDFNotRead(t *testing.T) {
 // TestPDFInMeterDialogue: a PDF is a bill even while the meter dialogue
 // takes photos of meters.
 func TestPDFInMeterDialogue(t *testing.T) {
-	d := newDocBot(t)
+	d := newKnowingBot(t)
 	d.text(t, "/meters")
 	state := d.state(t)
-	card := d.pdfAndRead(t, "doc-1", pdftest.Build(pdftest.BankPage(bankPay("ГАЗ", "10,00", "10,00", "0,00"))))
+	card := d.pdfAndRead(t, "doc-1", pdftest.Build(pdftest.OtherPage(bankPay("ГАЗ", "10,00", "10,00", "0,00"))))
 	if !strings.HasPrefix(card.text, "🧾 Bill: 🔥 Gas, ₴10") || d.lastPhoto(t).Purpose != domain.PhotoDocument || d.state(t) != state {
 		t.Errorf("card = %q, purpose %s, state %q (was %q)", card.text, d.lastPhoto(t).Purpose, d.state(t), state)
+	}
+}
+
+// TestPDFNotAReceipt: a PDF that is no payment receipt is told so at once,
+// in Go: no model is asked, nothing is learned or recorded. One that looks
+// like a receipt and is not for a utility is turned away by the model that
+// was to describe its layout, and nothing is learned from it either.
+func TestPDFNotAReceipt(t *testing.T) {
+	d := newDocBot(t)
+	chat := &docChat{layout: otherLayout("110")}
+	d.withModel(t, chat)
+	card := d.pdfAndRead(t, "doc-1", brochure())
+	want := "📄 Could not read a bill from this file.\nIt does not look like a payment receipt: I read only receipts of utility payments.\nRecord the bill with /pay."
+	if card.text != want || len(card.inlineData()) != 0 {
+		t.Errorf("card = %q %v", card.text, card.inlineData())
+	}
+	if p := d.lastPhoto(t); chat.calls() != 0 || p.Status != domain.PhotoDone || p.Receipt != nil || d.storedPhoto(t, p.ID).Image != nil {
+		t.Errorf("model calls %d, photo %+v", chat.calls(), p)
+	}
+
+	// A receipt of a payment that is not for the home: the model says so.
+	chat.layout = `{"receipt": false, "issuer": "Testbank", "labels": null, "paid": 110}`
+	card = d.pdfAndRead(t, "doc-2", pdftest.Build(pdftest.OtherPage(bankPay("КВИТОК НА ПОТЯГ", "110,00", "100,00", "10,00"))))
+	want = "📄 Could not read a bill from this file.\nIt is not a receipt of a utility payment (gas, electricity, water, internet and the like): I read only those.\nRecord the bill with /pay."
+	if card.text != want || len(card.inlineData()) != 0 {
+		t.Errorf("card = %q %v", card.text, card.inlineData())
+	}
+	discarded := d.journaled(domain.EntryReceiptTemplateDiscarded)
+	if chat.calls() != 1 || chat.asked[0] != "layout" || len(discarded) != 1 || discarded[0]["reason"] != "not a utility payment receipt" || discarded[0]["model"] != "fake-doc-model" {
+		t.Errorf("asked %v, discarded %+v", chat.asked, discarded)
+	}
+	// The same answer whatever else the model filled in.
+	chat.layout = strings.Replace(otherLayout("110"), `"receipt": true`, `"receipt": false`, 1)
+	if card = d.pdfAndRead(t, "doc-3", pdftest.Build(pdftest.OtherPage(bankPay("КВИТОК НА ПОТЯГ", "110,00", "100,00", "10,00")))); card.text != want {
+		t.Errorf("card = %q", card.text)
+	}
+	rows, _ := d.receipts.Templates(context.Background(), d.user(t).ID)
+	if len(rows) != 0 || len(d.payments(t)) != 0 || len(d.journaled(domain.EntryReceiptTemplateLearned)) != 0 {
+		t.Errorf("templates %d, payments %d", len(rows), len(d.payments(t)))
+	}
+	if p := d.lastPhoto(t); p.Status != domain.PhotoDone || p.Receipt != nil || d.storedPhoto(t, p.ID).Image != nil {
+		t.Errorf("photo = %+v", p)
 	}
 }
 
@@ -516,7 +595,7 @@ func TestPDFInMeterDialogue(t *testing.T) {
 // otherLayout is what a model answers about a page of pdftest.OtherPage
 // whose total is paid.
 func otherLayout(paid string) string {
-	return `{"issuer": "Testbank", "labels": [0, 1, 2, 4, 6, 8, 10, 12, 14],
+	return `{"receipt": true, "issuer": "Testbank", "labels": [0, 1, 2, 4, 6, 8, 10, 12, 14],
  "date": {"label": 4, "value": 5}, "total": {"label": 14, "value": 15}, "amount": {"label": 10, "value": 11},
  "fee": {"label": 12, "value": 13}, "purpose": {"label": 8, "value": 9}, "service": null, "paid": ` + paid + `}`
 }
@@ -526,13 +605,13 @@ func otherLayout(paid string) string {
 // layout is read with no model at all.
 func TestPDFLayoutLearnedOnce(t *testing.T) {
 	d := newDocBot(t)
-	chat := &docChat{layout: otherLayout("93.4")}
+	chat := &docChat{layout: otherLayout("110")}
 	log := d.withModel(t, chat)
 
 	card := d.pdfAndRead(t, "doc-1", pdftest.Build(
-		pdftest.OtherPage(bankPay("ВИВIЗ СМIТТЯ", "93,40", "88,40", "5,00")),
+		pdftest.OtherPage(bankPay("ВИВIЗ СМIТТЯ", "110,00", "100,00", "10,00")),
 		pdftest.OtherPage(bankPay("ВОДОПОСТАЧАННЯ", "200,00", "200,00", "0,00"))))
-	if !strings.HasPrefix(card.text, "🧾 Bill for ₴293.40\n• 📦 Other (ВИВІЗ СМІТТЯ): ₴93.40 (incl. ₴5 commission)\n• 💧 Water (ВОДОПОСТАЧАННЯ): ₴200\nFor February · paid Mar 5\n") {
+	if !strings.HasPrefix(card.text, "🧾 Bill for ₴310\n• 📦 Other (ВИВІЗ СМІТТЯ): ₴110 (incl. ₴10 commission)\n• 💧 Water (ВОДОПОСТАЧАННЯ): ₴200\nFor February · paid Mar 5\n") {
 		t.Fatalf("card =\n%s", card.text)
 	}
 	if chat.calls() != 1 || chat.asked[0] != "layout" {
@@ -581,13 +660,14 @@ func TestPDFLayoutLearnedOnce(t *testing.T) {
 // TestPDFLayoutDiscarded: a description that does not read the very file
 // it was made for is thrown away: nothing is kept, the file is not read.
 func TestPDFLayoutDiscarded(t *testing.T) {
-	file := pdftest.Build(pdftest.OtherPage(bankPay("ВОДОПОСТАЧАННЯ", "93,40", "88,40", "5,00")))
+	file := pdftest.Build(pdftest.OtherPage(bankPay("ВОДОПОСТАЧАННЯ", "110,00", "100,00", "10,00")))
 	for name, layout := range map[string]string{
-		"another amount than the model read":  otherLayout("88.4"),
+		"another amount than the model read":  otherLayout("100"),
 		"no amount read by the model":         otherLayout("null"),
-		"the total taken from the commission": strings.Replace(otherLayout("93.4"), `"total": {"label": 14, "value": 15}`, `"total": {"label": 12, "value": 13}`, 1),
+		"the total taken from the commission": strings.Replace(otherLayout("110"), `"total": {"label": 14, "value": 15}`, `"total": {"label": 12, "value": 13}`, 1),
 		"no JSON":                             "Sorry, I cannot help with that.",
-		"too few labels":                      `{"issuer": "x", "labels": [0], "paid": 1}`,
+		"too few labels":                      `{"receipt": true, "issuer": "x", "labels": [0], "paid": 1}`,
+		"no word whether it is a receipt":     strings.Replace(otherLayout("110"), `"receipt": true, `, ``, 1),
 	} {
 		d := newDocBot(t)
 		chat := &docChat{layout: layout}
@@ -614,16 +694,16 @@ func TestPDFLayoutDiscarded(t *testing.T) {
 // journaled).
 func TestPDFLayoutStrict(t *testing.T) {
 	d := newDocBot(t)
-	chat := &docChat{layout: otherLayout("93.4")}
+	chat := &docChat{layout: otherLayout("110")}
 	d.withModel(t, chat)
-	d.pdfAndRead(t, "doc-1", pdftest.Build(pdftest.OtherPage(bankPay("ВОДОПОСТАЧАННЯ", "93,40", "88,40", "5,00"))))
+	d.pdfAndRead(t, "doc-1", pdftest.Build(pdftest.OtherPage(bankPay("ВОДОПОСТАЧАННЯ", "110,00", "100,00", "10,00"))))
 	if rows, _ := d.receipts.Templates(context.Background(), d.user(t).ID); len(rows) != 1 {
 		t.Fatalf("templates = %+v", rows)
 	}
 	// From here on the model answers nonsense: what is read is read in Go.
 	chat.layout = "no idea"
 	good := func() []pdftest.Cell {
-		return pdftest.OtherPage(bankPay("ВОДОПОСТАЧАННЯ", "93,40", "88,40", "5,00"))
+		return pdftest.OtherPage(bankPay("ВОДОПОСТАЧАННЯ", "110,00", "100,00", "10,00"))
 	}
 	without := func(text string) []pdftest.Cell {
 		return slices.DeleteFunc(good(), func(c pdftest.Cell) bool { return c.Text == text })
@@ -640,7 +720,7 @@ func TestPDFLayoutStrict(t *testing.T) {
 	for name, file := range map[string][]byte{
 		"a label missing":          pdftest.Build(without("Платник")),
 		"labels in another order":  pdftest.Build(swapped),
-		"a page of another layout": pdftest.Build(good(), pdftest.BankPage(bankPay("ГАЗ", "1,00", "1,00", "0,00"))),
+		"a page of another layout": pdftest.Build(good(), pdftest.SecondPage(bankPay("ГАЗ", "1,00", "1,00", "0,00"))),
 	} {
 		asked, used := chat.calls(), len(d.journaled(domain.EntryReceiptTemplateUsed))
 		card := d.pdfAndRead(t, "strict-"+name, file)
@@ -658,7 +738,7 @@ func TestPDFLayoutStrict(t *testing.T) {
 
 	// The layout itself, with values that are no payment.
 	for name, file := range map[string][]byte{
-		"the total is not the sum": pdftest.Build(pdftest.OtherPage(bankPay("ГАЗ", "90,00", "88,40", "5,00"))),
+		"the total is not the sum": pdftest.Build(pdftest.OtherPage(bankPay("ГАЗ", "105,00", "100,00", "10,00"))),
 		"two days":                 pdftest.Build(good(), pdftest.OtherPage(pdftest.Payment{Service: "ГАЗ", Total: "1,00", Amount: "1,00", Fee: "0,00", When: "06/03/2026 10:00"})),
 	} {
 		before := len(d.journaled(domain.EntryReceiptTemplateMissed))
@@ -674,28 +754,17 @@ func TestPDFLayoutStrict(t *testing.T) {
 	}
 }
 
-// TestPDFBuiltinMissed: a file with the built-in layout whose figures do
-// not add up is not read, and journaled.
-func TestPDFBuiltinMissed(t *testing.T) {
-	d := newDocBot(t)
-	card := d.pdfAndRead(t, "doc-1", pdftest.Build(pdftest.BankPage(bankPay("ГАЗ", "90,00", "88,40", "5,00"))))
-	missed := d.journaled(domain.EntryReceiptTemplateMissed)
-	if !strings.HasPrefix(card.text, "📄 Could not read a bill from this file.") || len(missed) != 1 || missed[0]["template"] != "Testbank" || missed[0]["builtin"] != true {
-		t.Errorf("card %q, missed %+v", card.text, missed)
-	}
-}
-
 // --- the utilities of services ---------------------------------------------------
 
 // TestPDFServiceAskedOnce: a service whose name says nothing is asked of a
 // model once, with its name alone; the answer is remembered.
 func TestPDFServiceAskedOnce(t *testing.T) {
-	d := newDocBot(t)
+	d := newKnowingBot(t)
 	chat := &docChat{services: `{"0": "heating"}`}
 	d.withModel(t, chat)
 	file := pdftest.Build(
-		pdftest.BankPage(bankPay("ПОСЛУГА ХХХ", "100,00", "100,00", "0,00")),
-		pdftest.BankPage(bankPay("ГАЗ ПОСТАЧ", "50,00", "50,00", "0,00")))
+		pdftest.OtherPage(bankPay("ПОСЛУГА ХХХ", "100,00", "100,00", "0,00")),
+		pdftest.OtherPage(bankPay("ГАЗ", "50,00", "50,00", "0,00")))
 	card := d.pdfAndRead(t, "doc-1", file)
 	if !strings.Contains(card.text, "• 🌡 Heating (ПОСЛУГА ХХХ): ₴100\n") {
 		t.Errorf("card =\n%s", card.text)
@@ -713,10 +782,10 @@ func TestPDFServiceAskedOnce(t *testing.T) {
 // the category set on the card is saved with the bill and remembered for
 // the next receipts, also against what a model says later.
 func TestPDFCategoryCorrected(t *testing.T) {
-	d := newDocBot(t)
+	d := newKnowingBot(t)
 	file := pdftest.Build(
-		pdftest.BankPage(bankPay("ПОСЛУГА ХХХ", "100,00", "100,00", "0,00")),
-		pdftest.BankPage(bankPay("ВИВІЗ СМІТТЯ", "50,00", "50,00", "0,00")))
+		pdftest.OtherPage(bankPay("ПОСЛУГА ХХХ", "100,00", "100,00", "0,00")),
+		pdftest.OtherPage(bankPay("ВИВIЗ СМIТТЯ", "50,00", "50,00", "0,00")))
 	card := d.pdfAndRead(t, "doc-1", file)
 	p := d.lastPhoto(t)
 	if !strings.Contains(card.text, "• 📦 Other (ПОСЛУГА ХХХ): ₴100\n") {
@@ -755,7 +824,7 @@ func TestPDFCategoryCorrected(t *testing.T) {
 	}
 
 	// One service: the categories come at once.
-	single := d.pdfAndRead(t, "doc-3", pdftest.Build(pdftest.BankPage(bankPay("ЩОСЬ НОВЕ", "10,00", "10,00", "0,00"))))
+	single := d.pdfAndRead(t, "doc-3", pdftest.Build(pdftest.OtherPage(bankPay("ЩОСЬ НОВЕ", "10,00", "10,00", "0,00"))))
 	q := d.lastPhoto(t)
 	d.press(t, single.messageID, photoData("cat", q.ID))
 	d.press(t, single.messageID, photoData("cs", q.ID, "0.water"))
@@ -770,8 +839,8 @@ func TestPDFCategoryCorrected(t *testing.T) {
 // learned, with their labels, and can forget one.
 func TestSettingsReceiptTemplates(t *testing.T) {
 	d := newDocBot(t)
-	d.withModel(t, &docChat{layout: otherLayout("93.4")})
-	file := pdftest.Build(pdftest.OtherPage(bankPay("ВОДОПОСТАЧАННЯ", "93,40", "88,40", "5,00")))
+	d.withModel(t, &docChat{layout: otherLayout("110")})
+	file := pdftest.Build(pdftest.OtherPage(bankPay("ВОДОПОСТАЧАННЯ", "110,00", "100,00", "10,00")))
 	d.pdfAndRead(t, "doc-1", file)
 	d.pdfAndRead(t, "doc-2", file)
 

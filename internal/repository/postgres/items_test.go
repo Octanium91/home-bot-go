@@ -20,17 +20,17 @@ func TestItemReminders(t *testing.T) {
 		return i
 	}
 	snooze := time.Date(2026, 12, 19, 17, 30, 0, 0, time.UTC)
-	cats := add(&domain.HomeItem{Text: "Cats", Date: day(12, 19), Time: 19 * 60, Repeat: domain.EveryDay, Until: day(12, 30),
-		Remind: true, Notes: "feed\nclean up", LastDone: day(12, 19), SnoozeUntil: snooze, SkipFrom: day(12, 23), SkipUntil: day(12, 24)})
+	plants := add(&domain.HomeItem{Text: "Plants", Date: day(12, 19), Time: 19 * 60, Repeat: domain.EveryDay, Until: day(12, 30),
+		Remind: true, Notes: "water\nair the rooms", LastDone: day(12, 19), SnoozeUntil: snooze, SkipFrom: day(12, 23), SkipUntil: day(12, 24)})
 	add(&domain.HomeItem{Text: "Gym", Date: day(12, 1), Time: 8 * 60, Repeat: domain.RepeatWeekdays, Remind: true})
 	add(&domain.HomeItem{Text: "Guests", Date: day(12, 20), Time: 18 * 60})
 	add(&domain.HomeItem{Text: "Old", Date: day(11, 1), Time: 9 * 60, Remind: true})
 
-	got, err := items.Get(ctx, home.ID, cats.ID)
+	got, err := items.Get(ctx, home.ID, plants.ID)
 	mustNoErr(t, "get", err)
-	if got.Repeat != domain.EveryDay || !got.Until.Equal(day(12, 30)) || !got.Remind || got.Notes != "feed\nclean up" ||
+	if got.Repeat != domain.EveryDay || !got.Until.Equal(day(12, 30)) || !got.Remind || got.Notes != "water\nair the rooms" ||
 		!got.LastDone.Equal(day(12, 19)) || !got.SnoozeUntil.Equal(snooze) || !got.SkipFrom.Equal(day(12, 23)) || !got.SkipUntil.Equal(day(12, 24)) {
-		t.Fatalf("cats = %+v", got)
+		t.Fatalf("plants = %+v", got)
 	}
 
 	names := func(l []*domain.HomeItem) string {
@@ -46,11 +46,11 @@ func TestItemReminders(t *testing.T) {
 		mustNoErr(t, "list", err)
 		return names(l)
 	}
-	// Sunday the 20th: the cats (19:00) after the guests (18:00); no gym.
-	if got := list(day(12, 20), day(12, 20)); got != "Guests,Cats" {
+	// Sunday the 20th: the plants (19:00) after the guests (18:00); no gym.
+	if got := list(day(12, 20), day(12, 20)); got != "Guests,Plants" {
 		t.Errorf("the 20th = %s", got)
 	}
-	if got := list(day(12, 21), day(12, 21)); got != "Gym,Cats" {
+	if got := list(day(12, 21), day(12, 21)); got != "Gym,Plants" {
 		t.Errorf("the 21st = %s", got)
 	}
 	if got := list(day(12, 31), time.Time{}); got != "Gym" {
@@ -59,7 +59,7 @@ func TestItemReminders(t *testing.T) {
 
 	rem, err := items.Reminding(ctx, day(12, 18))
 	mustNoErr(t, "reminding", err)
-	if names(rem) != "Cats,Gym" {
+	if names(rem) != "Plants,Gym" {
 		t.Errorf("reminding = %s", names(rem))
 	}
 

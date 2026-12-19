@@ -255,7 +255,7 @@ func TestListsPlanReminder(t *testing.T) {
 
 	tb.text(t, "/lists")
 	tb.press(t, tb.api.last().messageID, cbLists+"add:plan:own")
-	tb.text(t, "the neighbours' plants tomorrow 19:00")
+	tb.text(t, "Neighbours' plants tomorrow 19:00")
 	card := tb.expectLast(t, "✅ Added.")
 	var id string
 	for _, d := range card.inlineData() {
@@ -279,8 +279,8 @@ func TestListsPlanReminder(t *testing.T) {
 	tb.text(t, "31.12.2099")
 	tb.expectLast(t, " until 31.12")
 	tb.press(t, tb.api.last().messageID, cbLists+"n:"+id)
-	tb.text(t, "feed\nclean up\nwrite her a report")
-	card = tb.expectLast(t, "📝 Steps:\n• feed\n• clean up\n• write her a report")
+	tb.text(t, "water\nair the rooms\nsend a photo")
+	card = tb.expectLast(t, "📝 Steps:\n• water\n• air the rooms\n• send a photo")
 
 	tb.press(t, card.messageID, cbLists+"sk:"+id)
 	tb.expectLast(t, "⏸ Paused")

@@ -25,8 +25,8 @@ import (
 // file are one operation, of one day and one currency. Anything else is not
 // read at all (ErrValues): nothing is guessed.
 //
-// Builtin are the layouts the bot knows by itself; the others are learned
-// once from a model (learn.go) and kept per home.
+// No layout is built in: each one is learned once from a model (learn.go)
+// and kept per home.
 
 // Limits of a template.
 const (
@@ -46,6 +46,9 @@ var (
 	ErrValues = errors.New("pdfreceipt: the values do not make a payment")
 	// ErrTemplate: the template itself is not usable.
 	ErrTemplate = errors.New("pdfreceipt: invalid template")
+	// ErrNotUtility: the model that was to describe a layout says the page
+	// is no receipt of a payment for a utility.
+	ErrNotUtility = errors.New("pdfreceipt: not a utility payment receipt")
 )
 
 // Field tells where a value is: Offset pieces after the label Labels[Label].
@@ -73,34 +76,6 @@ type Template struct {
 	// receipt of one provider).
 	Service string `json:"service,omitempty"`
 }
-
-// privatBank is Testbank's "Квитанція електронна" (Testbank Online): the payer
-// and the recipient side by side, then the payment.
-var privatBank = Template{
-	Name: "Testbank",
-	Labels: []string{
-		"Квитанція електронна",
-		"Платник", "Отримувач",
-		"Банк-еквайр", "Код отримувача",
-		"АТ КБ Тестбанк",
-		"Термінал", "Код діяльності",
-		"ID платежу", "Рахунок отримувача",
-		"Унікальний номер платіжного інструмента", "Унікальний ідентифікатор отримувача",
-		"Платіж", "Загальна сума",
-		"Призначення платежу",
-		"Сума платежу",
-		"Сума комісії",
-		"Дата та час операції",
-	},
-	Total:   &Field{Label: 13, Offset: 1},
-	Purpose: &Field{Label: 14, Offset: 1},
-	Amount:  &Field{Label: 15, Offset: 1},
-	Fee:     &Field{Label: 16, Offset: 1},
-	Date:    &Field{Label: 17, Offset: 1},
-}
-
-// Builtin are the layouts the bot reads without having learned them.
-var Builtin = []*Template{&privatBank}
 
 // Check reports whether the template is usable (ErrTemplate otherwise).
 func (t *Template) Check() error {
@@ -308,17 +283,4 @@ func (t *Template) payment(lines []string, pos []int) (Payment, error) {
 	// The utility is told by the service alone: the payer's name is no hint.
 	p.Category, p.Known = CategoryOf(p.Service)
 	return p, nil
-}
-
-// ParseBuiltin reads the pages with the built-in template whose layout
-// they have. t is nil when they have none of those layouts; err is
-// ErrValues when they have one and still make no payments.
-func ParseBuiltin(pages []Page) (payments []Payment, t *Template, err error) {
-	for _, t := range Builtin {
-		if t.Match(pages) {
-			payments, err = t.Parse(pages)
-			return payments, t, err
-		}
-	}
-	return nil, nil, nil
 }

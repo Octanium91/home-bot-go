@@ -898,11 +898,11 @@ func TestPhotoMeterDoubted(t *testing.T) {
 	p := tb.lastPhoto(t)
 	tb.readPhotos()
 	card := tb.cardOf(t, progress)
-	if !strings.Contains(card.text, "far more than this meter uses (up to 2,000 m³). The decimal point may be lost: 8,427.924 m³?") {
+	if !strings.Contains(card.text, "far more than this meter uses (up to 2,000 m³). The decimal point may be lost: 1,234.567 m³?") {
 		t.Errorf("card =\n%s", card.text)
 	}
 	suggest := photoData("okv", p.ID, "1234.567")
-	if got := tb.buttonText(t, card, suggest); got != "✏️ It is 8,427.924 m³" || !card.hasButton(photoData("ok", p.ID)) {
+	if got := tb.buttonText(t, card, suggest); got != "✏️ It is 1,234.567 m³" || !card.hasButton(photoData("ok", p.ID)) {
 		t.Errorf("suggest button = %q, %v", got, card.inlineData())
 	}
 	tb.press(t, card.messageID, suggest)

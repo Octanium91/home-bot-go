@@ -27,19 +27,25 @@ import (
 // The bot reads the files itself, and a model is asked as little as can be:
 //
 //  1. the text is taken out of the file in Go (internal/pdfreceipt);
-//  2. a layout the bot knows is read in Go: the built-in ones, then those
-//     the home has learned. A layout is known by the exact set and order of
-//     its labels, and what is read is checked page by page; a file that
-//     fails the check is not read by that template at all;
-//  3. a layout nobody knows is described by a model once (the numbered
-//     pieces of its first page go out, never the file): the description
-//     becomes a template of the home when it reads that very file right,
-//     and every later file of the layout stops at step 2;
-//  4. the utility of a service is told by the home's own answers (a
+//  2. a layout the home has learned is read in Go (none is built in). A
+//     layout is known by the exact set and order of its labels, and what
+//     is read is checked page by page; a file that fails the check is not
+//     read by that template at all;
+//  3. any other file has to look like a payment receipt, which Go checks
+//     (pdfreceipt.LooksLikeReceipt: a date, an amount, words about
+//     paying): a brochure or a contract is told so at once, no model is
+//     asked and nothing is recorded;
+//  4. a layout nobody knows is described by a model once (the numbered
+//     pieces of its first page go out, never the file). The model also
+//     says whether the page is a receipt of a utility payment: when it is
+//     not, nothing is learned. The description becomes a template of the
+//     home when it reads that very file right, and every later file of
+//     the layout stops at step 2;
+//  5. the utility of a service is told by the home's own answers (a
 //     category set on a card is remembered), then by the words of its
 //     name; a model is asked about the names nobody knows, once each.
 //
-// Without a model set up (the photo readers of the home) steps 3 and 4 are
+// Without a model set up (the photo readers of the home) steps 4 and 5 are
 // left out: an unknown layout is not read, an unknown service is "other".
 
 const (
@@ -66,7 +72,8 @@ type document struct {
 	// layout they were read by.
 	payments []pdfreceipt.Payment
 	layout   string
-	// failures tell why nothing was read ("pdf:no_text", "gemini:invalid").
+	// failures tell why nothing was read ("pdf:no_text", "pdf:not_receipt",
+	// "gemini:invalid").
 	failures []string
 }
 
@@ -212,19 +219,10 @@ func pdfPages(data []byte) (pages []pdfreceipt.Page, failures []string) {
 	return nil, []string{readerPDF + ":invalid"}
 }
 
-// readLayout reads the pages of d by a layout the bot knows: a built-in
-// one, one the home has learned, or one a model describes now.
+// readLayout reads the pages of d by a layout the home has learned, or by
+// one a model describes now. A file with no layout of the home that does
+// not look like a payment receipt is not shown to a model at all.
 func (b *Bot) readLayout(ctx context.Context, user *domain.User, settings *domain.HomeSettings, know *receiptKnowledge, d *document) {
-	payments, builtin, err := pdfreceipt.ParseBuiltin(d.pages)
-	switch {
-	case builtin != nil && err == nil:
-		d.payments, d.layout = payments, builtin.Name
-		return
-	case builtin != nil:
-		b.journalTemplate(ctx, user.ID, domain.EntryReceiptTemplateMissed, map[string]any{
-			"photo_id": d.p.ID, "template": builtin.Name, "builtin": true, "reason": err.Error(),
-		})
-	}
 	for _, k := range know.templates {
 		if !k.tpl.Match(d.pages) {
 			continue
@@ -248,6 +246,10 @@ func (b *Bot) readLayout(ctx context.Context, user *domain.User, settings *domai
 		b.journalTemplate(ctx, user.ID, domain.EntryReceiptTemplateUsed, map[string]any{
 			"photo_id": d.p.ID, "template_id": k.row.ID, "template": k.row.Name, "pages": len(d.pages), "hits": k.row.Hits,
 		})
+		return
+	}
+	if !pdfreceipt.LooksLikeReceipt(d.pages) {
+		d.failures = []string{readerPDF + ":not_receipt"}
 		return
 	}
 	b.learnLayout(ctx, user, settings, know, d)
@@ -320,7 +322,8 @@ func (b *Bot) askModel(ctx context.Context, user *domain.User, p *domain.Photo, 
 
 // learnLayout has a model describe the layout of d, once: the description
 // is kept as a template of the home when it reads d right, and thrown away
-// otherwise (d then stays unread).
+// otherwise (d then stays unread). A file the model calls no receipt of a
+// utility payment teaches nothing and says so on its card.
 func (b *Bot) learnLayout(ctx context.Context, user *domain.User, settings *domain.HomeSettings, know *receiptKnowledge, d *document) {
 	d.failures = []string{readerPDF + ":unknown"}
 	chatters := b.documentModels(settings)
@@ -342,6 +345,14 @@ func (b *Bot) learnLayout(ctx context.Context, user *domain.User, settings *doma
 			continue
 		}
 		tpl, payments, err := learnedLayout(answer, d.pages)
+		if errors.Is(err, pdfreceipt.ErrNotUtility) {
+			b.log.Info("telegram: a file is no utility payment receipt", "photo", d.p.ID, "model", model.Name())
+			b.journalTemplate(ctx, user.ID, domain.EntryReceiptTemplateDiscarded, map[string]any{
+				"photo_id": d.p.ID, "model": name, "reason": "not a utility payment receipt",
+			})
+			d.failures = []string{readerPDF + ":not_utility"}
+			return
+		}
 		if err != nil {
 			b.log.Info("telegram: a receipt template was thrown away", "photo", d.p.ID, "model", model.Name(), "err", err)
 			b.journalTemplate(ctx, user.ID, domain.EntryReceiptTemplateDiscarded, map[string]any{
@@ -374,8 +385,8 @@ func (b *Bot) learnLayout(ctx context.Context, user *domain.User, settings *doma
 
 // learnedLayout makes a template out of a model's answer and tries it on
 // the very pages it was made for: it has to read every one of them, the
-// first to the amount the model read itself. The layouts the bot has built
-// in are not learned again.
+// first to the amount the model read itself. ErrNotUtility when the model
+// says the page is no receipt of a utility payment.
 func learnedLayout(answer string, pages []pdfreceipt.Page) (*pdfreceipt.Template, []pdfreceipt.Payment, error) {
 	draft, err := pdfreceipt.ParseDraft(answer)
 	if err != nil {
@@ -387,11 +398,6 @@ func learnedLayout(answer string, pages []pdfreceipt.Page) (*pdfreceipt.Template
 	}
 	if tpl.Name == "" {
 		tpl.Name = "PDF"
-	}
-	for _, builtin := range pdfreceipt.Builtin {
-		if builtin.Signature() == tpl.Signature() {
-			return nil, nil, errors.New("the layout is built in")
-		}
 	}
 	payments, err := tpl.Parse(pages)
 	if err != nil {

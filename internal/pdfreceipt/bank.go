@@ -13,8 +13,8 @@ import (
 // bank.go holds what reading a receipt needs whatever its layout: amounts
 // and dates as printed, the service a purpose names and its utility. The
 // bank names a service in its own shorthand, in capitals and with Latin
-// letters among the Cyrillic ones ("ВИВІЗ СМІТТЯ" with a Latin I), so
-// everything is compared folded (fold). The payer and the account of a
+// letters among the Cyrillic ones ("ВИВIЗ" with a Latin I), so everything
+// is compared folded (fold). The payer and the account of a
 // purpose are not kept.
 
 // maxServiceRunes caps the name of a service.
@@ -22,7 +22,7 @@ const maxServiceRunes = 60
 
 // Payment is one payment of a receipt.
 type Payment struct {
-	// Service is what was paid for, as printed ("ГАЗРОЗПОДІЛ"), without the
+	// Service is what was paid for, as printed ("ГАЗ"), without the
 	// account and the payer; Category its utility (CategoryOther when Known
 	// is false: the words of the service name none).
 	Service  string
@@ -46,7 +46,7 @@ var (
 	payerRe = regexp.MustCompile(`\s(?:від|от)\s`)
 )
 
-// moneyLine reads a line that holds an amount and nothing else ("7 250,75
+// moneyLine reads a line that holds an amount and nothing else ("1 250,50
 // UAH").
 func moneyLine(line string) (minor int64, currency string, ok bool) {
 	if hasLetterWord(line) {
@@ -55,7 +55,7 @@ func moneyLine(line string) (minor int64, currency string, ok bool) {
 	return parseMoney(line)
 }
 
-// parseMoney reads "7 250,75 UAH" at the start of s.
+// parseMoney reads "1 250,50 UAH" at the start of s.
 func parseMoney(s string) (minor int64, currency string, ok bool) {
 	m := moneyRe.FindStringSubmatch(s)
 	if m == nil {
@@ -83,7 +83,7 @@ func parseMoney(s string) (minor int64, currency string, ok bool) {
 	return minor, currency, true
 }
 
-// dateIn finds a printed date ("09/11/2026 10:15", "14.12.2026") in s.
+// dateIn finds a printed date ("05/03/2026 12:00", "20.01.2026") in s.
 func dateIn(s string) (time.Time, bool) {
 	m := dateRe.FindStringSubmatch(s)
 	if m == nil {
@@ -99,7 +99,7 @@ func dateIn(s string) (time.Time, bool) {
 }
 
 // hasLetterWord reports whether line holds a word of three letters or more
-// that is no currency: "100200 ГАЗ ..." is a purpose, "93,40 UAH" a value.
+// that is no currency: "000111 ГАЗ ..." is a purpose, "110,00 UAH" a value.
 func hasLetterWord(line string) bool {
 	for _, w := range strings.Fields(line) {
 		letters := 0
@@ -213,8 +213,8 @@ func cyrillicWord(w string) string {
 // --- services --------------------------------------------------------------------
 
 // serviceWords name the utilities in the purposes of payments, in the order
-// they are tried: "ВОДОВІДВЕДЕННЯ" (the subscription fee of the water supply)
-// is water before it is a fee. A word counts at the start of a word only
+// they are tried: the subscription fee of the water supply is water before
+// it is a fee. A word counts at the start of a word only
 // ("газ" is no part of "магазин").
 var serviceWords = []struct {
 	category domain.UtilityCategory
@@ -227,7 +227,7 @@ var serviceWords = []struct {
 	{domain.CategoryInternet, foldAll("інтернет", "интернет", "internet", "телеком", "telecom", "провайдер")},
 	{domain.CategoryOther, foldAll("вивіз", "вывоз", "сміт", "мусор", "тпв", "тбо", "побутов", "відход", "отход",
 		"утриман", "содержан", "квартплат", "осбб", "осмд", "ліфт", "лифт", "домофон", "прибудинк", "будинк", "управит",
-		"аб/пл", "або/пл", "абон", "комунал", "коммунал", "жкг", "жкх", "жек")},
+		"аб/пл", "абон", "комунал", "коммунал", "жкг", "жкх", "жек")},
 }
 
 // CategoryOf is the utility a purpose (a service name) is about; ok is

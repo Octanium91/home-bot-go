@@ -13,9 +13,11 @@ import (
 )
 
 // learn.go has a model describe a layout the bot does not know, once: the
-// model gets the pieces of the first page, numbered, and answers with
-// numbers only (which pieces are labels, which label a field belongs to and
-// which piece is its value). The bot makes the template out of that itself
+// model gets the pieces of the first page, numbered, and answers whether
+// the page is a receipt of a payment for a utility at all (Draft.Receipt;
+// nothing is learned from any other page) and, with numbers only, which
+// pieces are labels, which label a field belongs to and which piece is its
+// value. The bot makes the template out of that itself
 // (Draft.Template) and keeps it only when it then reads the very file right
 // (Template.Parse, and the amount the model read from the page as a check).
 // From then on the layout is read without a model.
@@ -31,6 +33,7 @@ const LearnSystem = `You describe the layout of a payment receipt so that a prog
 You get the text of one page of a PDF receipt as numbered pieces, in the order the page places them (top to bottom, left to right). A piece is either a LABEL (text that is the same on every receipt of this kind: a field caption, a header, the name of the bank or provider that issues it) or a VALUE (text that changes from receipt to receipt: names, numbers, amounts, dates, the purpose of the payment).
 Answer with a single JSON object and nothing else:
 {
+  "receipt": true when the page is a receipt of a payment made for a home utility or service (gas, electricity, water, sewerage, heating, waste, internet, TV, phone, rent, building maintenance and the like), false for anything else (a brochure, an advertisement, a contract, a ticket, a shop receipt, a bill not paid yet, a bank statement); when false, every other field may be null,
   "issuer": short name of the bank or provider that issued the receipt,
   "labels": [numbers of ALL the label pieces, ascending],
   "date": {"label": number of the caption of the payment date, "value": number of the piece that holds the date},
@@ -64,6 +67,9 @@ func LearnText(page Page) string {
 // Draft is the model's description of a layout: numbers of the pieces of
 // the page it was shown.
 type Draft struct {
+	// Receipt: the page is a receipt of a payment for a utility (nil: the
+	// model did not say).
+	Receipt *bool       `json:"receipt"`
 	Issuer  string      `json:"issuer"`
 	Labels  []int       `json:"labels"`
 	Date    *DraftField `json:"date"`
@@ -106,9 +112,17 @@ func jsonObject(s string) (string, bool) {
 
 // Template makes the template the draft describes for page, the page the
 // model was shown. It is checked (Template.Check) but not yet tried.
+// ErrNotUtility when the model says the page is no receipt of a utility
+// payment: there is no layout to learn then.
 func (d *Draft) Template(page Page) (*Template, error) {
 	bad := func(format string, args ...any) (*Template, error) {
 		return nil, fmt.Errorf("%w: %s", ErrTemplate, fmt.Sprintf(format, args...))
+	}
+	switch {
+	case d.Receipt == nil:
+		return bad("no answer whether it is a utility receipt")
+	case !*d.Receipt:
+		return nil, ErrNotUtility
 	}
 	n := min(len(page.Lines), maxLearnLines)
 	isLabel := make(map[int]bool, len(d.Labels))

@@ -217,6 +217,8 @@
   "finance.pdf_fail.too_long": "It has too many pages (60 at most).",
   "finance.pdf_fail.timeout": "It took too long to read.",
   "finance.pdf_fail.unknown": "I do not know receipts of this kind yet.",
+  "finance.pdf_fail.not_receipt": "It does not look like a payment receipt: I read only receipts of utility payments.",
+  "finance.pdf_fail.not_utility": "It is not a receipt of a utility payment (gas, electricity, water, internet and the like): I read only those.",
   "finance.pdf_fail.too_large": "The file is too large (10 MB at most).",
   "finance.pdf_fail.download": "The file could not be downloaded.",
   "finance.pdf_manual_hint": "Record the bill with /pay.",

@@ -758,7 +758,7 @@ for every use of a model in the bot (the assistant computes in SQL and Go,
    `ToUnicode` maps give the Cyrillic): the pieces of text of a page, top
    to bottom and left to right. A scan (no text), a damaged or protected
    file, more than 60 pages: the file is not read, and says why.
-2. **A known layout is read in Go** (`pdfreceipt.Template`). A template is
+2. **A layout the home has learned is read in Go** (`pdfreceipt.Template`). A template is
    data, never code: the labels of the layout (the pieces that are the same
    on every receipt of the kind: field captions, headers, the issuer), in
    the order of the page, and for each field (date, total, amount,
@@ -771,24 +771,39 @@ for every use of a model in the bot (the assistant computes in SQL and Go,
    that is the amount plus the commission, a purpose, and one day and one
    currency for all the pages. A file that has the layout and fails the
    check is not read by that template (journal `receipt_template_missed`).
-   `pdfreceipt.Builtin` has the layouts the bot knows by itself (Testbank's
-   "Квитанція електронна"); the others are the home's own
-   (`receipt_templates`).
-3. **An unknown layout is described by a model once** (`learn.go`), when
+   No layout is built in: the bot ships no bank's receipt, every template
+   is the home's own (`receipt_templates`), learned at step 4. The examples
+   of the code and its tests are invented (a "Testbank"), never a real
+   document.
+3. **Any other file has to look like a payment receipt**, which Go checks
+   before a model is asked or anything is recorded
+   (`pdfreceipt.LooksLikeReceipt`): its first page prints a date that
+   exists, an amount of money (with its cents or its currency) and a word
+   about paying, in Ukrainian, Russian or English (amount, paid, payment,
+   receipt, commission and the like; no bank is named). A brochure, a
+   contract or a ticket fails and is told so at once ("It does not look
+   like a payment receipt…", `pdf:not_receipt`): no model, no bill, the
+   copy of the file dropped as for any file that was not read.
+4. **An unknown layout is described by a model once** (`learn.go`), when
    the home has a photo reader set up (the readers' models, in their order,
    behind `llm.Chatter`): the model gets the numbered pieces of the first
-   page only (never the file, never the other pages) and answers with
-   numbers: which pieces are labels, which label and which piece each
-   field is, and the total it read. Go makes the template out of that and
-   keeps it only when it reads that very file right, every page of it, the
-   first to the total the model read (`receipt_template_learned`; anything
-   else is thrown away, `receipt_template_discarded`, and the file stays
-   unread). Every later file of the layout is read at step 2, with no
-   model (`receipt_template_used`, `hits`). An issuer that changes its
+   page only (never the file, never the other pages) and answers whether
+   the page is a receipt of a payment for a home utility or service (gas,
+   electricity, water, heating, waste, internet, rent…) and, with numbers,
+   which pieces are labels, which label and which piece each field is, and
+   the total it read. A page the model calls no such receipt teaches
+   nothing: the card says it is not a receipt of a utility payment
+   (`pdf:not_utility`) and the journal keeps `receipt_template_discarded`
+   with the reason "not a utility payment receipt". Otherwise Go makes the
+   template out of the answer and keeps it only when it reads that very
+   file right, every page of it, the first to the total the model read
+   (`receipt_template_learned`; anything else is thrown away,
+   `receipt_template_discarded`, and the file stays unread). Every later
+   file of the layout is read at step 2, with no model (`receipt_template_used`, `hits`). An issuer that changes its
    layout has a new signature: the new layout is learned, the old template
    stays until the owner forgets it (`/settings` → 📷 → 📄, with the labels
    of each layout; `receipt_template_deleted`).
-4. **The utility of a service** is what the home said (the 🏷 button of the
+5. **The utility of a service** is what the home said (the 🏷 button of the
    card sets the category of a service and remembers it,
    `receipt_services`), else what the words of its name say
    (`pdfreceipt.CategoryOf`: the bank's shorthand in capitals, with Latin
@@ -797,8 +812,10 @@ for every use of a model in the bot (the assistant computes in SQL and Go,
    remembered, and a person's answer is never replaced); without a model it
    is "other" until somebody corrects it.
 
-Without a reader set up, steps 3 and 4 ask nobody: an unknown layout is not
+Without a reader set up, steps 4 and 5 ask nobody: an unknown layout is not
 read ("Record the bill with /pay"), an unknown service is "other". The
+first receipt of a bank therefore asks a model once; nothing is read until
+a layout has been learned. The
 questions to a model are logged with the assistant's (`assistant_requests`,
 "[receipt] layout" / "[receipt] services", with their tokens).
 
@@ -997,7 +1014,7 @@ repository is a no-op, a failure is logged).
 | `reminder` | `utilities_skipped` | telegram (reminders.go: "Not this month" on the utilities reminder, §5) | `period`, `by` |
 | `reminder` | `plan_done`, `plan_snoozed` | service (`Items.Done`, `Items.Snooze`: ✅ and ⏰ on a plan's reminder, or the assistant) | `item_id`, `text`, `day` / `until`, `by` |
 | `finance` | `rent_paid`, `bill_added`, `payment_changed`, `payment_deleted`, `meter_reading`, `meters_submitted` | services Rent, Bills, Meters | amounts in minor units, currency, period, meter, value, source (`ocr`: confirmed as read from a photo, `manual`: typed); a payment corrected on its card: `payment_id` and the `from` / `to` of what changed (`period`, `paid_at`, `note`); a payment deleted (an undo, a report): its `kind`, `category`, `amount`, `currency`, `period` |
-| `finance` | `receipt_template_learned`, `receipt_template_used`, `receipt_template_discarded`, `receipt_template_missed`, `receipt_template_deleted` | telegram (`documents.go`, `settings_receipts.go`; §6.1) | `photo_id`, `template_id`, `template` (its name), `model`, `labels` (how many), `pages`, `hits`, `builtin`, the `reason` a description was thrown away or a file was not read, `by` who forgot a layout |
+| `finance` | `receipt_template_learned`, `receipt_template_used`, `receipt_template_discarded`, `receipt_template_missed`, `receipt_template_deleted` | telegram (`documents.go`, `settings_receipts.go`; §6.1) | `photo_id`, `template_id`, `template` (its name), `model`, `labels` (how many), `pages`, `hits`, the `reason` a description was thrown away or a file was not read, `by` who forgot a layout |
 | `finance` | `photo_read` (every read of a photo, an album or a PDF file, failed ones included; `reader` `pdf` and `model` the layout for a file the bot read itself), `photo_deleted` | service Photos | `photo_id`, `purpose`, `kind`, `period`, `reader`, `model`, `meter`, `value`, a receipt's `amount`, `currency`, `items` and `photos` (of an album), `failures` (`reader:reason`), `seconds`; `status` of a deleted photo |
 | `settings` | `rent_enabled`, `rent_disabled`, `meters_changed` | service Home (`SaveSettings`) | the rent `amount`, `currency`, `day`; the `meters` of the home |
 | `device` | `inverter_added`, `inverter_removed`, `inverter_enabled`, `inverter_disabled`, `inverter_moved` | service Inverters | name, address, protocol, rated power; `from` / `to` of a moved one |
@@ -1517,7 +1534,7 @@ memory).
 
 **Reminders.** A plan with a time can remind (🔔 on its card, `remind`):
 the scheduler checks every minute (`scheduler/plans.go`, apart from the
-15-minute pass) and sends "🔔 19:00 · the neighbours' plants", its steps (📝, one per
+15-minute pass) and sends "🔔 19:00 · Neighbours' plants", its steps (📝, one per
 line) and, for a repeating plan with a last day, how many days are left
 ("🏁 Today is the last day" on it), to the plan's owner, or to whoever
 added a plan of the home. Buttons: ✅ Done (`plan:done:<id>:<date>`, that
@@ -1550,8 +1567,8 @@ one tomorrow's (`domain.EveningParts`); the tip sees the plans.
 steps and today's state), `add_plan` (the text, the date `YYYY-MM-DD` and
 the time `HH:MM` the model works out from the dates of the prompt; the
 steps `notes`, `repeat` or `days`, `until`, `remind`: "remind me every
-evening until 30 December to go to the neighbours' plants: feed, clean up, write her
-a report" is one personal plan from today, daily at 19:00 (the evening's
+evening until 30 December to water the neighbours' plants: water, air the
+rooms, send a photo" is one personal plan from today, daily at 19:00 (the evening's
 default, said in the answer), until 30.12, with three steps),
 `add_shopping`, `update_item` (the text, the day, no day; a time alone
 keeps the day; the same fields of a plan, `no_until`, a pause

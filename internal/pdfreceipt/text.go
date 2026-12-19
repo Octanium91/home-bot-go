@@ -1,9 +1,9 @@
 // Package pdfreceipt reads bills that arrive as PDF files with a text layer:
-// Text extracts the text of every page (pure Go, no OCR), ParseBank turns
-// the payment receipts of a bank (one payment per page: Testbank's
-// "Квитанція електронна") into payments with their service, amount and
-// commission. Anything else is left to the caller (the text can be handed
-// to a model, internal/ocr).
+// Text extracts the text of every page (pure Go, no OCR), LooksLikeReceipt
+// tells a payment receipt from any other file, a Template turns the payment
+// receipts of a bank (one payment per page) into payments with their
+// service, amount and commission. No layout is built in: a model describes
+// one once (learn.go) and the home keeps it.
 package pdfreceipt
 
 import (

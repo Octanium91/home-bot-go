@@ -246,13 +246,13 @@ func TestReadingDoubt(t *testing.T) {
 	if d == nil || d.Suggest != 1234.567 || d.Months != 1 || d.Limit != 2000 {
 		t.Fatalf("1234567 = %+v", d)
 	}
-	for _, v := range []float64{1234.567, 9600, 1150.5} {
+	for _, v := range []float64{1234.567, 2500, 1150.5} {
 		if d := readingDoubt(domain.MeterGas, month(time.November), v, gas); d != nil {
 			t.Errorf("%v doubted: %+v", v, d)
 		}
 	}
 	// Lower readings are asked about apart; nothing before, nothing to say.
-	if readingDoubt(domain.MeterGas, month(time.November), 7000, gas) != nil || readingDoubt(domain.MeterGas, month(time.September), 1e7, gas) != nil {
+	if readingDoubt(domain.MeterGas, month(time.November), 900, gas) != nil || readingDoubt(domain.MeterGas, month(time.September), 1e7, gas) != nil {
 		t.Error("doubted without a reason")
 	}
 	// A meter that used much gets a larger limit: five times its most;

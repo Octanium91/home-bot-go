@@ -150,8 +150,8 @@ func TestListToolsReminder(t *testing.T) {
 	f.a.repos.Items = mem
 	f.a.SetLists(service.NewItems(f.a.repos))
 	m := &scripted{replies: []llm.Message{
-		call("add_plan", map[string]any{"text": "the neighbours' plants", "repeat": "daily", "time": "19:00", "until": "2026-11-30",
-			"remind": true, "notes": "feed\nclean up\nwrite her a report", "personal": true}),
+		call("add_plan", map[string]any{"text": "Neighbours' plants", "repeat": "daily", "time": "19:00", "until": "2026-11-30",
+			"remind": true, "notes": "water\nair the rooms\nsend a photo", "personal": true}),
 		{ToolCalls: []llm.ToolCall{
 			{Name: "update_item", Args: map[string]any{"id": 1.0, "time": "20:00"}},
 			{Name: "update_item", Args: map[string]any{"id": 1.0, "until": "2026-11-28", "skip_until": "2026-11-14"}},
@@ -164,21 +164,21 @@ func TestListToolsReminder(t *testing.T) {
 		}},
 		{Content: "Done."},
 	}}
-	r := f.ask(m, f.home, "remind me every evening until 30 November to go to the neighbours' plants: feed, clean up, write her a report")
+	r := f.ask(m, f.home, "remind me every evening until 30 November to water the neighbours' plants: water, air the rooms, send a photo")
 	if r.Status != StatusOK {
 		t.Fatalf("status %s: %+v", r.Status, r.Err)
 	}
 	if !strings.Contains(m.sent[0][0].Content, "\"Remind me\" means a plan with remind") {
 		t.Error("the prompt has no rule of the reminders")
 	}
-	if s := r.Steps[0].Result; !strings.Contains(s, "| 1 | the neighbours' plants | 2026-11-13 Fri 19:00 | personal |  | daily | 2026-11-30 | yes | feed; clean up; write her a report |") {
+	if s := r.Steps[0].Result; !strings.Contains(s, "| 1 | Neighbours' plants | 2026-11-13 Fri 19:00 | personal |  | daily | 2026-11-30 | yes | water; air the rooms; send a photo |") {
 		t.Errorf("add_plan = %s", s)
 	}
-	cats := mem.items[1]
-	if cats.Time != 20*60 || !cats.Date.Equal(dayUTC(13)) || !cats.Until.Equal(dayUTC(28)) || !cats.Remind ||
-		cats.Repeat != domain.EveryDay || !cats.SkipFrom.Equal(dayUTC(13)) || !cats.SkipUntil.Equal(dayUTC(14)) ||
-		!cats.LastDone.Equal(dayUTC(13)) || len(cats.Steps()) != 3 || cats.Shared() {
-		t.Errorf("cats = %+v", cats)
+	plants := mem.items[1]
+	if plants.Time != 20*60 || !plants.Date.Equal(dayUTC(13)) || !plants.Until.Equal(dayUTC(28)) || !plants.Remind ||
+		plants.Repeat != domain.EveryDay || !plants.SkipFrom.Equal(dayUTC(13)) || !plants.SkipUntil.Equal(dayUTC(14)) ||
+		!plants.LastDone.Equal(dayUTC(13)) || len(plants.Steps()) != 3 || plants.Shared() {
+		t.Errorf("plants = %+v", plants)
 	}
 	if s := r.Steps[4].Result; !strings.Contains(s, "remind needs a time") {
 		t.Errorf("a reminder without a time = %s", s)

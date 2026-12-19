@@ -49,7 +49,7 @@ func TestItemPlan(t *testing.T) {
 	today := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
 	reason := func(err error) string { return ValidationReason(err) }
 
-	i, err := s.Plan(ctx, home, home, "the neighbours' plants", true)
+	i, err := s.Plan(ctx, home, home, "Neighbours' plants", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestItemPlan(t *testing.T) {
 	if i, err = s.SetWhen(ctx, home, home, i.ID, "19:00"); err != nil || i.Time != 19*60 {
 		t.Fatalf("the time = %+v, %v", i, err)
 	}
-	steps := "feed\nclean up"
+	steps := "water\nair the rooms"
 	if i, err = s.SetPlan(ctx, home, home, i.ID, ItemPlan{Remind: &on, Notes: &steps}); err != nil || !i.Remind || len(i.Steps()) != 2 {
 		t.Fatalf("remind = %+v, %v", i, err)
 	}
@@ -97,7 +97,7 @@ func TestItemPlan(t *testing.T) {
 	}
 	got := j.recorded()
 	if len(got) != 3 || got[0].Type != domain.EntryPlanDone || got[1].Type != domain.EntryPlanSnoozed ||
-		got[0].Category != domain.JournalReminder || got[0].Details["day"] != "2026-12-19" || got[1].Details["text"] != "the neighbours' plants" {
+		got[0].Category != domain.JournalReminder || got[0].Details["day"] != "2026-12-19" || got[1].Details["text"] != "Neighbours' plants" {
 		t.Errorf("journal = %+v", got)
 	}
 

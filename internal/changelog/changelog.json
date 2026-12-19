@@ -1,5 +1,23 @@
 [
   {
+    "id": 43,
+    "date": "2026-12-19",
+    "lines": {
+      "en": [
+        "📄 A PDF that is not a payment receipt (a brochure, a contract, a ticket) is no longer read as a bill: the bot says at once that it reads only receipts of utility payments, asks no AI and records nothing.",
+        "🧠 No bank's receipt layout is built in any more: every layout is learned once. The first PDF receipt of a bank asks the AI one time (the AI also says whether it is a receipt of a utility payment at all); the next ones the bot reads itself."
+      ],
+      "uk": [
+        "📄 PDF, який не є квитанцією про оплату (брошура, договір, квиток), бот більше не читає як рахунок: одразу каже, що читає лише квитанції про оплату комунальних послуг, не питає ШІ й нічого не записує.",
+        "🧠 Вбудованих виглядів квитанцій банків більше немає: кожен вигляд бот вивчає один раз. Перша PDF-квитанція банку один раз питає ШІ (він також каже, чи це взагалі квитанція про оплату комунальних послуг); наступні бот читає сам."
+      ],
+      "ru": [
+        "📄 PDF, который не является квитанцией об оплате (брошюра, договор, билет), бот больше не читает как счёт: сразу говорит, что читает только квитанции об оплате коммунальных услуг, не спрашивает ИИ и ничего не записывает.",
+        "🧠 Встроенных видов квитанций банков больше нет: каждый вид бот изучает один раз. Первая PDF-квитанция банка один раз спрашивает ИИ (он также говорит, квитанция ли это об оплате коммунальных услуг вообще); следующие бот читает сам."
+      ]
+    }
+  },
+  {
     "id": 42,
     "date": "2026-12-19",
     "lines": {
@@ -58,21 +76,21 @@
     "date": "2026-12-19",
     "lines": {
       "en": [
-        "📄 The bot reads PDF payment receipts: send the file from your bank (Testbank's electronic receipt works out of the box) and get a bill to check, with every service, its amount and the bank commission, the total, the day of the payment and the month it is for. Several PDFs sent together become one bill.",
+        "📄 The bot reads PDF payment receipts: send the file from your bank (the layout of any bank's receipt is learned once) and get a bill to check, with every service, its amount and the bank commission, the total, the day of the payment and the month it is for. Several PDFs sent together become one bill.",
         "🧠 A receipt of a kind the bot does not know is described by the AI once; after that the bot reads such receipts itself, without the AI. A layout is recognised only by all of its labels in the same order, and every reading is checked (the total is the amount plus the commission). The learned layouts are in ⚙️ Settings → More → 📷 Photos → 📄 PDF receipt layouts.",
         "🗂 A service in the wrong category? Set it on the card with the Categories button: the bot remembers it for the next receipts.",
         "🤔 The card of a receipt says when such a bill is recorded already.",
         "🔧 New library: github.com/ledongthuc/pdf (reads the text of PDF files, pure Go)."
       ],
       "uk": [
-        "📄 Бот читає PDF-квитанції про оплату: надішліть файл із банку (електронна квитанція Тестбанку працює одразу) — і отримаєте рахунок на перевірку: кожна послуга, її сума й комісія банку, загальна сума, день оплати й місяць, за який сплачено. Кілька PDF, надісланих разом, стають одним рахунком.",
+        "📄 Бот читає PDF-квитанції про оплату: надішліть файл із банку (вигляд квитанції будь-якого банку бот вивчає один раз) — і отримаєте рахунок на перевірку: кожна послуга, її сума й комісія банку, загальна сума, день оплати й місяць, за який сплачено. Кілька PDF, надісланих разом, стають одним рахунком.",
         "🧠 Квитанцію незнайомого вигляду ШІ описує один раз; далі бот читає такі квитанції сам, без ШІ. Вигляд упізнається лише за всіма підписами в тому самому порядку, а кожне читання перевіряється (загальна сума — це сума платежу плюс комісія). Вивчені вигляди — у ⚙️ Налаштування → Додатково → 📷 Фото → 📄 Вигляди PDF-квитанцій.",
         "🗂 Послуга не в тій категорії? Виправте в картці кнопкою «Категорії»: бот запам'ятає це для наступних квитанцій.",
         "🤔 Картка квитанції каже, якщо такий рахунок уже записано.",
         "🔧 Нова бібліотека: github.com/ledongthuc/pdf (читає текст PDF-файлів, чистий Go)."
       ],
       "ru": [
-        "📄 Бот читает PDF-квитанции об оплате: пришлите файл из банка (электронная квитанция Тестбанка работает сразу) — и получите счёт на проверку: каждая услуга, её сумма и комиссия банка, общая сумма, день оплаты и месяц, за который оплачено. Несколько PDF, присланных вместе, становятся одним счётом.",
+        "📄 Бот читает PDF-квитанции об оплате: пришлите файл из банка (вид квитанции любого банка бот изучает один раз) — и получите счёт на проверку: каждая услуга, её сумма и комиссия банка, общая сумма, день оплаты и месяц, за который оплачено. Несколько PDF, присланных вместе, становятся одним счётом.",
         "🧠 Квитанцию незнакомого вида ИИ описывает один раз; дальше бот читает такие квитанции сам, без ИИ. Вид узнаётся только по всем подписям в том же порядке, а каждое чтение проверяется (общая сумма — это сумма платежа плюс комиссия). Изученные виды — в ⚙️ Настройки → Дополнительно → 📷 Фото → 📄 Виды PDF-квитанций.",
         "🗂 Услуга не в той категории? Исправьте в карточке кнопкой «Категории»: бот запомнит это для следующих квитанций.",
         "🤔 Карточка квитанции говорит, если такой счёт уже записан.",
@@ -85,7 +103,7 @@
     "date": "2026-12-19",
     "lines": {
       "en": [
-        "🔢 A meter reading far above what the meter uses is questioned, from a photo or typed: a photo of 01234,567 m³ read as 8,427,924 now shows ⚠️ and a ✏️ It is 8,427.924 m³ button that saves the right number."
+        "🔢 A meter reading far above what the meter uses is questioned, from a photo or typed: a photo of 01234,567 m³ read as 1,234,567 now shows ⚠️ and a ✏️ It is 1,234.567 m³ button that saves the right number."
       ],
       "uk": [
         "🔢 Показник, набагато більший за звичне споживання лічильника, бот перепитує — з фото чи введений вручну: фото 01234,567 м³, прочитане як 1 234 567, тепер показує ⚠️ і кнопку ✏️ Це 1 234,567 м³, що зберігає правильне число."
@@ -121,13 +139,13 @@
     "date": "2026-12-19",
     "lines": {
       "en": [
-        "🔔 Plans remind you now. Tell the assistant: \"remind me every evening until 30 December to go to the neighbours' plants: feed, clean up, write her a report\", and at 19:00 every day the bot sends the plan with its steps, how many days are left, and ✅ Done, ⏰ +30 min / +1 h, ✏️ Change. Change it by words (\"move the cats to 20:00\", \"the neighbours come back on the 28th\", \"skip tomorrow\") or on its card in 📝 Lists: 🔔 Remind, 🔁 Repeat, 📅 Until when, ⏸ Not tomorrow, 📝 Steps."
+        "🔔 Plans remind you now. Tell the assistant: \"remind me every evening until 30 December to water the neighbours' plants: water, air the rooms, send a photo\", and at 19:00 every day the bot sends the plan with its steps, how many days are left, and ✅ Done, ⏰ +30 min / +1 h, ✏️ Change. Change it by words (\"move the plants to 20:00\", \"the neighbours come back on the 28th\", \"skip tomorrow\") or on its card in 📝 Lists: 🔔 Remind, 🔁 Repeat, 📅 Until when, ⏸ Not tomorrow, 📝 Steps."
       ],
       "uk": [
-        "🔔 Плани тепер нагадують. Скажіть асистентові: «нагадуй мені щовечора до 30 грудня заїхати до квітів сусідів: погодувати, прибрати, написати їй звіт», і щодня о 19:00 бот надішле план із кроками, скільки днів лишилося, і кнопки ✅ Зроблено, ⏰ +30 хв / +1 год, ✏️ Змінити. Змінюйте словами («перенеси квіти на 20:00», «сусіди повертаються 28-го», «пропусти завтра») або в картці плану в 📝 Списках: 🔔 Нагадувати, 🔁 Повтор, 📅 До коли, ⏸ Не завтра, 📝 Кроки."
+        "🔔 Плани тепер нагадують. Скажіть асистентові: «нагадуй мені щовечора до 30 грудня полити квіти в сусідів: полити, провітрити кімнати, надіслати фото», і щодня о 19:00 бот надішле план із кроками, скільки днів лишилося, і кнопки ✅ Зроблено, ⏰ +30 хв / +1 год, ✏️ Змінити. Змінюйте словами («перенеси квіти на 20:00», «сусіди повертаються 28-го», «пропусти завтра») або в картці плану в 📝 Списках: 🔔 Нагадувати, 🔁 Повтор, 📅 До коли, ⏸ Не завтра, 📝 Кроки."
       ],
       "ru": [
-        "🔔 Планы теперь напоминают. Скажите ассистенту: «напоминай мне каждый вечер до 30 декабря заехать к цветам соседей: покормить, убрать, написать ей отчёт», и каждый день в 19:00 бот пришлёт план с шагами, сколько дней осталось, и кнопки ✅ Сделано, ⏰ +30 мин / +1 ч, ✏️ Изменить. Меняйте словами («перенеси цветы на 20:00», «соседи возвращаются 28-го», «пропусти завтра») или в карточке плана в 📝 Списках: 🔔 Напоминать, 🔁 Повтор, 📅 До когда, ⏸ Не завтра, 📝 Шаги."
+        "🔔 Планы теперь напоминают. Скажите ассистенту: «напоминай мне каждый вечер до 30 декабря полить цветы у соседей: полить, проветрить комнаты, прислать фото», и каждый день в 19:00 бот пришлёт план с шагами, сколько дней осталось, и кнопки ✅ Сделано, ⏰ +30 мин / +1 ч, ✏️ Изменить. Меняйте словами («перенеси цветы на 20:00», «соседи возвращаются 28-го», «пропусти завтра») или в карточке плана в 📝 Списках: 🔔 Напоминать, 🔁 Повтор, 📅 До когда, ⏸ Не завтра, 📝 Шаги."
       ]
     }
   },

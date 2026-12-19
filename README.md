@@ -226,14 +226,18 @@ tomorrow, or over 13 months old, is not trusted: the bill is put down
 as paid today and the card says what was printed.
 
 **PDF receipts** from the bank (sent as files, one or several at once) need
-no reader at all: the bot takes the text out of the file and reads a layout
-it knows by itself (Testbank's electronic receipt is built in). Each page
+no reader once the bot knows their layout: it takes the text out of the
+file and reads it by itself. No bank's layout is built in; each one is
+learned once, from the first receipt of that bank. Each page
 is a service with its amount and the bank commission; the card shows them
 with the total, the day of the payment and the month before it, says when
 such a bill is recorded already, and saves it as one bill or one per
 service. A layout the bot does not know is described by the AI once (the
 text of the first page goes to the reader you set up, never the file);
-after that the bot reads such receipts itself. A layout is recognised only
+after that the bot reads such receipts itself. A PDF that is not a payment
+receipt (a brochure, a contract) is not read as a bill: the bot checks the
+text itself before asking anybody, and the AI that describes a new layout
+also says whether it is a receipt of a utility payment at all. A layout is recognised only
 by all of its labels in the same order and every reading is checked, so a
 changed receipt is never half-read. A service in the wrong category is put
 right on the card and remembered. The learned layouts are listed in
