@@ -1,5 +1,20 @@
 [
   {
+    "id": 44,
+    "date": "2026-12-19",
+    "lines": {
+      "en": [
+        "🔧 Under the hood: the image is built with Go 1.27.5; the network and text libraries golang.org/x/net 0.65 and golang.org/x/text 0.45."
+      ],
+      "uk": [
+        "🔧 Під капотом: образ збирається з Go 1.27.5; мережева й текстова бібліотеки golang.org/x/net 0.65 і golang.org/x/text 0.45."
+      ],
+      "ru": [
+        "🔧 Под капотом: образ собирается с Go 1.27.5; сетевая и текстовая библиотеки golang.org/x/net 0.65 и golang.org/x/text 0.45."
+      ]
+    }
+  },
+  {
     "id": 43,
     "date": "2026-12-19",
     "lines": {
