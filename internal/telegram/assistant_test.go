@@ -67,15 +67,20 @@ func (f *fakeChat) Chat(_ context.Context, msgs []llm.Message, tools []llm.Tool,
 // fakeChats hands out the fake models and remembers the key and model asked.
 type fakeChats struct {
 	gemini, ollama *fakeChat
+	mu             sync.Mutex // digests at the same minute ask at once
 	asked          []string
 }
 
 func (f *fakeChats) OllamaChat(url, model string) llm.Chatter {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.asked = append(f.asked, "ollama "+url+" "+model)
 	return f.ollama
 }
 
 func (f *fakeChats) GeminiChat(key, model string) llm.Chatter {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.asked = append(f.asked, "gemini "+key+" "+model)
 	return f.gemini
 }
