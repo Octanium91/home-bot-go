@@ -13,7 +13,7 @@ func TestSettingsHistoryMonths(t *testing.T) {
 	onboardWithoutInverter(t, tb)
 
 	tb.text(t, "/settings")
-	tb.press(t, tb.api.last().messageID, cbSet+"more")
+	tb.press(t, tb.api.last().messageID, cbSet+"home")
 	menu := tb.api.last()
 	if got := tb.buttonText(t, menu, cbSet+"history"); got != "🗂 Event history: 3 months" {
 		t.Fatalf("history button = %q (%v)", got, menu.inlineData())

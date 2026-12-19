@@ -15,15 +15,28 @@ import (
 	"github.com/Octanium91/home-bot-go/internal/service"
 )
 
-// settings.go implements /settings: an inline menu ("set:" callbacks) whose
-// buttons show what they set; their leaves open a picker (language, time
-// zone, hour, currency), toggle a meter of the home or start a one-value
-// textInput dialogue (settings_* states), and come back to where they were
-// opened from. What is set once lives in 🧰 More (the address, the
-// utilities line, photo recognition, the history, the bot itself, the
-// reset). Inverter settings live in inverters.go ("inv:" callbacks); the
-// photo readers in settings_ocr.go ("set:ocr"); what each person sets for
-// themselves in settings_me.go ("me:").
+// settings.go implements /settings: an inline menu ("set:" callbacks). Its
+// first screen has what is the person's own (🔔 the alerts and the digests,
+// settings_me.go; the language) and the areas of the home, each a screen
+// with a Back to the first one:
+//
+//	set:money  💰 the rent, the meters, the hour of the reminders, the utilities
+//	set:inv    ☀️ the inverters (inverters.go, "inv:" callbacks)
+//	set:ai     🤖 the keys and the servers (set:prov), the assistant (set:ast),
+//	           the photos (set:ocr), the voice (set:stt), the usage (set:aiu)
+//	usr:open   👥 the people (users.go), a message of their own
+//	set:home   📍 the address, the time zone, the history kept
+//	set:sys    🛠 the build, the news, the look for new versions (set:upd),
+//	           what is set at installation (set:bot) and the reset
+//
+// The leaves open a picker (language, time zone, hour, currency), toggle a
+// meter of the home or start a one-value textInput dialogue (settings_*
+// states), and come back to the screen they were opened from. "set:more",
+// the 🧰 More of earlier builds, opens the first screen.
+
+// keyFromProviders marks a key or an address asked for from 🔑 Keys and
+// servers: the answer comes back there, not to 📷 Photos.
+const keyFromProviders = "from_providers"
 
 // commonZones are the time zones offered as buttons.
 var commonZones = []string{"Europe/Kyiv", "Europe/Warsaw", "Europe/Berlin", "Europe/London"}
@@ -37,18 +50,38 @@ func (b *Bot) cmdSettings(ctx context.Context, c *call) {
 	b.reply(ctx, c, text, kb)
 }
 
-// settingsMenu renders the owner's settings: one button per thing, each
-// showing what it is set to.
+// settingsMenu renders the owner's settings: what is their own (the alerts
+// and the digests, the language), then the home's by area. Each area is a
+// screen of its own with a Back to here.
 func (b *Bot) settingsMenu(ctx context.Context, c *call) (string, *models.InlineKeyboardMarkup) {
+	lang := c.lang
+	inverters := 0
+	if invs, err := b.deps.Inverters.List(ctx, c.home.ID); err == nil {
+		inverters = len(invs)
+	}
+	rows := [][]models.InlineKeyboardButton{
+		row(btn(b.t(lang, "bot.settings.btn_mine"), cbMe+"menu")),
+		row(btn(languageName(lang), cbSet+"lang")),
+		row(btn(b.t(lang, "bot.settings.btn_money"), cbSet+"money")),
+		row(btn(b.t(lang, "bot.settings.btn_inverters", map[string]any{"Count": inverters}), cbSet+"inv")),
+		row(btn(b.t(lang, "bot.settings.btn_ai"), cbSet+"ai")),
+		row(btn(b.t(lang, "bot.settings.btn_users"), cbUsers+"open")),
+		row(btn(b.t(lang, "bot.settings.btn_home"), cbSet+"home")),
+		row(btn(b.t(lang, "bot.settings.btn_sys"), cbSet+"sys")),
+		row(btn(b.t(lang, "bot.settings.btn_close"), cbSet+"close")),
+	}
+	return b.t(lang, "bot.settings.summary"), keyboard(rows...)
+}
+
+// moneyMenu is 💰 of the settings: the rent, the meters, the hour of the
+// reminders and the utilities (their line of the home status and their
+// reminder).
+func (b *Bot) moneyMenu(ctx context.Context, c *call) (string, *models.InlineKeyboardMarkup) {
 	lang := c.lang
 	st, err := b.deps.Home.Settings(ctx, c.home.ID)
 	if err != nil {
 		b.log.Error("telegram: load settings", "user", c.home.ID, "err", err)
-		return b.t(lang, "core.error_generic"), nil
-	}
-	inverters := 0
-	if invs, err := b.deps.Inverters.List(ctx, c.home.ID); err == nil {
-		inverters = len(invs)
+		return b.t(lang, "core.error_generic"), keyboard(b.backRow(lang, cbSet+"menu"))
 	}
 	rent := b.t(lang, "bot.settings.btn_rent_none")
 	if st.RentEnabled {
@@ -62,27 +95,75 @@ func (b *Bot) settingsMenu(ctx context.Context, c *call) (string, *models.Inline
 		row(btn(rent, cbSet+"rent")),
 		row(btn(meters, cbSet+"meters")),
 		row(btn(b.t(lang, "bot.settings.btn_hour", map[string]any{"Hour": st.NotifyHour}), cbSet+"hour")),
-		row(btn(b.t(lang, "bot.settings.btn_inverters", map[string]any{"Count": inverters}), cbSet+"inv")),
-		row(btn(b.alertsButton(c), cbMe+"alerts")),
-		row(btn(b.digestButton(c, morningSide), cbMe+"digest")),
-		row(btn(b.digestButton(c, eveningSide), cbMe+"evening")),
-		row(toggleButton(!c.actor.NewsOff, b.t(lang, "bot.me.btn_news"), cbMe+"news")),
-		row(btn(b.t(lang, "bot.settings.btn_users"), cbUsers+"open")),
-		row(btn(languageName(lang), cbSet+"lang"), btn("🕒 "+c.home.Timezone, cbSet+"tz")),
-		row(btn(b.t(lang, "bot.settings.btn_more"), cbSet+"more")),
-		row(btn(b.t(lang, "bot.settings.btn_close"), cbSet+"close")),
+		row(toggleButton(st.UtilitiesEnabled, b.t(lang, "bot.settings.btn_utilities"), cbSet+"utilities")),
 	}
-	return b.t(lang, "bot.settings.summary"), keyboard(rows...)
+	if st.UtilitiesEnabled {
+		rows = append(rows, row(btn(b.t(lang, "bot.settings.btn_util_remind", map[string]any{"State": b.utilityRemindState(lang, st)}), cbSet+"util")))
+	}
+	rows = append(rows, b.backRow(lang, cbSet+"menu"))
+	return b.t(lang, "bot.settings.money_title"), keyboard(rows...)
 }
 
-// moreMenu renders what is set once: the address, the utilities line of
-// the home status, photo recognition, the history kept, the build, the
-// settings of the bot itself and the reset.
-func (b *Bot) moreMenu(ctx context.Context, c *call) (string, *models.InlineKeyboardMarkup) {
+// aiMenu is 🤖 of the settings: the keys and the servers of the models,
+// then what the models do (the assistant, the photos, the voice) and what
+// they cost.
+func (b *Bot) aiMenu(ctx context.Context, c *call) (string, *models.InlineKeyboardMarkup) {
 	lang := c.lang
 	st, err := b.deps.Home.Settings(ctx, c.home.ID)
 	if err != nil {
-		return b.t(lang, "core.error_generic"), nil
+		return b.t(lang, "core.error_generic"), keyboard(b.backRow(lang, cbSet+"menu"))
+	}
+	rows := [][]models.InlineKeyboardButton{row(btn(b.t(lang, "bot.settings.btn_prov"), cbSet+"prov"))}
+	if b.deps.Assistant != nil {
+		rows = append(rows, row(btn(b.t(lang, "assistant.settings.btn_more", map[string]any{"State": b.assistantSummary(lang, st)}), cbSet+"ast")))
+	}
+	rows = append(rows,
+		row(btn(b.t(lang, "bot.settings.btn_ocr", map[string]any{"Readers": b.ocrSummary(lang, st)}), cbSet+"ocr")),
+		row(btn(b.t(lang, "voice.settings.btn_more", map[string]any{"State": b.voiceSummary(lang, st)}), cbSet+"stt")))
+	if b.deps.Repos.AIUsage != nil {
+		rows = append(rows, row(btn(b.t(lang, "bot.settings.ai.btn"), cbSet+"aiu")))
+	}
+	rows = append(rows, b.backRow(lang, cbSet+"menu"))
+	return b.t(lang, "bot.settings.ai_title"), keyboard(rows...)
+}
+
+// provMenu is 🔑 Keys and servers: the Google key and the address of the
+// home server, which the photos, the assistant, the voice and the digests
+// share. note (the check of a key just entered, may be empty) goes below.
+func (b *Bot) provMenu(ctx context.Context, c *call, note string) (string, *models.InlineKeyboardMarkup) {
+	lang := c.lang
+	st, err := b.deps.Home.Settings(ctx, c.home.ID)
+	if err != nil {
+		return b.t(lang, "core.error_generic"), keyboard(b.backRow(lang, cbSet+"ai"))
+	}
+	cfgs := b.readerConfigs(st.OCR)
+	ol, gm := cfgs[0], cfgs[1]
+	url := ol.url
+	if url == "" {
+		url = b.t(lang, "bot.settings.ocr.no_url")
+	}
+	key := b.t(lang, "bot.settings.ocr.no_key")
+	if gm.key != "" {
+		key = maskKey(gm.key)
+	}
+	text := b.t(lang, "bot.settings.prov_title", map[string]any{"Key": key, "URL": url})
+	if note != "" {
+		text += "\n\n" + note
+	}
+	return text, keyboard(
+		row(btn(b.t(lang, "bot.settings.ocr.btn_key"), cbSet+"prov:key")),
+		row(btn(b.t(lang, "bot.settings.ocr.btn_url"), cbSet+"prov:url")),
+		b.backRow(lang, cbSet+"ai"),
+	)
+}
+
+// homeMenu is 📍 of the settings: the address, the time zone and the
+// history kept.
+func (b *Bot) homeMenu(ctx context.Context, c *call) (string, *models.InlineKeyboardMarkup) {
+	lang := c.lang
+	st, err := b.deps.Home.Settings(ctx, c.home.ID)
+	if err != nil {
+		return b.t(lang, "core.error_generic"), keyboard(b.backRow(lang, cbSet+"menu"))
 	}
 	location := b.t(lang, "bot.settings.location_none")
 	if loc, err := b.deps.Home.Location(ctx, c.home.ID); err == nil {
@@ -90,34 +171,31 @@ func (b *Bot) moreMenu(ctx context.Context, c *call) (string, *models.InlineKeyb
 	} else if !errors.Is(err, domain.ErrNotFound) {
 		b.log.Warn("telegram: load location", "user", c.home.ID, "err", err)
 	}
-	rows := [][]models.InlineKeyboardButton{
+	return b.t(lang, "bot.settings.home_title", map[string]any{"Location": location}), keyboard(
 		row(btn(b.t(lang, "bot.settings.btn_location"), cbSet+"location")),
-		row(toggleButton(st.UtilitiesEnabled, b.t(lang, "bot.settings.btn_utilities"), cbSet+"utilities")),
-	}
-	if st.UtilitiesEnabled {
-		rows = append(rows, row(btn(b.t(lang, "bot.settings.btn_util_remind", map[string]any{"State": b.utilityRemindState(lang, st)}), cbSet+"util")))
-	}
-	rows = append(rows,
-		row(btn(b.t(lang, "bot.settings.btn_ocr", map[string]any{"Readers": b.ocrSummary(lang, st)}), cbSet+"ocr")))
-	if b.deps.Assistant != nil {
-		rows = append(rows, row(btn(b.t(lang, "assistant.settings.btn_more", map[string]any{"State": b.assistantSummary(lang, st)}), cbSet+"ast")))
-	}
-	rows = append(rows, row(btn(b.t(lang, "voice.settings.btn_more", map[string]any{"State": b.voiceSummary(lang, st)}), cbSet+"stt")))
-	if b.deps.Repos.AIUsage != nil {
-		rows = append(rows, row(btn(b.t(lang, "bot.settings.ai.btn"), cbSet+"aiu")))
-	}
-	if b.deps.Devices != nil {
-		rows = append(rows, row(btn(b.t(lang, "devices.btn_settings"), cbDevices+"list")))
-	}
-	rows = append(rows,
+		row(btn("🕒 "+c.home.Timezone, cbSet+"tz")),
 		row(btn(b.t(lang, "bot.settings.btn_history", map[string]any{"Months": st.HistoryMonths}), cbSet+"history")),
-		row(btn(b.t(lang, "bot.help.btn_about"), cbHelp+"about")),
+		b.backRow(lang, cbSet+"menu"),
 	)
+}
+
+// sysMenu is 🛠 of the settings, the bot itself: the build and what is
+// new, whether it looks for new versions, what is set at installation and
+// the reset.
+func (b *Bot) sysMenu(c *call) (string, *models.InlineKeyboardMarkup) {
+	lang := c.lang
+	rows := [][]models.InlineKeyboardButton{row(btn(b.t(lang, "bot.help.btn_about"), cbHelp+"about"))}
+	if b.deps.Changes != nil {
+		rows[0] = append(rows[0], btn(b.t(lang, "bot.about.btn_changes"), cbChanges+"open"))
+	}
+	if b.lookingForUpdates() {
+		rows = append(rows, row(toggleButton(!b.deps.Settings.Get().UpdateCheckOff, b.t(lang, "bot.update.btn_toggle"), cbSet+"upd")))
+	}
 	if b.deps.Settings != nil {
 		rows = append(rows, row(btn(b.t(lang, "bot.settings.btn_bot"), cbSet+"bot")))
 	}
 	rows = append(rows, row(btn(b.t(lang, "bot.settings.btn_reset"), cbSet+"reset")), b.backRow(lang, cbSet+"menu"))
-	return b.t(lang, "bot.settings.more_title", map[string]any{"Location": location}), keyboard(rows...)
+	return b.t(lang, "bot.settings.sys_title"), keyboard(rows...)
 }
 
 // utilityRemindState names the utilities reminder: off, or its day and
@@ -158,7 +236,7 @@ func (b *Bot) utilityMenu(ctx context.Context, c *call) (string, *models.InlineK
 		}
 		rows = append(rows, every)
 	}
-	rows = append(rows, b.backRow(lang, cbSet+"more"))
+	rows = append(rows, b.backRow(lang, cbSet+"money"))
 	return b.t(lang, "bot.settings.util_title", map[string]any{"State": b.utilityRemindState(lang, st)}), keyboard(rows...)
 }
 
@@ -180,7 +258,7 @@ func (b *Bot) hourMenu(ctx context.Context, c *call) (string, *models.InlineKeyb
 	}
 	return b.t(lang, "bot.settings.hour_title"), keyboard(hours[:3], hours[3:],
 		row(btn(b.t(lang, "bot.settings.btn_other_hour"), cbSet+"hour:other")),
-		b.backRow(lang, cbSet+"menu"))
+		b.backRow(lang, cbSet+"money"))
 }
 
 // tzMenu offers the common time zones, the current one ticked, and a typed
@@ -195,7 +273,7 @@ func (b *Bot) tzMenu(c *call) (string, *models.InlineKeyboardMarkup) {
 		}
 		rows = append(rows, row(btn(label, cbSet+"tz:"+z)))
 	}
-	rows = append(rows, row(btn(b.t(lang, "bot.settings.btn_other_tz"), cbSet+"tz:other")), b.backRow(lang, cbSet+"menu"))
+	rows = append(rows, row(btn(b.t(lang, "bot.settings.btn_other_tz"), cbSet+"tz:other")), b.backRow(lang, cbSet+"home"))
 	return b.t(lang, "bot.settings.tz_title", map[string]any{"Zone": c.home.Timezone}), keyboard(rows...)
 }
 
@@ -256,7 +334,7 @@ func (b *Bot) rentMenu(ctx context.Context, c *call) (string, *models.InlineKeyb
 		return b.t(lang, "bot.settings.rent.title_off", map[string]any{"Currency": string(st.RentCurrency)}), keyboard(
 			rented,
 			row(btn(b.t(lang, "bot.settings.rent.btn_currency"), cbSet+"rent:currency")),
-			b.backRow(lang, cbSet+"menu"),
+			b.backRow(lang, cbSet+"money"),
 		)
 	}
 	text := b.t(lang, "bot.settings.rent.title", map[string]any{
@@ -268,7 +346,7 @@ func (b *Bot) rentMenu(ctx context.Context, c *call) (string, *models.InlineKeyb
 			btn(b.t(lang, "bot.settings.rent.btn_currency"), cbSet+"rent:currency")),
 		row(btn(b.t(lang, "bot.settings.rent.btn_day"), cbSet+"rent:day"),
 			btn(b.t(lang, "bot.settings.rent.btn_remind"), cbSet+"rent:remind")),
-		b.backRow(lang, cbSet+"menu"),
+		b.backRow(lang, cbSet+"money"),
 	)
 	return text, kb
 }
@@ -305,7 +383,7 @@ func (b *Bot) metersMenu(ctx context.Context, c *call) (string, *models.InlineKe
 	rows = append(rows, cur,
 		row(btn(b.t(lang, "bot.settings.meters.btn_day"), cbSet+"meters:day"),
 			btn(b.t(lang, "bot.settings.meters.btn_remind"), cbSet+"meters:remind")),
-		b.backRow(lang, cbSet+"menu"),
+		b.backRow(lang, cbSet+"money"),
 	)
 	return text, keyboard(rows...)
 }
@@ -319,8 +397,40 @@ func (b *Bot) cbSettings(ctx context.Context, c *call, arg string) {
 		b.edit(ctx, c, text, kb)
 	}
 	switch parts[0] {
-	case "", "menu":
+	case "", "menu", "more":
+		// "set:more" was 🧰 More, whose rows are in the areas now: its
+		// buttons in older messages open the settings.
 		show(b.settingsMenu(ctx, c))
+	case "money":
+		show(b.moneyMenu(ctx, c))
+	case "ai":
+		show(b.aiMenu(ctx, c))
+	case "prov":
+		switch part(parts, 1) {
+		case "":
+			show(b.provMenu(ctx, c, ""))
+		case "key":
+			b.startInput(ctx, c, stSettingsGeminiKey, map[string]any{keyFromProviders: true})
+		case "url":
+			b.startInput(ctx, c, stSettingsOllamaURL, map[string]any{keyFromProviders: true})
+		default:
+			b.answer(ctx, c, b.t(lang, "core.invalid_choice"), false)
+		}
+	case "home":
+		show(b.homeMenu(ctx, c))
+	case "sys":
+		show(b.sysMenu(c))
+	case "upd":
+		if !b.lookingForUpdates() {
+			b.answer(ctx, c, b.t(lang, "core.invalid_choice"), false)
+			return
+		}
+		on := b.deps.Settings.Get().UpdateCheckOff // off now: turned on
+		if !b.setUpdateCheck(ctx, c, on) {
+			return
+		}
+		text, kb := b.sysMenu(c)
+		b.edit(ctx, c, text, kb)
 	case "close":
 		b.answer(ctx, c, "", false)
 		b.dropKeyboard(ctx, c)
@@ -335,8 +445,6 @@ func (b *Bot) cbSettings(ctx context.Context, c *call, arg string) {
 		kb := languageKeyboard(cbLang)
 		kb.InlineKeyboard = append(kb.InlineKeyboard, b.backRow(lang, cbSet+"menu"))
 		show(b.t(lang, "bot.lang.choose"), kb)
-	case "more":
-		show(b.moreMenu(ctx, c))
 	case "reset":
 		b.answer(ctx, c, "", false)
 		b.cmdReset(ctx, c)
@@ -352,7 +460,7 @@ func (b *Bot) cbSettings(ctx context.Context, c *call, arg string) {
 				return
 			}
 			b.answer(ctx, c, b.t(lang, "bot.settings.saved"), false)
-			text, kb := b.settingsMenu(ctx, c)
+			text, kb := b.homeMenu(ctx, c)
 			b.edit(ctx, c, text, kb)
 		}
 	case "hour":
@@ -372,7 +480,7 @@ func (b *Bot) cbSettings(ctx context.Context, c *call, arg string) {
 				return
 			}
 			b.answer(ctx, c, b.t(lang, "bot.settings.saved"), false)
-			text, kb := b.settingsMenu(ctx, c)
+			text, kb := b.moneyMenu(ctx, c)
 			b.edit(ctx, c, text, kb)
 		}
 	case "history":
@@ -479,7 +587,7 @@ func (b *Bot) cbSettings(ctx context.Context, c *call, arg string) {
 			return
 		}
 		b.answer(ctx, c, b.t(lang, "bot.settings.saved"), false)
-		show(b.moreMenu(ctx, c))
+		show(b.moneyMenu(ctx, c))
 	case "util":
 		n, err := strconv.Atoi(part(parts, 2))
 		switch {
@@ -526,9 +634,10 @@ func (b *Bot) updateSettings(ctx context.Context, c *call, fn func(*domain.HomeS
 	return b.deps.Home.SaveSettings(ctx, st)
 }
 
-// settingsSaved confirms a change and shows the settings menu again.
-func (b *Bot) settingsSaved(ctx context.Context, c *call, _ *fsm.Session) {
-	text, kb := b.settingsMenu(ctx, c)
+// moneySaved confirms a change of 💰 (the hour of the reminders) and shows
+// it again.
+func (b *Bot) moneySaved(ctx context.Context, c *call, _ *fsm.Session) {
+	text, kb := b.moneyMenu(ctx, c)
 	b.reply(ctx, c, b.t(c.lang, "bot.settings.saved")+"\n\n"+text, kb)
 }
 
@@ -539,9 +648,10 @@ func (b *Bot) metersSaved(ctx context.Context, c *call, _ *fsm.Session) {
 	b.reply(ctx, c, b.t(c.lang, "bot.settings.saved")+"\n\n"+text, kb)
 }
 
-// moreSaved confirms a change of 🧰 More and shows it again.
-func (b *Bot) moreSaved(ctx context.Context, c *call, _ *fsm.Session) {
-	text, kb := b.moreMenu(ctx, c)
+// homeSaved confirms a change of 📍 (the address, the time zone, the
+// history) and shows it again.
+func (b *Bot) homeSaved(ctx context.Context, c *call, _ *fsm.Session) {
+	text, kb := b.homeMenu(ctx, c)
 	b.reply(ctx, c, b.t(c.lang, "bot.settings.saved")+"\n\n"+text, kb)
 }
 
@@ -671,20 +781,20 @@ func (b *Bot) registerSettingsStates() {
 	b.registerTextInput(stSettingsNotifyHour, textInput{
 		prompt: b.settingsPrompt("bot.settings.prompt.hour"),
 		apply:  b.intSetting(0, 23, service.ReasonNotifyHour, func(st *domain.HomeSettings, n int) { st.NotifyHour = n }),
-		done:   b.settingsSaved,
+		done:   b.moneySaved,
 	})
 	b.registerTextInput(stSettingsHistory, textInput{
 		prompt: b.settingsPrompt("bot.settings.prompt.history"),
 		apply: b.intSetting(domain.MinHistoryMonths, domain.MaxHistoryMonths, service.ReasonHistoryMonths,
 			func(st *domain.HomeSettings, n int) { st.HistoryMonths = n }),
-		done: b.moreSaved,
+		done: b.homeSaved,
 	})
 	b.registerTextInput(stSettingsTimezone, textInput{
 		prompt: b.settingsPrompt("bot.settings.prompt.tz"),
 		apply: func(ctx context.Context, c *call, _ *fsm.Session, text string) error {
 			return b.setTimezone(ctx, c, text)
 		},
-		done: b.settingsSaved,
+		done: b.homeSaved,
 	})
 	// Location is a two-step input: city, then address.
 	b.registerTextInput(stSettingsCity, textInput{
@@ -704,7 +814,7 @@ func (b *Bot) registerSettingsStates() {
 		apply: func(ctx context.Context, c *call, s *fsm.Session, text string) error {
 			return b.deps.Home.SaveLocation(ctx, c.home.ID, s.String(keyCity), text)
 		},
-		done: b.moreSaved,
+		done: b.homeSaved,
 	})
 	b.registerOCRStates()
 	b.registerAssistantStates()

@@ -530,7 +530,7 @@ func TestSettingsMeters(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
 	tb.text(t, "/settings")
-	menu := tb.expectLast(t, "Pick what to change.")
+	menu := tb.expectLast(t, "⚙️ Settings")
 	tb.press(t, menu.messageID, cbSet+"meters")
 	sub := tb.expectLast(t, "🧮 Meters of your home: ⚡ Electricity, 🔥 Gas, 💧 Cold water, ♨️ Hot water, 🌡 Heating")
 	if !sub.hasButton(cbSet + "meters:t:water_hot") {
@@ -563,7 +563,7 @@ func TestSettingsPhotoRecognition(t *testing.T) {
 	onboardWithoutInverter(t, tb)
 	readers := setupOCR(t, tb, meterExt(1, domain.MeterGas), nil)
 	tb.text(t, "/settings")
-	tb.press(t, tb.api.last().messageID, cbSet+"more")
+	tb.press(t, tb.api.last().messageID, cbSet+"ai")
 	if got := tb.buttonText(t, tb.api.last(), cbSet+"ocr"); got != "📷 Photos: 🏠 Home server" {
 		t.Errorf("photo button = %q", got)
 	}
@@ -572,7 +572,11 @@ func TestSettingsPhotoRecognition(t *testing.T) {
 	if !strings.Contains(menu.text, "☁️ Google Gemini, the fallback: ❌ off") || strings.Contains(menu.text, "ollama.test") {
 		t.Errorf("menu = %q", menu.text)
 	}
-	for _, d := range []string{"ocr:ollama", "ocr:gemini", "ocr:key", "ocr:check", "ocr:adv"} {
+	// The key and the address are in 🔑 Keys and servers.
+	if menu.hasButton(cbSet+"ocr:key") || lastButton(menu) != cbSet+"ai" {
+		t.Errorf("menu = %v", menu.inlineData())
+	}
+	for _, d := range []string{"ocr:ollama", "ocr:gemini", "ocr:check", "ocr:adv"} {
 		if !menu.hasButton(cbSet + d) {
 			t.Fatalf("menu lacks %s: %v", d, menu.inlineData())
 		}
@@ -613,7 +617,7 @@ func TestSettingsPhotoRecognition(t *testing.T) {
 	tb.expectLast(t, "\n\n✅ ☁️ Google: works")
 	readers.gemini.checkErr = fmt.Errorf("400: %w", ocr.ErrAuth)
 	tb.press(t, menu.messageID, cbSet+"ocr:check")
-	if c := tb.expectLast(t, "❌ ☁️ Google: refused the key\nEnter the key again: «🔑 Google key»."); strings.Contains(c.text, "🏠 Home server: works") {
+	if c := tb.expectLast(t, "❌ ☁️ Google: refused the key\nEnter the key again: ⚙️ Settings → 🤖 AI → 🔑 Keys and servers."); strings.Contains(c.text, "🏠 Home server: works") {
 		t.Errorf("a reader that is off is not checked: %q", c.text)
 	}
 	// Switched on again, the home server is checked at once.
@@ -624,6 +628,11 @@ func TestSettingsPhotoRecognition(t *testing.T) {
 	// default one.
 	tb.press(t, menu.messageID, cbSet+"ocr:adv")
 	adv := tb.expectLast(t, "🛠 For technicians\n\n🏠 Ollama: http://ollama.test:11434 · model vision-test\n☁️ Gemini: key AIza…nopq · model gemini-3.5-flash")
+	// The address is asked for in 🔑 Keys and servers; the button the
+	// advanced menu had in earlier builds still asks and comes back here.
+	if adv.hasButton(cbSet + "ocr:url") {
+		t.Errorf("advanced = %v", adv.inlineData())
+	}
 	tb.press(t, adv.messageID, cbSet+"ocr:url")
 	tb.text(t, "192.168.1.5:11434")
 	tb.expectLast(t, "not an http:// or https:// address")

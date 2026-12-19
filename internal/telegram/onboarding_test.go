@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -409,7 +410,7 @@ func TestOnboardingFullFlow(t *testing.T) {
 	// Onboarded user: main-menu label routes to /settings.
 	tb.api.reset()
 	tb.text(t, tb.t(domain.LangEN, "bot.menu.settings"))
-	tb.expectLast(t, "⚙️ Settings\n\nPick what to change.")
+	tb.expectLast(t, "⚙️ Settings\n\nThe first two are your own")
 }
 
 func TestOnboardingResumeAndRefusedCommands(t *testing.T) {
@@ -818,18 +819,32 @@ func TestSettingsMenus(t *testing.T) {
 
 	tb.text(t, "/settings")
 	menu := tb.expectLast(t, "Settings")
-	for _, want := range []string{cbSet + "lang", cbSet + "tz", cbSet + "rent", cbSet + "meters", cbSet + "inv", cbSet + "hour", cbSet + "more", cbMe + "alerts", cbSet + "close"} {
-		if !menu.hasButton(want) {
-			t.Errorf("settings menu lacks %q: %v", want, menu.inlineData())
-		}
+	// What is the person's own, then the areas of the home.
+	if got, want := menu.inlineData(), []string{cbMe + "menu", cbSet + "lang", cbSet + "money", cbSet + "inv", cbSet + "ai",
+		cbUsers + "open", cbSet + "home", cbSet + "sys", cbSet + "close"}; !slices.Equal(got, want) {
+		t.Errorf("settings menu = %v, want %v", got, want)
 	}
-	// The buttons say what things are set to.
-	for data, want := range map[string]string{
-		cbSet + "rent": "💰 Rent: ₴12,000.50, day 5", cbSet + "meters": "🔢 Meters: by day 31", cbSet + "hour": "⏰ Reminders at 9:00",
-		cbSet + "inv": "☀️ Inverters: 1", cbMe + "alerts": "🔔 My alerts: all", cbSet + "tz": "🕒 Europe/Kyiv",
+	// The buttons say what things are set to, each in its area, which
+	// goes back to the settings.
+	for _, area := range []struct {
+		data string
+		want map[string]string
+	}{
+		{cbSet + "menu", map[string]string{cbSet + "inv": "☀️ Inverters: 1"}},
+		{cbSet + "money", map[string]string{cbSet + "rent": "💰 Rent: ₴12,000.50, day 5", cbSet + "meters": "🔢 Meters: by day 31",
+			cbSet + "hour": "⏰ Reminders at 9:00", cbSet + "utilities": "✅ Utilities on «Home»"}},
+		{cbMe + "menu", map[string]string{cbMe + "alerts": "🔔 My alerts: all"}},
+		{cbSet + "home", map[string]string{cbSet + "tz": "🕒 Europe/Kyiv", cbSet + "history": "🗂 Event history: 3 months"}},
 	} {
-		if got := tb.buttonText(t, menu, data); got != want {
-			t.Errorf("button %s = %q, want %q", data, got, want)
+		tb.press(t, menu.messageID, area.data)
+		screen := tb.api.last()
+		for data, want := range area.want {
+			if got := tb.buttonText(t, screen, data); got != want {
+				t.Errorf("%s: button %s = %q, want %q", area.data, data, got, want)
+			}
+		}
+		if area.data != cbSet+"menu" && lastButton(screen) != cbSet+"menu" {
+			t.Errorf("%s ends with %q, want the Back to the settings", area.data, lastButton(screen))
 		}
 	}
 
@@ -910,21 +925,26 @@ func TestSettingsMenus(t *testing.T) {
 		t.Errorf("timezone = %q", tb.user(t).Timezone)
 	}
 
-	// Location, in More: two-step input, back to More.
-	tb.press(t, menu.messageID, cbSet+"more")
+	// Location, in 📍 Home: two-step input, back to it.
+	tb.press(t, menu.messageID, cbSet+"home")
 	// The wizard does not ask for it.
-	more := tb.expectLast(t, "🧰 More\n\n🏠 Address: not set")
-	for _, d := range []string{cbSet + "location", cbSet + "utilities", cbSet + "ocr", cbSet + "history", cbHelp + "about", cbSet + "reset", cbSet + "menu"} {
-		if !more.hasButton(d) {
-			t.Errorf("More lacks %s: %v", d, more.inlineData())
+	place := tb.expectLast(t, "📍 The home\n\n🏠 Address: not set")
+	for _, d := range []string{cbSet + "location", cbSet + "tz", cbSet + "history", cbSet + "menu"} {
+		if !place.hasButton(d) {
+			t.Errorf("📍 Home lacks %s: %v", d, place.inlineData())
 		}
 	}
-	tb.press(t, more.messageID, cbSet+"location")
+	tb.press(t, place.messageID, cbSet+"location")
 	tb.expectLast(t, "Enter your city")
-	tb.text(t, "Odesa")
+	tb.text(t, "Springfield")
 	tb.expectLast(t, "Enter your address")
 	tb.text(t, "Seaside 5")
-	tb.expectLast(t, "🧰 More\n\n🏠 Address: Odesa, Seaside 5")
+	tb.expectLast(t, "📍 The home\n\n🏠 Address: Springfield, Seaside 5")
+	// 🧰 More of earlier builds: its button opens the settings.
+	tb.press(t, menu.messageID, cbSet+"more")
+	if got := tb.api.last(); !got.hasButton(cbSet+"sys") || !got.hasButton(cbSet+"ai") {
+		t.Errorf("set:more opens %q %v, want the settings", got.text, got.inlineData())
+	}
 
 	// Inverter submenu: what it is for, the threshold, the alerts, the name;
 	// the technical data, pausing and deleting a button away.

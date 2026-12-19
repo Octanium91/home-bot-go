@@ -270,7 +270,7 @@ func TestAssistantSettingsScreen(t *testing.T) {
 	withAssistant(tb)
 
 	tb.text(t, "/settings")
-	tb.press(t, tb.api.last().messageID, cbSet+"more")
+	tb.press(t, tb.api.last().messageID, cbSet+"ai")
 	more := tb.api.last()
 	if got := tb.buttonText(t, more, cbSet+"ast"); got != "🤖 Assistant: off" {
 		t.Fatalf("more button = %q", got)

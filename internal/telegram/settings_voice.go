@@ -17,7 +17,7 @@ import (
 )
 
 // settings_voice.go is the "🎙 Speech recognition" screen of /settings →
-// 🧰 More ("set:stt[:<arg>]"): who turns voice messages into text
+// 🤖 AI ("set:stt[:<arg>]"): who turns voice messages into text
 // (domain.VoiceSettings; voice.go listens). Callbacks:
 //
 //   - set:stt             the screen;
@@ -154,7 +154,7 @@ func (b *Bot) voiceMenu(ctx context.Context, c *call, note string) (string, *mod
 	if v.On() {
 		rows = append(rows, row(btn(b.t(lang, "voice.settings.btn_check"), cbSet+"stt:check")))
 	}
-	rows = append(rows, b.backRow(lang, cbSet+"more"))
+	rows = append(rows, b.backRow(lang, cbSet+"ai"))
 	return strings.Join(lines, "\n"), keyboard(rows...)
 }
 

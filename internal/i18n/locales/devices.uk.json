@@ -139,7 +139,7 @@
   "devices.sch_if": "Якщо: {{.Conds}}",
   "devices.sch_last_skipped": "Останній раз: ⏭ {{.At}}, пропущено за умовою",
   "devices.sch_run_skipped": "⏰ {{.Time}} · {{.Device}}: ⏭ «{{.Action}}» пропущено, умова не виконана: {{.Why}}",
-  "devices.sch_no_place": "Світанок рахується для міста дому: вкажіть його в ⚙️ Налаштуваннях.",
+  "devices.sch_no_place": "Світанок рахується для міста дому: вкажіть його в ⚙️ Налаштування → 📍 Дім.",
   "devices.sch_invalid": "Щось у часі запуску не вказано або поза межами.",
   "devices.sch_sun_today": "Сьогодні: світанок {{.Rise}}, захід {{.Set}}",
   "devices.sch_kind_weekly": "📅 Дні",

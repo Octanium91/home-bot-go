@@ -139,7 +139,7 @@
   "devices.sch_if": "Если: {{.Conds}}",
   "devices.sch_last_skipped": "Последний раз: ⏭ {{.At}}, пропущено по условию",
   "devices.sch_run_skipped": "⏰ {{.Time}} · {{.Device}}: ⏭ «{{.Action}}» пропущено, условие не выполнено: {{.Why}}",
-  "devices.sch_no_place": "Рассвет считается для города дома: укажите его в ⚙️ Настройках.",
+  "devices.sch_no_place": "Рассвет считается для города дома: укажите его в ⚙️ Настройки → 📍 Дом.",
   "devices.sch_invalid": "Что-то во времени запуска не указано или вне допустимых значений.",
   "devices.sch_sun_today": "Сегодня: рассвет {{.Rise}}, закат {{.Set}}",
   "devices.sch_kind_weekly": "📅 Дни",

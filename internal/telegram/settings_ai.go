@@ -175,7 +175,7 @@ func (b *Bot) aiUsageMenu(ctx context.Context, c *call, note string) (string, *m
 	}
 	if err != nil {
 		b.log.Warn("telegram: load the AI usage", "home", c.home.ID, "err", err)
-		return b.t(lang, "core.error_generic"), keyboard(b.backRow(lang, cbSet+"more"))
+		return b.t(lang, "core.error_generic"), keyboard(b.backRow(lang, cbSet+"ai"))
 	}
 	var lines []string
 	if note != "" {
@@ -244,7 +244,7 @@ func (b *Bot) aiUsageMenu(ctx context.Context, c *call, note string) (string, *m
 	if b.deps.Repos.AIUsage != nil {
 		rows = append(rows, row(btn(b.t(lang, "bot.settings.ai.btn_limits"), cbSet+"aiu:l")))
 	}
-	rows = append(rows, b.backRow(lang, cbSet+"more"))
+	rows = append(rows, b.backRow(lang, cbSet+"ai"))
 	return strings.Join(lines, "\n"), keyboard(rows...)
 }
 

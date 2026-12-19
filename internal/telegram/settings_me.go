@@ -11,8 +11,8 @@ import (
 // settings_me.go is what every person of the home sets for themselves
 // ("me:" callbacks, for any role): which inverter alerts reach them (all,
 // the important ones, none) and whether they come without a sound at night.
-// A member's /settings is these and the language; the owner reaches them
-// from the full menu.
+// A member's /settings is these and the language; the owner has them as
+// 🔔 of the full menu (mineMenu).
 
 // cbMe is the prefix of the personal settings.
 const cbMe = "me:" // + menu | alerts | lvl:<level> | night | digest | dg:... | evening | eg:... | news | close
@@ -45,6 +45,29 @@ func (b *Bot) memberSettings(c *call) (string, *models.InlineKeyboardMarkup) {
 		row(btn(languageName(lang), cbHelp+"lang")),
 		row(btn(b.t(lang, "bot.settings.btn_close"), cbMe+"close")),
 	)
+}
+
+// mineMenu is 🔔 of the owner's settings: the same alerts, digests and
+// update news as a member's, with a Back to the settings.
+func (b *Bot) mineMenu(c *call) (string, *models.InlineKeyboardMarkup) {
+	lang := c.lang
+	return b.t(lang, "bot.me.mine_title"), keyboard(
+		row(btn(b.alertsButton(c), cbMe+"alerts")),
+		row(btn(b.digestButton(c, morningSide), cbMe+"digest")),
+		row(btn(b.digestButton(c, eveningSide), cbMe+"evening")),
+		row(toggleButton(!c.actor.NewsOff, b.t(lang, "bot.me.btn_news"), cbMe+"news")),
+		b.backRow(lang, cbSet+"menu"),
+	)
+}
+
+// personalScreen is what "me:menu" shows, the screen the alerts and the
+// digests go back to: 🔔 of the settings for the owner, the whole
+// /settings for a member.
+func (b *Bot) personalScreen(c *call) (string, *models.InlineKeyboardMarkup) {
+	if c.may(permConfigure) {
+		return b.mineMenu(c)
+	}
+	return b.memberSettings(c)
 }
 
 // alertsButton names the caller's level on the button that changes it.
@@ -81,7 +104,7 @@ func (b *Bot) cbPersonal(ctx context.Context, c *call, arg string) {
 	parts := splitArg(arg)
 	switch parts[0] {
 	case "", "menu":
-		text, kb := b.settingsScreen(ctx, c)
+		text, kb := b.personalScreen(c)
 		show("", text, kb)
 	case "alerts":
 		text, kb := b.alertsMenu(c)
@@ -110,7 +133,7 @@ func (b *Bot) cbPersonal(ctx context.Context, c *call, arg string) {
 			return
 		}
 		b.log.Info("telegram: update news set", "user", c.actor.ID, "off", c.actor.NewsOff)
-		text, kb := b.settingsScreen(ctx, c)
+		text, kb := b.personalScreen(c)
 		show(b.t(lang, "bot.settings.saved"), text, kb)
 	case "digest", "dg", "evening", "eg":
 		b.cbDigest(ctx, c, parts)

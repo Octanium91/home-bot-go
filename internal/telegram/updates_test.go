@@ -82,12 +82,18 @@ func TestUpdateCheck(t *testing.T) {
 	tb.deps.Repos.Journal = journal
 	ctx := context.Background()
 
-	// On by default: ℹ️ About shows the superuser that it looks and the
-	// switch that stops it.
+	// On by default: ℹ️ About shows the superuser that it looks; the
+	// switch that stops it is in ⚙️ Settings → 🛠 System.
 	tb.text(t, "/about")
 	about := tb.expectLast(t, "ℹ️ About the bot")
-	if !strings.Contains(about.text, "🔎 Looking for new versions: on; the first look") || !about.hasButton(cbUpdates+"off") {
+	if !strings.Contains(about.text, "🔎 Looking for new versions: on; the first look") || about.hasButton(cbUpdates+"off") {
 		t.Fatalf("about = %q %v", about.text, about.inlineData())
+	}
+	tb.text(t, "/settings")
+	tb.press(t, tb.api.last().messageID, cbSet+"sys")
+	system := tb.expectLast(t, "🛠 System")
+	if got := tb.buttonText(t, system, cbSet+"upd"); got != "✅ Look for new versions" {
+		t.Fatalf("the switch = %q", got)
 	}
 
 	// A newer release with two entries: told once, both with their days.
@@ -153,14 +159,16 @@ func TestUpdateCheck(t *testing.T) {
 		t.Errorf("same build = %q", text)
 	}
 
-	// Off: nothing asked, ℹ️ About offers to turn it back on.
-	tb.press(t, about.messageID, cbUpdates+"off")
+	// Off: nothing asked, the switch and ℹ️ About say so.
+	tb.press(t, system.messageID, cbSet+"upd")
 	if !store.Get().UpdateCheckOff {
 		t.Fatal("still on")
 	}
-	if m := tb.api.last(); !m.edit || !strings.Contains(m.text, "🔎 Looking for new versions: off") || !m.hasButton(cbUpdates+"on") ||
-		strings.Contains(m.text, "🆕") {
+	if m := tb.api.last(); !m.edit || tb.buttonText(t, m, cbSet+"upd") != "⬜ Look for new versions" {
 		t.Errorf("after off = %q %v", m.text, m.inlineData())
+	}
+	if text, _ := tb.aboutText("en", time.UTC, tb.buildInfo(), true); !strings.Contains(text, "🔎 Looking for new versions: off") || strings.Contains(text, "🆕") {
+		t.Errorf("about after off = %q", text)
 	}
 	asked := releases.asked
 	tb.checkUpdate(ctx)
@@ -168,7 +176,8 @@ func TestUpdateCheck(t *testing.T) {
 		t.Error("looked while off")
 	}
 
-	// On again: a look at once.
+	// On again, with the switch ℹ️ About had in earlier builds: a look at
+	// once.
 	tb.press(t, about.messageID, cbUpdates+"on")
 	if store.Get().UpdateCheckOff {
 		t.Fatal("not turned on")

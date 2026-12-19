@@ -36,7 +36,7 @@ func TestAIUsageScreen(t *testing.T) {
 	tb.db.mu.Unlock()
 
 	tb.text(t, "/settings")
-	tb.press(t, tb.api.last().messageID, cbSet+"more")
+	tb.press(t, tb.api.last().messageID, cbSet+"ai")
 	more := tb.api.last()
 	if got := tb.buttonText(t, more, cbSet+"aiu"); got != "📊 AI usage" {
 		t.Fatalf("button = %q", got)

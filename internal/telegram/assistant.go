@@ -30,7 +30,7 @@ import (
 // reader (gpu). A question may bring the message it replies to, the earlier
 // turns of the person's conversation and the links they sent
 // (assistant_talk.go). The owner switches it on and picks the model in /settings →
-// 🧰 More → 🤖 Assistant ("set:ast:<arg>").
+// 🤖 AI → 🤖 Assistant ("set:ast:<arg>").
 
 const (
 	// cbAsk prefixes the buttons under an answer: "ask:fb:<id>:<1|-1>".
@@ -622,7 +622,7 @@ func (b *Bot) assistantMenu(ctx context.Context, c *call, note string) (string, 
 		// Google fetching a page is Google's: not for the home server.
 		rows = append(rows, row(toggleButton(a.URLContext, b.t(lang, "assistant.settings.btn_url_context"), cbSet+"ast:urlctx")))
 	}
-	rows = append(rows, b.backRow(lang, cbSet+"more"))
+	rows = append(rows, b.backRow(lang, cbSet+"ai"))
 	return sb.String(), keyboard(rows...)
 }
 

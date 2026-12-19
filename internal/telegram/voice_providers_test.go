@@ -330,7 +330,7 @@ func TestVoiceSettingsScreen(t *testing.T) {
 	}
 
 	tb.text(t, "/settings")
-	tb.press(t, tb.api.last().messageID, cbSet+"more")
+	tb.press(t, tb.api.last().messageID, cbSet+"ai")
 	more := tb.api.last()
 	if got := tb.buttonText(t, more, cbSet+"stt"); got != "🎙 Speech recognition: Off" {
 		t.Fatalf("button = %q (%v)", got, more.inlineData())
@@ -426,7 +426,7 @@ func TestVoiceSettingsScreen(t *testing.T) {
 	if voice().Provider != domain.VoiceGemini {
 		t.Fatalf("voice = %+v", voice())
 	}
-	tb.press(t, screen.messageID, cbSet+"more")
+	tb.press(t, screen.messageID, cbSet+"ai")
 	if got := tb.buttonText(t, tb.api.last(), cbSet+"stt"); got != "🎙 Speech recognition: ☁️ Google (not set up)" {
 		t.Errorf("button = %q", got)
 	}

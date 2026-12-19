@@ -1169,7 +1169,7 @@ func TestUtilityReminderSettings(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
 	tb.text(t, "/settings")
-	tb.press(t, tb.api.last().messageID, cbSet+"more")
+	tb.press(t, tb.api.last().messageID, cbSet+"money")
 	more := tb.api.last()
 	if got := tb.buttonText(t, more, cbSet+"util"); got != "🧾 Utilities reminder: off" {
 		t.Fatalf("button = %q", got)

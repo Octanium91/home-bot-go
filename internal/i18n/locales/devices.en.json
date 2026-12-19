@@ -139,7 +139,7 @@
   "devices.sch_if": "If: {{.Conds}}",
   "devices.sch_last_skipped": "Last: ⏭ {{.At}}, skipped",
   "devices.sch_run_skipped": "⏰ {{.Time}} · {{.Device}}: ⏭ {{.Action}} skipped, the condition does not hold: {{.Why}}",
-  "devices.sch_no_place": "The sunrise is reckoned for the city of the home: set it in ⚙️ Settings.",
+  "devices.sch_no_place": "The sunrise is reckoned for the city of the home: set it in ⚙️ Settings → 📍 Home.",
   "devices.sch_invalid": "Something in when it runs is missing or out of range.",
   "devices.sch_sun_today": "Today: sunrise {{.Rise}}, sunset {{.Set}}",
   "devices.sch_kind_weekly": "📅 Days",

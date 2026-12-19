@@ -155,7 +155,9 @@ func (b *Bot) homeStatus(ctx context.Context, c *call, refresh bool) (string, *m
 		buttons = append(buttons, btn(b.t(lang, "bot.home.btn_detail"), domain.CBInverterStatus+strconv.FormatInt(invs[0].ID, 10)))
 	}
 	rows := [][]models.InlineKeyboardButton{buttons}
-	if devLine != "" {
+	// The devices: for everybody once the home has one, for the owner
+	// always (they add the first one there).
+	if devLine != "" || (b.deps.Devices != nil && c.may(permConfigure)) {
 		rows = append(rows, row(btn(b.t(lang, "devices.btn_status"), cbDevices+"list")))
 	}
 	if len(invs) == 0 && c.may(permConfigure) {

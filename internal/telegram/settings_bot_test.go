@@ -59,7 +59,7 @@ func TestBotSettings(t *testing.T) {
 	store, _ := withBotSettings(t, tb)
 
 	tb.text(t, "/settings")
-	tb.press(t, tb.api.last().messageID, cbSet+"more")
+	tb.press(t, tb.api.last().messageID, cbSet+"sys")
 	menu := tb.api.last()
 	if !menu.hasButton(cbSet + "bot") {
 		t.Fatalf("More buttons = %v", menu.inlineData())

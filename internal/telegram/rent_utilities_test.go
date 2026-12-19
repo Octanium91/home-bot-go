@@ -235,6 +235,7 @@ func TestRentSwitch(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
 	tb.text(t, "/settings")
+	tb.press(t, tb.api.last().messageID, cbSet+"money")
 	menu := tb.api.last()
 	if got := tb.buttonText(t, menu, cbSet+"rent"); got != "💰 Rent: ₴12,000.50, day 5" {
 		t.Errorf("rent button = %q", got)
@@ -258,6 +259,7 @@ func TestRentSwitch(t *testing.T) {
 		t.Errorf("status without rent:\n%s", got)
 	}
 	tb.text(t, "/settings")
+	tb.press(t, tb.api.last().messageID, cbSet+"money")
 	if got := tb.buttonText(t, tb.api.last(), cbSet+"rent"); got != "💰 Rent: none" {
 		t.Errorf("rent button of an owned home = %q", got)
 	}
@@ -330,7 +332,7 @@ func TestUtilitiesSwitch(t *testing.T) {
 	tb := newTestBot(t)
 	onboardWithoutInverter(t, tb)
 	tb.text(t, "/settings")
-	tb.press(t, tb.api.last().messageID, cbSet+"more")
+	tb.press(t, tb.api.last().messageID, cbSet+"money")
 	more := tb.api.last()
 	if got := tb.buttonText(t, more, cbSet+"utilities"); got != "✅ Utilities on «Home»" {
 		t.Errorf("utilities toggle = %q", got)

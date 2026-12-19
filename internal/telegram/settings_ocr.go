@@ -14,13 +14,16 @@ import (
 	"github.com/Octanium91/home-bot-go/internal/service"
 )
 
-// settings_ocr.go is the "📷 Photos" submenu of /settings → 🧰 More
+// settings_ocr.go is the "📷 Photos" submenu of /settings → 🤖 AI
 // ("set:ocr:<arg>"): who reads the photos of meters and receipts. Ollama
 // (the local server, the primary reader) and Gemini (the fallback) are
 // switched on and off independently; the Ollama address and model default
-// to ollama.DefaultURL / DefaultModel, Gemini needs an API key. The
-// key is a secret: the message that carries it is deleted as soon as it is
-// read, and it is only ever shown masked.
+// to ollama.DefaultURL / DefaultModel, Gemini needs an API key. The key and
+// the address are asked for in 🔑 Keys and servers ("set:prov:key",
+// "set:prov:url"; settings.go), which the assistant, the voice and the
+// digests share; "set:ocr:key" and "set:ocr:url", their buttons of earlier
+// builds, still ask. The key is a secret: the message that carries it is
+// deleted as soon as it is read, and it is only ever shown masked.
 
 // readerCheckTimeout bounds the check of one reader.
 const readerCheckTimeout = 20 * time.Second
@@ -85,14 +88,13 @@ func (b *Bot) ocrMenu(ctx context.Context, c *call, note string) (string, *model
 	rows := [][]models.InlineKeyboardButton{
 		row(toggleButton(ol.on, b.t(lang, "bot.settings.ocr.btn_home"), cbSet+"ocr:ollama"),
 			toggleButton(gm.on, b.t(lang, "bot.settings.ocr.btn_google"), cbSet+"ocr:gemini")),
-		row(btn(b.t(lang, "bot.settings.ocr.btn_key"), cbSet+"ocr:key")),
 		row(btn(b.t(lang, "bot.settings.ocr.btn_check"), cbSet+"ocr:check")),
 	}
 	if n := len(b.receiptTemplates(ctx, c.home.ID)); n > 0 {
 		// The PDF receipt layouts the home has learned (settings_receipts.go).
 		rows = append(rows, row(btn(b.t(lang, "bot.settings.ocr.btn_templates", map[string]any{"Count": n}), cbSet+"ocr:tpl")))
 	}
-	rows = append(rows, row(btn(b.t(lang, "bot.settings.ocr.btn_advanced"), cbSet+"ocr:adv")), b.backRow(lang, cbSet+"more"))
+	rows = append(rows, row(btn(b.t(lang, "bot.settings.ocr.btn_advanced"), cbSet+"ocr:adv")), b.backRow(lang, cbSet+"ai"))
 	return text, keyboard(rows...)
 }
 
@@ -118,8 +120,8 @@ func (b *Bot) ocrAdvanced(ctx context.Context, c *call) (string, *models.InlineK
 		"URL": url, "OllamaModel": ol.model, "Key": key, "GeminiModel": gm.model,
 	})
 	return text, keyboard(
-		row(btn(b.t(lang, "bot.settings.ocr.btn_url"), cbSet+"ocr:url"), btn(b.t(lang, "bot.settings.ocr.btn_ollama_model"), cbSet+"ocr:omodel")),
-		row(btn(b.t(lang, "bot.settings.ocr.btn_gemini_model"), cbSet+"ocr:gmodel")),
+		row(btn(b.t(lang, "bot.settings.ocr.btn_ollama_model"), cbSet+"ocr:omodel"),
+			btn(b.t(lang, "bot.settings.ocr.btn_gemini_model"), cbSet+"ocr:gmodel")),
 		b.backRow(lang, cbSet+"ocr"),
 	)
 }
@@ -246,15 +248,25 @@ func (b *Bot) checkReaders(ctx context.Context, c *call) string {
 
 // ocrSaved confirms a change and shows the photo recognition menu again,
 // with the check of the readers (a key entered is tried at once).
-func (b *Bot) ocrSaved(ctx context.Context, c *call, _ *fsm.Session) {
+func (b *Bot) ocrSaved(ctx context.Context, c *call, s *fsm.Session) {
 	b.typing(ctx, c.chatID)
+	if s != nil && s.Bool(keyFromProviders) {
+		text, kb := b.provMenu(ctx, c, b.checkReaders(ctx, c))
+		b.reply(ctx, c, b.t(c.lang, "bot.settings.saved")+"\n\n"+text, kb)
+		return
+	}
 	text, kb := b.ocrMenu(ctx, c, b.checkReaders(ctx, c))
 	b.reply(ctx, c, b.t(c.lang, "bot.settings.saved")+"\n\n"+text, kb)
 }
 
 // ocrAdvancedSaved confirms a change of the advanced menu and shows it
 // again.
-func (b *Bot) ocrAdvancedSaved(ctx context.Context, c *call, _ *fsm.Session) {
+func (b *Bot) ocrAdvancedSaved(ctx context.Context, c *call, s *fsm.Session) {
+	if s != nil && s.Bool(keyFromProviders) {
+		text, kb := b.provMenu(ctx, c, "")
+		b.reply(ctx, c, b.t(c.lang, "bot.settings.saved")+"\n\n"+text, kb)
+		return
+	}
 	text, kb := b.ocrAdvanced(ctx, c)
 	b.reply(ctx, c, b.t(c.lang, "bot.settings.saved")+"\n\n"+text, kb)
 }

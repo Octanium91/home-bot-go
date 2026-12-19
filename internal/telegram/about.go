@@ -74,7 +74,7 @@ func (b *Bot) aboutText(lang domain.Language, loc *time.Location, i buildinfo.In
 	if b.deps.Changes != nil {
 		rows = append(rows, row(btn(b.t(lang, "bot.about.btn_changes"), cbChanges+"open")))
 	}
-	rows = append(rows, b.updateButtons(lang, owner)...)
+	rows = append(rows, b.updateButtons(lang)...)
 	if len(rows) == 0 {
 		return sb.String(), nil
 	}

@@ -76,7 +76,7 @@ func TestVoiceBecomesAQuestion(t *testing.T) {
 		s.OCR.GeminiKey = "AIzaTestKey0123456789abcdefghijklmnop"
 	})
 	tb.voice(t, 5)
-	tb.expectLast(t, "Voice messages need speech recognition: ⚙️ Settings → 🧰 More → 🎙 Speech recognition")
+	tb.expectLast(t, "Voice messages need speech recognition: ⚙️ Settings → 🤖 AI → 🎙 Speech recognition")
 
 	tb.setSettings(t, func(s *domain.HomeSettings) { s.Voice.Provider = domain.VoiceGemini })
 	tb.voice(t, 5)

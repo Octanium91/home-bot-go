@@ -227,9 +227,9 @@ func (b *Bot) writeUpdateStatus(sb *strings.Builder, lang domain.Language, loc *
 	}
 }
 
-// updateButtons are the buttons of ℹ️ About for the newer release and, for
-// the superuser, the switch.
-func (b *Bot) updateButtons(lang domain.Language, owner bool) [][]models.InlineKeyboardButton {
+// updateButtons are the buttons of ℹ️ About for the newer release. The
+// switch is the owner's, in ⚙️ Settings → 🛠 System ("set:upd").
+func (b *Bot) updateButtons(lang domain.Language) [][]models.InlineKeyboardButton {
 	if !b.lookingForUpdates() {
 		return nil
 	}
@@ -241,27 +241,30 @@ func (b *Bot) updateButtons(lang domain.Language, owner bool) [][]models.InlineK
 	if on && latest.Newer(b.buildInfo().Number) && latest.URL != "" {
 		rows = append(rows, row(models.InlineKeyboardButton{Text: b.t(lang, "bot.update.btn_release"), URL: latest.URL}))
 	}
-	if owner {
-		if on {
-			rows = append(rows, row(btn(b.t(lang, "bot.update.btn_off"), cbUpdates+"off")))
-		} else {
-			rows = append(rows, row(btn(b.t(lang, "bot.update.btn_on"), cbUpdates+"on")))
-		}
-	}
 	return rows
 }
 
-// cbUpdatesButton handles "upd:on" and "upd:off" (the superuser).
+// cbUpdatesButton handles "upd:on" and "upd:off" (the superuser): the
+// switch ℹ️ About had in earlier builds, still under their messages.
 func (b *Bot) cbUpdatesButton(ctx context.Context, c *call, arg string) {
-	lang := c.lang
 	if !b.lookingForUpdates() || (arg != "on" && arg != "off") {
-		b.answer(ctx, c, b.t(lang, "core.invalid_choice"), false)
+		b.answer(ctx, c, b.t(c.lang, "core.invalid_choice"), false)
 		return
 	}
-	on := arg == "on"
+	if !b.setUpdateCheck(ctx, c, arg == "on") {
+		return
+	}
+	text, kb := b.aboutText(c.lang, c.home.Location(), b.buildInfo(), true)
+	b.edit(ctx, c, text, kb)
+}
+
+// setUpdateCheck turns the look for new versions on or off and answers the
+// button; false when the setting could not be saved (answered too).
+func (b *Bot) setUpdateCheck(ctx context.Context, c *call, on bool) bool {
+	lang := c.lang
 	if err := b.deps.Settings.Update(func(s *config.Config) { s.UpdateCheckOff = !on }); err != nil {
 		b.answer(ctx, c, b.errorMessage(lang, err), true)
-		return
+		return false
 	}
 	b.log.Info("telegram: looking for new releases", "on", on, "user", c.actor.ID)
 	if on {
@@ -270,6 +273,5 @@ func (b *Bot) cbUpdatesButton(ctx context.Context, c *call, arg string) {
 	} else {
 		b.answer(ctx, c, b.t(lang, "bot.update.turned_off"), false)
 	}
-	text, kb := b.aboutText(lang, c.home.Location(), b.buildInfo(), true)
-	b.edit(ctx, c, text, kb)
+	return true
 }

@@ -122,7 +122,8 @@ func TestAnnounceChanges(t *testing.T) {
 
 	// The settings switch it back on.
 	tb.text(t, "/settings")
-	settings := tb.expectLast(t, "")
+	tb.press(t, tb.api.last().messageID, cbMe+"menu")
+	settings := tb.expectLast(t, "🔔 Alerts and digests")
 	if !slices.Contains(settings.inlineData(), cbMe+"news") {
 		t.Fatalf("settings = %v", settings.inlineData())
 	}

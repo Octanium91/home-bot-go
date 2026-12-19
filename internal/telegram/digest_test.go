@@ -18,6 +18,7 @@ func TestDigestSettings(t *testing.T) {
 	onboardWithoutInverter(t, tb)
 
 	tb.text(t, "/settings")
+	tb.press(t, tb.api.last().messageID, cbMe+"menu")
 	menu := tb.api.last()
 	if got := tb.buttonText(t, menu, cbMe+"digest"); got != "🌅 Morning digest: off" {
 		t.Fatalf("settings button = %q", got)
@@ -48,6 +49,7 @@ func TestDigestSettings(t *testing.T) {
 		t.Errorf("stored = %v %d %v", u.DigestEnabled, u.DigestHour, u.DigestParts)
 	}
 	tb.text(t, "/settings")
+	tb.press(t, tb.api.last().messageID, cbMe+"menu")
 	if got := tb.buttonText(t, tb.api.last(), cbMe+"digest"); got != "🌅 Morning digest: 8:00" {
 		t.Errorf("settings button after = %q", got)
 	}
@@ -114,6 +116,7 @@ func TestEveningSettings(t *testing.T) {
 	onboardWithoutInverter(t, tb)
 
 	tb.text(t, "/settings")
+	tb.press(t, tb.api.last().messageID, cbMe+"menu")
 	menu := tb.api.last()
 	if got := tb.buttonText(t, menu, cbMe+"evening"); got != "🌙 Evening digest: off" {
 		t.Fatalf("settings button = %q", got)
