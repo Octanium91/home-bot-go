@@ -29,14 +29,26 @@ type fakeChat struct {
 	calls []llm.ToolCall
 	// opts are the options of the last request.
 	opts llm.Options
+	// requests are the messages of every request, joined; gate, when set,
+	// holds every request until it is closed.
+	requests []string
+	gate     chan struct{}
 }
 
 func (f *fakeChat) Name() string  { return f.name }
 func (f *fakeChat) Model() string { return "fake-" + f.name }
 func (f *fakeChat) Chat(_ context.Context, msgs []llm.Message, tools []llm.Tool, opts llm.Options) (*llm.Reply, error) {
+	if f.gate != nil {
+		<-f.gate
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.opts = opts
+	var all []string
+	for _, m := range msgs {
+		all = append(all, m.Content)
+	}
+	f.requests = append(f.requests, strings.Join(all, "\n---\n"))
 	if f.err != nil {
 		return nil, f.err
 	}

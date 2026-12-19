@@ -508,7 +508,7 @@ first six (`domain.DefaultDigestParts`):
 | `today` | for whoever records: the rent due today or overdue (unpaid), the last day of the meter readings (not submitted) |
 | `plans` | the plans of the day from 📝 Lists (the home's and the person's own), their time first |
 | `shopping` | what is still to buy (up to 15 entries) |
-| `tip` | a tip for the day the assistant's model writes from the facts: the rest of the day hour by hour, the plans of the day, yesterday, now |
+| `tip` | a tip for the day the assistant's model writes from the facts: the rest of the day hour by hour, the plans of the day, yesterday, now; only on a day with a reason for one (below) |
 | `holidays` | today's holidays the model names: the country's, international, the city's day; only those it is sure of |
 | `events` | public events of the city that day (concerts, fairs, celebrations) the model finds with Google Search (Gemini only) |
 | `fun` | a fact or a light joke the model writes |
@@ -529,14 +529,49 @@ populous place the first language found. Places are cached for good,
 forecasts for an hour; the forecast asks the day (`daily`) and the hours
 (`hourly`) in the place's time zone, the wind in m/s.
 
-**The AI parts** (`tip`, `holidays`, `fun`) need the home's assistant (§16)
-switched on: `scheduler.Advisor`, implemented by the bot (`Bot.Advise`),
-asks its model once a person a day for all the parts that person chose,
-without tools, in their language, as labelled lines (`TIP:`, `HOLIDAYS:`,
-`FUN:`; `-` for nothing sure), with the facts in English (`digestFacts.brief`:
-the hours of the rest of the day). The request is logged in
-`assistant_requests` (question `[digest] tip,holidays`). Without the model,
-or when it fails, the digest goes without those lines.
+**The AI parts** (`tip`, `holidays`, `events`, `fun`) need the home's
+assistant (§16) switched on: `scheduler.Advisor`, implemented by the bot
+(`Bot.Advise`), asks its model without tools, in the person's language, for
+labelled lines (`TIP:`, `HOLIDAYS:`, `EVENTS:`, `FUN:`; `-` for nothing
+sure). Go decides what is asked, and the model gets the least it needs:
+
+* **The shared parts** (`domain.DigestPart.Shared`: `holidays`, `events`,
+  `fun`) speak of the day and the city, never of a person, so they are
+  written once for the home and reused. Their facts are two lines
+  (`digestFacts.sharedBrief`: the day the digest is about, the city and the
+  time zone): no weather, no power, nobody's plans. The answers are kept in
+  memory (`digestCache` in `internal/telegram/digest.go`) under the home,
+  the day the digest is about, its side (morning or evening), the language,
+  the style (calm or lively: the prompt asks for another tone) and the
+  provider with its model. A digest takes what is there and asks, in one
+  request, only for the parts that are missing; the lock of the entry is
+  held meanwhile, so two digests of the same minute make one request. An
+  answer of `-` is kept too (nothing that day: nobody asks again); a
+  request that failed, or a line the answer lacks, is not, so the next
+  digest of the home asks for it once more. Entries leave two days after
+  their day; a restart in the middle of a day costs one more request a key.
+  The events of a home without a city are not asked for at all.
+* **The tip** is the person's own (their plans, the power of the moment),
+  and asked only when `tipReasons` (`internal/scheduler/tip.go`) finds
+  something worth one in the facts already read: in the hours still ahead
+  (all of tomorrow in the evening) a thunderstorm or freezing rain,
+  precipitation of 60 % or more (snow or rain), or 40 % or more at the hour
+  of a plan with a time; the day's frost (≤ −10 °C), heat (≥ 30 °C) or wind
+  (≥ 15 m/s); in the morning no grid power now, or a battery at 30 % or
+  under (of an inverter that answers). A plan alone, yesterday's outages
+  and what is due are no reason: the digest tells them as they are. With a
+  reason the request carries the full facts (`digestFacts.brief`: the hours
+  ahead, yesterday, now; the person's plans) ending with "Worth a tip that
+  day: …"; without one there is no request and no tip line that day.
+
+So a home of N people with the same language and style makes one request a
+day and side for the shared parts instead of N (one Google search instead
+of N), and a tip request a person only on the days with a reason. Every
+request is logged in `assistant_requests` (question `[digest] holidays,fun`
+or `[digest] tip`) and counted in the usage ledger (§16.1) on the person
+whose digest made it; a part taken from the cache costs and records
+nothing. Without the model, or when it fails, the digest goes without
+those lines.
 
 **The evening digest** is the same machinery about tomorrow
 (`digestKind`: `morningDigest`, offset 0, and `eveningDigest`, offset 1,
@@ -555,7 +590,8 @@ TOMORROW, <date>": every AI part is about that day.
 
 **The events of the city** (`events`, in both digests) are the one AI part
 that needs the web: `llm.Options.Search` adds Gemini's Google Search tool
-(`{"google_search": {}}`) to the request of a person who chose it; the
+(`{"google_search": {}}`) to the shared request that asks for them (once
+a home, day and side, as above); the
 prompt asks for at most three events found for exactly that date in that
 city, with their time and place, or "-". The home server cannot search: its
 requests leave the events out, and the settings screen says so.
@@ -575,7 +611,7 @@ lines. `pick` chooses a line by the local date, the person and the pool:
 the days go in cycles as long as the pool, each a shuffle of its own, so
 every line comes once a cycle and never two days running, and a digest
 built again says the same. No model is asked for any of it; when the
-person also has AI parts, the same one request asks for a warmer tone
+person also has AI parts, their requests ask for a warmer tone
 ("Tone: warm, light and a little playful… every time and number stays
 exact").
 
@@ -1564,8 +1600,9 @@ Every request to a model is added to `ai_usage` where it is sent, by
 the photo readers through `readWith` (each reader asked, from
 `ocr.Result.Calls`; Gemini reports `usageMetadata`, Ollama its eval counts),
 the assistant once per question (`rounds + retries` requests), the digest's
-AI parts (on the person; a request with Google Search on counts one search,
-though Gemini may run several queries in it), voice messages (under the
+AI parts (on the person whose digest made the request: the shared parts
+are asked once a home and day, §5.1; a request with Google Search on counts
+one search, though Gemini may run several queries in it), voice messages (under the
 provider that heard them: `local`, `ollama` or `gemini`) and the PDF
 layout and service questions. The day is the home's local date. Ollama and
 the local speech server run on the home's own machine: they are counted

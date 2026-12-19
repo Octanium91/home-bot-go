@@ -303,6 +303,14 @@ func (p DigestPart) AI() bool {
 	return p == DigestTip || p == DigestHolidays || p == DigestFun || p == DigestEvents
 }
 
+// Shared tells the AI parts that are the same for everybody of the home:
+// they speak of the day and the city, never of a person, so one answer of
+// the model serves the whole home that day. The tip is not one: it is
+// written from the person's plans and the power of the moment.
+func (p DigestPart) Shared() bool {
+	return p == DigestHolidays || p == DigestFun || p == DigestEvents
+}
+
 // DigestParts lists every part; DefaultDigestParts those of a new digest.
 var (
 	DigestParts        = []DigestPart{DigestWeather, DigestPlans, DigestShopping, DigestYesterday, DigestNow, DigestToday, DigestTip, DigestHolidays, DigestEvents, DigestFun}

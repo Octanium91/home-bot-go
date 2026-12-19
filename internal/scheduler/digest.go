@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -71,11 +72,32 @@ func (s *Scheduler) SetWeather(w Weather) { s.weather = w }
 
 // Advisor writes the parts of the digest a language model writes (the
 // assistant's model of the home, telegram.Bot): a tip for the day from the
-// facts of the digest, today's holidays, a fact or a joke (domain.DigestPart.AI).
-// All of one person go in one request; a part it cannot write (no model, a
+// facts of the digest, the holidays and the events of the day, a fact or a
+// joke (domain.DigestPart.AI). A part it cannot write (no model, a
 // failure, nothing sure to say) is missing from the result.
+//
+// The parts that are the same for everybody of the home
+// (domain.DigestPart.Shared) are written once a day and reused, from
+// Advice.Shared alone; the tip is written for the person, from
+// Advice.Personal.
 type Advisor interface {
-	Advise(ctx context.Context, home, person *domain.User, lang domain.Language, facts string, parts []domain.DigestPart) map[domain.DigestPart]string
+	Advise(ctx context.Context, a Advice) map[domain.DigestPart]string
+}
+
+// Advice is what the Advisor is asked: the AI parts of one person's digest.
+type Advice struct {
+	Home, Person *domain.User
+	Lang         domain.Language
+	// Day is the day the digest is about (local midnight), Evening the
+	// evening digest (about tomorrow).
+	Day     time.Time
+	Evening bool
+	// Shared are the facts for the parts everybody of the home shares: the
+	// day and the city, nothing of a person. Personal are the facts for the
+	// tip: the weather hour by hour, the power, the person's plans and what
+	// the tip is about.
+	Shared, Personal string
+	Parts            []domain.DigestPart
 }
 
 // SetAdvisor gives the digest its writer of tips and jokes; nil leaves
@@ -127,16 +149,17 @@ func (s *Scheduler) processKind(ctx context.Context, u *domain.User, members []*
 	}
 	facts := s.digestFacts(ctx, u, local, needWeather, k)
 	for _, r := range due {
-		var ai []domain.DigestPart
-		for _, p := range k.parts(r) {
-			if p.AI() {
-				ai = append(ai, p)
-			}
-		}
 		lists := s.digestLists(ctx, u, r, facts.day, k)
+		// The tip only on a day with a reason for one (tip.go).
+		reasons := tipReasons(facts, lists)
+		ai := advisedParts(k.parts(r), facts, reasons)
 		var written map[domain.DigestPart]string
 		if s.advisor != nil && len(ai) > 0 {
-			written = s.advisor.Advise(ctx, u, r, r.Lang(), facts.brief()+lists.brief(), ai)
+			a := Advice{Home: u, Person: r, Lang: r.Lang(), Day: facts.day, Evening: k.evening(), Shared: facts.sharedBrief(), Parts: ai}
+			if slices.Contains(ai, domain.DigestTip) {
+				a.Personal = facts.brief() + lists.brief() + tipBrief(reasons)
+			}
+			written = s.advisor.Advise(ctx, a)
 		}
 		text := s.digestText(r, facts, lists, written, k)
 		if err := s.deliver(ctx, u, r, k.log, domain.PeriodOf(local), stage, text, nil); err != nil {
@@ -530,12 +553,12 @@ func (s *Scheduler) digestText(r *domain.User, f digestFacts, l personLists, wri
 	return strings.Join(out, "\n\n")
 }
 
-// brief tells the facts of the digest to the model that writes the tip, in
-// English (it answers in the person's language): the weather of the rest
-// of the day hour by hour, yesterday's power and the power now.
-func (f digestFacts) brief() string {
+// sharedBrief tells the model what the parts everybody of the home shares
+// need (the holidays, the events of the city, the fun): the day the digest
+// is about and where the home is. Nothing of a person, and nothing that
+// changes within the day: one answer serves the whole home.
+func (f digestFacts) sharedBrief() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Now: %s.\n", f.now.Format("Monday 2006-01-02, 15:04"))
 	if f.evening {
 		fmt.Fprintf(&b, "The digest is about TOMORROW, %s: write everything for that day.\n", f.day.Format("Monday 2006-01-02"))
 	} else {
@@ -543,16 +566,25 @@ func (f digestFacts) brief() string {
 	}
 	if f.city != "" {
 		fmt.Fprintf(&b, "The home is in %s (time zone %s).\n", f.city, f.now.Location())
+	} else {
+		fmt.Fprintf(&b, "The time zone of the home is %s.\n", f.now.Location())
 	}
+	return b.String()
+}
+
+// brief tells the facts of the digest to the model that writes the tip, in
+// English (it answers in the person's language): the weather of the rest
+// of the day hour by hour, yesterday's power and the power now.
+func (f digestFacts) brief() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Now: %s.\n", f.now.Format("Monday 2006-01-02, 15:04"))
+	b.WriteString(f.sharedBrief())
 	if w := f.forecast; w != nil {
 		kind, _ := weather.Kind(w.Code)
 		fmt.Fprintf(&b, "Weather in %s that day: %s, %.0f to %.0f °C, precipitation up to %d%%, wind up to %.0f m/s.\n",
 			f.city, strings.ReplaceAll(kind, "_", " "), w.TempMinC, w.TempMaxC, w.PrecipitationPct, w.WindMaxMS)
 		b.WriteString("That day hour by hour (hour: °C, precipitation %, sky):")
-		for _, h := range w.Hours {
-			if !f.evening && h.Hour < f.now.Hour() {
-				continue
-			}
+		for _, h := range f.hoursAhead() {
 			k, _ := weather.Kind(h.Code)
 			fmt.Fprintf(&b, " %02d: %.0f, %d%%, %s;", h.Hour, h.TempC, h.PrecipitationPct, strings.ReplaceAll(k, "_", " "))
 		}

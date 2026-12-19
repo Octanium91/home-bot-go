@@ -286,6 +286,9 @@ type Bot struct {
 	// that take nothing else (voice.go).
 	voiceTurn    sync.Mutex
 	voiceDecoder stt.Decoder
+	// digests keeps the parts of the day's digests everybody of a home
+	// shares (digest.go).
+	digests digestCache
 }
 
 // lockUser takes the per-user mutex of the stateless handlers and returns

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-telegram/bot/models"
@@ -19,14 +20,16 @@ import (
 
 // digest.go is the bot's side of the morning digest (internal/scheduler,
 // digest.go): every person's own settings ("me:digest...": on or off, the
-// hour, the parts), and the writer of the parts a model writes (Advise):
-// one request to the assistant's model of the home a person a day, logged
-// like a question to the assistant.
+// hour, the parts), and the writer of the parts a model writes (Advise).
+// The parts everybody of the home shares (the holidays, the events of the
+// city, the fun) are asked once a day for the home and kept (digestCache);
+// the tip is asked for the person. Every request is logged like a question
+// to the assistant and counted in the usage ledger.
 
 // The Bot writes the AI parts of the digest.
 var _ scheduler.Advisor = (*Bot)(nil)
 
-// adviseTimeout bounds the request of one person's digest.
+// adviseTimeout bounds one request of the digest.
 const adviseTimeout = 2 * time.Minute
 
 // digestLabels are the line labels of the model's answer, by part.
@@ -37,32 +40,136 @@ var digestLabels = map[domain.DigestPart]string{
 	domain.DigestFun:      "FUN",
 }
 
+// digestKey is what the shared parts of a digest depend on: the home, the
+// day the digest is about and its side (the morning one of a day and the
+// evening one before it are told apart), the language and the tone they
+// are written in, and the model that writes them.
+type digestKey struct {
+	home            int64
+	day             string
+	evening, lively bool
+	lang            domain.Language
+	provider, model string
+}
+
+// digestShared are the shared parts written under one key. Its lock is
+// held while the model is asked, so the digests of two people that need the
+// same parts at the same minute make one request, not two.
+type digestShared struct {
+	mu  sync.Mutex
+	day time.Time
+	// parts are the answers kept: the text, or "" when the model said it
+	// has nothing for that day ("-"). A part that failed or was missing in
+	// the answer is not kept: the next digest asks for it again.
+	parts map[domain.DigestPart]string
+}
+
+// digestCache keeps the shared parts of the digests in memory: a restart
+// in the middle of a day costs one more request a key, no more.
+type digestCache struct {
+	mu      sync.Mutex
+	entries map[digestKey]*digestShared
+}
+
+// digestCacheDays is how long after its day an entry stays (the homes are
+// in different time zones, and the evening digest is about tomorrow).
+const digestCacheDays = 2
+
+// entry returns the shared parts of the key, new when there are none, and
+// drops those of the days gone.
+func (c *digestCache) entry(k digestKey, day time.Time) *digestShared {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e, ok := c.entries[k]; ok {
+		return e
+	}
+	if c.entries == nil {
+		c.entries = map[digestKey]*digestShared{}
+	}
+	for old, e := range c.entries {
+		if e.day.Before(day.AddDate(0, 0, -digestCacheDays)) {
+			delete(c.entries, old)
+		}
+	}
+	e := &digestShared{day: day, parts: map[domain.DigestPart]string{}}
+	c.entries[k] = e
+	return e
+}
+
 // Advise implements scheduler.Advisor with the assistant's model of the
-// home; nothing when the home has none.
-func (b *Bot) Advise(ctx context.Context, home, person *domain.User, lang domain.Language, facts string, parts []domain.DigestPart) map[domain.DigestPart]string {
-	s, err := b.deps.Home.Settings(ctx, home.ID)
+// home; nothing when the home has none. The shared parts come from the
+// day's cache, and only those not there yet are asked for, in one request
+// with the shared facts alone; the tip is asked in a request of its own,
+// with the person's facts.
+func (b *Bot) Advise(ctx context.Context, a scheduler.Advice) map[domain.DigestPart]string {
+	s, err := b.deps.Home.Settings(ctx, a.Home.ID)
 	if err != nil {
 		return nil
 	}
 	model, ok := b.assistantModel(s)
-	if !ok || len(parts) == 0 {
+	if !ok {
 		return nil
 	}
+	var shared []domain.DigestPart
+	tip := false
+	for _, p := range a.Parts {
+		switch {
+		case p == domain.DigestEvents && model.Name() == ocr.ReaderOllama:
+			// The events of the city need a search on the web, which the
+			// home server has not.
+		case p.Shared():
+			shared = append(shared, p)
+		case p == domain.DigestTip:
+			tip = true
+		}
+	}
+	out := map[domain.DigestPart]string{}
+	if len(shared) > 0 {
+		key := digestKey{home: a.Home.ID, day: a.Day.Format(time.DateOnly), evening: a.Evening, lively: a.Person.DigestStyle.Lively(),
+			lang: a.Lang, provider: model.Name(), model: model.Model()}
+		e := b.digests.entry(key, a.Day)
+		e.mu.Lock()
+		var missing []domain.DigestPart
+		for _, p := range shared {
+			if text, ok := e.parts[p]; !ok {
+				missing = append(missing, p)
+			} else if text != "" {
+				out[p] = text
+			}
+		}
+		if len(missing) > 0 {
+			written, none := b.askDigest(ctx, model, a, missing, a.Shared)
+			for _, p := range missing {
+				if text := written[p]; text != "" {
+					e.parts[p], out[p] = text, text
+				} else if slices.Contains(none, p) {
+					e.parts[p] = ""
+				}
+			}
+		}
+		e.mu.Unlock()
+	}
+	if tip {
+		written, _ := b.askDigest(ctx, model, a, []domain.DigestPart{domain.DigestTip}, a.Personal)
+		if text := written[domain.DigestTip]; text != "" {
+			out[domain.DigestTip] = text
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// askDigest asks the model for the parts with the facts: one request,
+// logged and counted on the person whose digest needed it. It returns what
+// was written and the parts the model said it has nothing for.
+func (b *Bot) askDigest(ctx context.Context, model llm.Chatter, a scheduler.Advice, parts []domain.DigestPart, facts string) (map[domain.DigestPart]string, []domain.DigestPart) {
+	home, person := a.Home, a.Person
 	opts := askOptions
 	if model.Name() == ocr.ReaderOllama {
 		b.gpu.Lock()
 		defer b.gpu.Unlock()
-		// The events of the city need a search on the web, which the home
-		// server has not.
-		kept := parts[:0:0]
-		for _, p := range parts {
-			if p != domain.DigestEvents {
-				kept = append(kept, p)
-			}
-		}
-		if parts = kept; len(parts) == 0 {
-			return nil
-		}
 	} else if slices.Contains(parts, domain.DigestEvents) {
 		opts.Search = true
 	}
@@ -70,16 +177,19 @@ func (b *Bot) Advise(ctx context.Context, home, person *domain.User, lang domain
 	defer cancel()
 	start := b.now()
 	msgs := []llm.Message{
-		{Role: llm.RoleSystem, Content: digestPrompt(lang, parts, person.DigestStyle.Lively())},
+		{Role: llm.RoleSystem, Content: digestPrompt(a.Lang, parts, person.DigestStyle.Lively())},
 		{Role: llm.RoleUser, Content: facts},
 	}
 	reply, err := model.Chat(ctx, msgs, nil, opts)
 	q := &domain.AssistantRequest{
-		UserID: home.ID, ActorID: person.ID, Role: person.Role, Language: lang, AskedAt: start,
+		UserID: home.ID, ActorID: person.ID, Role: person.Role, Language: a.Lang, AskedAt: start,
 		Question: "[digest] " + joinParts(parts), Provider: model.Name(), Model: model.Model(), Rounds: 1,
 		Duration: b.now().Sub(start), Status: "ok",
 	}
-	var out map[domain.DigestPart]string
+	var (
+		out  map[domain.DigestPart]string
+		none []domain.DigestPart
+	)
 	if err != nil {
 		q.Status, q.Error = "error", err.Error()
 		b.log.Warn("telegram: the AI parts of the digest", "home", home.ID, "err", err)
@@ -88,7 +198,7 @@ func (b *Bot) Advise(ctx context.Context, home, person *domain.User, lang domain
 		if reply.Model != "" {
 			q.Model = reply.Model
 		}
-		out = parseDigestAnswer(reply.Message.Content, parts)
+		out, none = parseDigestAnswer(reply.Message.Content, parts)
 		if len(out) == 0 {
 			q.Status = "no_answer"
 		}
@@ -109,7 +219,7 @@ func (b *Bot) Advise(ctx context.Context, home, person *domain.User, lang domain
 		}
 		lcancel()
 	}
-	return out
+	return out, none
 }
 
 // digestLanguages name the languages of the answers.
@@ -136,8 +246,8 @@ func digestPrompt(lang domain.Language, parts []domain.DigestPart, lively bool) 
 		switch p {
 		case domain.DigestTip:
 			sb.WriteString("TIP: one practical sentence for that day from the facts: the weather hour by hour (say when rain, " +
-				"snow or strong wind come and go, with the hours), the family's plans, a blackout and the battery. Use only " +
-				"the facts given; do not invent times or numbers.\n")
+				"snow or strong wind come and go, with the hours), the family's plans, a blackout and the battery; the facts end with what is worth " +
+				"a tip that day: speak of that. Use only the facts given; do not invent times or numbers.\n")
 		case domain.DigestHolidays:
 			sb.WriteString("HOLIDAYS: the holidays and observances of that day: of the country of the home, international, " +
 				"and the day of the city of the home if it is that day; at most three, comma-separated. Only those you are " +
@@ -154,10 +264,12 @@ func digestPrompt(lang domain.Language, parts []domain.DigestPart, lively bool) 
 	return sb.String()
 }
 
-// parseDigestAnswer takes the labelled lines of the model's answer; a
-// part written "-" or missing is left out.
-func parseDigestAnswer(text string, parts []domain.DigestPart) map[domain.DigestPart]string {
+// parseDigestAnswer takes the labelled lines of the model's answer: what
+// it wrote, and the parts it wrote "-" for (nothing that day); a part
+// missing in the answer is in neither.
+func parseDigestAnswer(text string, parts []domain.DigestPart) (map[domain.DigestPart]string, []domain.DigestPart) {
 	out := map[domain.DigestPart]string{}
+	var none []domain.DigestPart
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(strings.Trim(strings.TrimSpace(line), "*"))
 		for _, p := range parts {
@@ -166,12 +278,17 @@ func parseDigestAnswer(text string, parts []domain.DigestPart) map[domain.Digest
 				continue
 			}
 			v := strings.TrimSpace(strings.Trim(strings.TrimSpace(line[len(label):]), "*"))
-			if v != "" && v != "-" && v != "—" {
+			switch {
+			case v == "-" || v == "—" || v == "–":
+				if _, written := out[p]; !written && !slices.Contains(none, p) {
+					none = append(none, p)
+				}
+			case v != "":
 				out[p] = v
 			}
 		}
 	}
-	return out
+	return out, none
 }
 
 func joinParts(parts []domain.DigestPart) string {

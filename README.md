@@ -76,9 +76,11 @@ questions in plain words.
 * **Digests.** A morning one about today and an evening one about tomorrow,
   each person's own, off by default, at the hour they choose: the weather
   of the city, the power yesterday and now, what is due, the plans and the
-  shopping; with the assistant's model also a tip for the day, the
-  holidays, a fact or a joke, and in the evening the events of the city
-  (found with Google search, so Gemini only). Calm by default; the lively
+  shopping; with the assistant's model also a tip for the day (only
+  when there is something to say: rain, frost, a blackout), the holidays, a
+  fact or a joke and the events of the city (found with Google search, so
+  Gemini only); the model writes those once for the whole home, not once a
+  person. Calm by default; the lively
   style greets you differently every day, with a word about the weather,
   and costs no extra model requests.
 * **🤖 The assistant** (optional). Questions in your own words, typed or by

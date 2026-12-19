@@ -50,24 +50,31 @@ func (f fakeStates) Get(context.Context, int64) (*domain.InverterState, error) {
 type fakeWeather struct {
 	calls   int
 	offsets []int
+	// forecast, when set, is told in place of the rainy day.
+	forecast *weather.Forecast
 }
 
 func (w *fakeWeather) Day(_ context.Context, city string, offset int) (*weather.Forecast, error) {
 	w.offsets = append(w.offsets, offset)
 	w.calls++
+	if w.forecast != nil {
+		return w.forecast, nil
+	}
 	return &weather.Forecast{Place: weather.Place{Name: city}, Code: 61, TempMinC: -2.4, TempMaxC: 3.1, PrecipitationPct: 70, WindMaxMS: 6.4,
 		Hours: []weather.Hour{{Hour: 9, TempC: 0}, {Hour: 13, TempC: 2, PrecipitationPct: 80, Code: 61}}}, nil
 }
 
 type fakeAdvisor struct {
 	asked []string
-	facts string
+	// facts are the personal facts of the last request, shared the shared
+	// ones.
+	facts, shared string
 }
 
-func (a *fakeAdvisor) Advise(_ context.Context, _, person *domain.User, _ domain.Language, facts string, parts []domain.DigestPart) map[domain.DigestPart]string {
-	a.facts = facts
+func (a *fakeAdvisor) Advise(_ context.Context, ask Advice) map[domain.DigestPart]string {
+	a.facts, a.shared = ask.Personal, ask.Shared
 	out := map[domain.DigestPart]string{}
-	for _, p := range parts {
+	for _, p := range ask.Parts {
 		a.asked = append(a.asked, string(p))
 		switch p {
 		case domain.DigestTip:
@@ -176,8 +183,13 @@ func TestDigestPartsAndAI(t *testing.T) {
 	// Only the observer asked the model, for their two parts, with the
 	// hours of the rest of the day and the city.
 	if strings.Join(a.asked, ",") != "tip,holidays" || !strings.Contains(a.facts, "13: 2, 80%, rain;") ||
-		strings.Contains(a.facts, "09:") || !strings.Contains(a.facts, "The home is in Kyiv") {
+		strings.Contains(a.facts, "09:") || !strings.Contains(a.facts, "The home is in Kyiv") ||
+		!strings.HasSuffix(a.facts, "Worth a tip that day: rain likely; no grid power now.\n") {
 		t.Errorf("asked %v with facts:\n%s", a.asked, a.facts)
+	}
+	// The holidays are the home's: asked with the day and the city alone.
+	if a.shared != "The digest is about TODAY, Saturday 2026-12-05.\nThe home is in Kyiv (time zone Europe/Kyiv).\n" {
+		t.Errorf("shared facts:\n%s", a.shared)
 	}
 }
 
@@ -271,7 +283,9 @@ func TestEveningDigestIsAboutTomorrow(t *testing.T) {
 	if len(w.offsets) != 1 || w.offsets[0] != 1 {
 		t.Errorf("weather asked for %v, want tomorrow", w.offsets)
 	}
-	if !strings.Contains(a.facts, "The digest is about TOMORROW, Sunday 2026-12-06") || !strings.Contains(a.facts, "Movie night") {
-		t.Errorf("facts for the model:\n%s", a.facts)
+	// The holidays alone: the shared facts, about tomorrow, without the
+	// plans of the person; no tip, no personal facts.
+	if !strings.Contains(a.shared, "The digest is about TOMORROW, Sunday 2026-12-06") || strings.Contains(a.shared, "Movie night") || a.facts != "" {
+		t.Errorf("facts for the model:\n%s\n%s", a.shared, a.facts)
 	}
 }

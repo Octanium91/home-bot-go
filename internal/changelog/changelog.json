@@ -1,5 +1,23 @@
 [
   {
+    "id": 47,
+    "date": "2026-12-19",
+    "lines": {
+      "en": [
+        "💸 Digests ask the model less: the holidays, the events of the city and the fact or joke are now written once a day for the whole home and shared by everybody with the same language and style, instead of once for each person. The saving shows in 📊 AI usage.",
+        "🤖 The tip of the day now comes only when there is something to say: rain or snow ahead, a thunderstorm, hard frost, heat, a strong wind, a blackout or a low battery. On a quiet day the digest simply has no tip."
+      ],
+      "uk": [
+        "💸 Дайджести рідше звертаються до моделі: свята, події міста та факт чи жарт тепер пишуться раз на день для всього дому й спільні для всіх із тією самою мовою та стилем, а не окремо для кожного. Економію видно в 📊 Витрати ШІ.",
+        "🤖 Порада дня тепер з'являється лише тоді, коли є що сказати: попереду дощ чи сніг, гроза, сильний мороз, спека, сильний вітер, немає світла або низький заряд батареї. У спокійний день поради в дайджесті просто немає."
+      ],
+      "ru": [
+        "💸 Дайджесты реже обращаются к модели: праздники, события города и факт или шутка теперь пишутся раз в день для всего дома и общие для всех с тем же языком и стилем, а не отдельно для каждого. Экономию видно в 📊 Расход ИИ.",
+        "🤖 Совет дня теперь появляется только тогда, когда есть что сказать: впереди дождь или снег, гроза, сильный мороз, жара, сильный ветер, нет света или низкий заряд батареи. В спокойный день совета в дайджесте просто нет."
+      ]
+    }
+  },
+  {
     "id": 46,
     "date": "2026-12-19",
     "lines": {

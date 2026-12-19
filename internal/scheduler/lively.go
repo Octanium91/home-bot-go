@@ -115,11 +115,11 @@ func weatherMood(w *weather.Forecast) string {
 		return "snow"
 	case kind == "rain" || kind == "drizzle" || w.PrecipitationPct >= 60:
 		return "rain"
-	case w.TempMinC <= -10:
+	case w.TempMinC <= frostC:
 		return "frost"
-	case w.TempMaxC >= 30:
+	case w.TempMaxC >= heatC:
 		return "heat"
-	case w.WindMaxMS >= 15:
+	case w.WindMaxMS >= strongWindMS:
 		return "wind"
 	case kind == "fog":
 		return "fog"
