@@ -1485,7 +1485,20 @@ func (b *Bot) photoAction(ctx context.Context, c *call, action string, id int64,
 		if !receipt {
 			return invalidChoice()
 		}
-		return nil, b.saveReceipt(ctx, c, settings, p, action == "ri")
+		return nil, b.saveReceipt(ctx, c, settings, p, action == "ri", nil)
+	case "rr":
+		// The receipt in the place of the same bill recorded before: per
+		// service when it lists several.
+		if !receipt {
+			return invalidChoice()
+		}
+		dup := b.receiptDuplicate(ctx, c.home, p.Receipt)
+		if dup == nil || strconv.FormatInt(dup.ID, 10) != arg {
+			b.answer(ctx, c, b.t(lang, "finance.receipt_replace_gone"), true)
+			show()
+			return nil, nil
+		}
+		return nil, b.saveReceipt(ctx, c, settings, p, len(p.Receipt.Items) >= 2, dup)
 	case "re":
 		if !receipt {
 			return invalidChoice()

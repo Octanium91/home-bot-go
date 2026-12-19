@@ -131,7 +131,7 @@ func (b *Bot) receiptOf(user *domain.User, s *domain.HomeSettings, ext *ocr.Extr
 	if p, ok := ext.ParsedPeriod(); ok {
 		printedPeriod = &p
 	}
-	r.Date, r.Period = b.receiptWhen(user, printedDate, hasDate, printedPeriod)
+	r.Date, r.Period, r.PrintedDate = b.receiptWhen(user, printedDate, hasDate, printedPeriod)
 	cat, ok := ext.UtilityCategory()
 	if !ok {
 		cat = domain.CategoryOther
@@ -151,17 +151,20 @@ func (b *Bot) receiptOf(user *domain.User, s *domain.HomeSettings, ext *ocr.Extr
 
 // receiptWhen is the payment date and the month of a receipt, as the card
 // keeps them ("2006-01-02", "2006-01"): the printed date when it lies
-// within 13 months back and one month ahead (today otherwise), the printed
-// month when it is plausible (receiptPeriodOK), else the month before the
+// within 13 months back and tomorrow (a day for the time zones), today
+// otherwise, with the printed date returned as rejected; the printed month
+// when it is plausible (receiptPeriodOK), else the month before the
 // payment.
-func (b *Bot) receiptWhen(user *domain.User, printed time.Time, hasDate bool, printedPeriod *domain.Period) (date, period string) {
+func (b *Bot) receiptWhen(user *domain.User, printed time.Time, hasDate bool, printedPeriod *domain.Period) (date, period, rejected string) {
 	now := b.now().In(user.Location())
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	day := today
 	if hasDate {
 		d := time.Date(printed.Year(), printed.Month(), printed.Day(), 0, 0, 0, 0, now.Location())
-		if !d.Before(today.AddDate(0, -13, 0)) && !d.After(today.AddDate(0, 1, 0)) {
+		if !d.Before(today.AddDate(0, -13, 0)) && !d.After(today.AddDate(0, 0, 1)) {
 			day = d
+		} else {
+			rejected = d.Format(isoDate)
 		}
 	}
 	cur := domain.PeriodOf(now)
@@ -171,7 +174,7 @@ func (b *Bot) receiptWhen(user *domain.User, printed time.Time, hasDate bool, pr
 	} else if !receiptPeriodOK(cur, p) {
 		p = cur.Prev()
 	}
-	return day.Format(isoDate), p.String()
+	return day.Format(isoDate), p.String(), rejected
 }
 
 // receiptPeriodOK accepts the month printed on a receipt when it is a year
@@ -294,15 +297,25 @@ func (b *Bot) receiptCard(ctx context.Context, lang domain.Language, user *domai
 	case r.Photos > 1:
 		lines = append(lines, b.n(lang, "finance.receipt_photos", r.Photos))
 	}
+	if printed, ok := parseISODate(r.PrintedDate, loc); ok {
+		key := "finance.receipt_date_old"
+		if printed.After(receiptDateOf(r, loc, now)) {
+			key = "finance.receipt_date_future"
+		}
+		lines = append(lines, b.t(lang, key, map[string]any{"Printed": b.shortDate(lang, printed), "Date": date}))
+	}
+	id := strconv.FormatInt(p.ID, 10)
 	// The same bill typed by hand before (or the same file sent twice) is
-	// said on the card: saving it adds another payment.
-	billPeriod := receiptPeriodOf(r, domain.PeriodOf(now.In(loc)))
-	if dup := b.duplicateBill(ctx, user.ID, r.Category, r.Amount, r.Currency, billPeriod); dup != nil {
+	// said on the card: saving it adds another payment, unless it replaces
+	// the one recorded.
+	var replaceRow []models.InlineKeyboardButton
+	if dup := b.receiptDuplicate(ctx, user, r); dup != nil {
+		billPeriod := receiptPeriodOf(r, domain.PeriodOf(now.In(loc)))
 		lines = append(lines, b.t(lang, "finance.receipt_duplicate", map[string]any{
 			"Period": b.monthName(lang, billPeriod), "Line": b.paymentLine(lang, dup, loc),
 		}))
+		replaceRow = row(btn(b.t(lang, "finance.btn_receipt_replace"), cbPhoto+"rr:"+id+":"+strconv.FormatInt(dup.ID, 10)))
 	}
-	id := strconv.FormatInt(p.ID, 10)
 	var currencyRow []models.InlineKeyboardButton
 	switch home := homeCurrencyOf(s); {
 	case r.Foreign != "":
@@ -328,6 +341,9 @@ func (b *Bot) receiptCard(ctx context.Context, lang domain.Language, user *domai
 		lines = append(lines, "", b.t(lang, "finance.receipt_save_q"))
 		rows = append(rows, row(btn(b.t(lang, "finance.btn_save"), cbPhoto+"rs:"+id)))
 	}
+	if replaceRow != nil {
+		rows = append(rows, replaceRow)
+	}
 	rows = append(rows, append(row(btn(b.t(lang, "finance.btn_edit"), cbPhoto+"re:"+id)), b.photoPeriodRow(lang, user, p)...))
 	if len(receiptServices(p)) > 0 {
 		// The utility of a service read from a file: set once, remembered.
@@ -343,12 +359,21 @@ func (b *Bot) receiptCard(ctx context.Context, lang domain.Language, user *domai
 	return strings.Join(lines, "\n"), keyboard(rows...)
 }
 
+// receiptDuplicate is the bill of the same utility, amount and month the
+// receipt r would record again, nil when there is none.
+func (b *Bot) receiptDuplicate(ctx context.Context, user *domain.User, r *domain.Receipt) *domain.Payment {
+	billPeriod := receiptPeriodOf(r, domain.PeriodOf(b.now().In(user.Location())))
+	return b.duplicateBill(ctx, user.ID, r.Category, r.Amount, r.Currency, billPeriod)
+}
+
 // --- saving ----------------------------------------------------------------------
 
 // saveReceipt records the receipt of p from its card: one bill for the
 // total, or one per service (perService). When a bill cannot be stored the
-// card comes back without the services saved already.
-func (b *Bot) saveReceipt(ctx context.Context, c *call, s *domain.HomeSettings, p *domain.Photo, perService bool) error {
+// card comes back without the services saved already. replace, when set,
+// is the bill recorded before that the receipt takes the place of: it is
+// deleted once the receipt is saved, never before.
+func (b *Bot) saveReceipt(ctx context.Context, c *call, s *domain.HomeSettings, p *domain.Photo, perService bool, replace *domain.Payment) error {
 	perService = perService && len(p.Receipt.Items) >= 2
 	pays, err := b.deps.Photos.SaveReceipt(ctx, p, b.receiptBills(c, p, perService), perService)
 	if service.ValidationReason(err) == service.ReasonPhoto && len(pays) == 0 {
@@ -364,15 +389,26 @@ func (b *Bot) saveReceipt(ctx context.Context, c *call, s *domain.HomeSettings, 
 		return err
 	}
 	b.log.Info("telegram: receipt saved", "user", c.home.ID, "photo", p.ID, "bills", len(pays), "period", pays[0].Period.String())
+	replaced := ""
+	if replace != nil {
+		if err := b.deps.Bills.Replace(ctx, c.home.ID, replace, p.ID); err != nil {
+			// The receipt is saved: the old bill stays, for the person to
+			// undo from the reports.
+			b.log.Error("telegram: delete the bill the receipt replaces", "user", c.home.ID, "payment", replace.ID, "err", err)
+		} else {
+			b.log.Info("telegram: bill replaced by a receipt", "user", c.home.ID, "payment", replace.ID, "photo", p.ID)
+			replaced = b.t(c.lang, "finance.receipt_replaced", map[string]any{"Line": b.paymentLine(c.lang, replace, c.home.Location())}) + "\n"
+		}
+	}
 	b.answer(ctx, c, b.t(c.lang, "finance.saved_toast"), false)
 	if len(pays) == 1 {
 		// The card of the payment: its month, date and note corrected, or
 		// undone.
 		text, kb := b.paymentCard(c, pays[0], false)
-		b.edit(ctx, c, text, kb)
+		b.edit(ctx, c, replaced+text, kb)
 		return nil
 	}
-	b.edit(ctx, c, b.receiptSavedText(c, pays), nil)
+	b.edit(ctx, c, replaced+b.receiptSavedText(c, pays), nil)
 	return nil
 }
 

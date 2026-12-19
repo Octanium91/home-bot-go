@@ -148,6 +148,15 @@ func (b *Bills) Remove(ctx context.Context, userID int64, p *domain.Payment) err
 	})
 }
 
+// Replace deletes bill p of the user that the receipt of photo photoID was
+// saved in the place of, and journals it so.
+func (b *Bills) Replace(ctx context.Context, userID int64, p *domain.Payment, photoID int64) error {
+	return b.remove(ctx, userID, p.ID, map[string]any{
+		"payment_id": p.ID, "kind": string(p.Kind), "category": p.Category, "amount": p.Amount,
+		"currency": string(p.Currency), "period": p.Period.String(), "replaced_by_photo": photoID,
+	})
+}
+
 func (b *Bills) remove(ctx context.Context, userID, paymentID int64, details map[string]any) error {
 	if err := b.repos.Payments.Delete(ctx, userID, paymentID); err != nil {
 		return fmt.Errorf("delete payment %d of user %d: %w", paymentID, userID, err)

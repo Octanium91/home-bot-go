@@ -666,8 +666,9 @@ of photos can wait at once:
   reasons (the owner), the meter to pick or "Type the number", the month,
   "Read again" when a reader is set up.
 * **receipt** (`ocr.go`): the total, its utility, the month (printed on it,
-  else the month before the payment), the payment date (a misread one
-  outside 13 months back .. one ahead is today) and, for a bill that lists
+  else the month before the payment), the payment date (one outside 13
+  months back .. tomorrow is today, and the card says what was printed:
+  `Receipt.PrintedDate`) and, for a bill that lists
   several services, the services. ✅ saves it as one bill (its payment card
   follows, as after `/pay`), or one bill per service (each with its category
   and the service as the note), ✏️ edits it in the bill dialogue with every
@@ -678,7 +679,12 @@ of photos can wait at once:
   printed currency is not one the bot keeps). The photo is claimed before a
   bill is recorded (`Photos.SaveReceipt`), so the card and the dialogue
   cannot both save it, and a save broken off keeps only the services not
-  saved yet; the copies of the photos go once it is saved. The copy of a
+  saved yet; the copies of the photos go once it is saved. A bill of the
+  same utility, amount and month recorded before is named on the card with
+  "🔄 Replace the recorded one" (`pho:rr:<id>:<payment>`): the receipt is
+  saved (per service when it lists several), then that bill is deleted
+  (`Bills.Replace`, `payment_deleted` with `replaced_by_photo`); the bill
+  is looked up again on the press, so a stale button saves nothing. The copy of a
   photo never recorded goes with the journal, after the home's
   `history_months`.
 

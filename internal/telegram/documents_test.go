@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -386,8 +387,71 @@ func TestPDFDuplicate(t *testing.T) {
 		t.Fatal(err)
 	}
 	card := d.pdfAndRead(t, "doc-2", file)
-	if !strings.Contains(card.text, "🤔 Already recorded for February: ") || !strings.Contains(card.text, "Saving adds one more payment.") {
+	if !strings.Contains(card.text, "🤔 Already recorded for February: ") || !strings.Contains(card.text, "🔄 Replace puts this receipt in its place.") {
 		t.Errorf("card =\n%s", card.text)
+	}
+	old := d.payments(t)[0]
+	replace := photoData("rr", d.lastPhoto(t).ID, strconv.FormatInt(old.ID, 10))
+	if got := d.buttonText(t, card, replace); got != "🔄 Replace the recorded one" {
+		t.Fatalf("replace button = %q in %v", got, card.inlineData())
+	}
+
+	// A stale button (the bill is gone meanwhile) saves nothing.
+	if err := d.deps.Bills.Remove(context.Background(), d.user(t).ID, old); err != nil {
+		t.Fatal(err)
+	}
+	d.press(t, card.messageID, replace)
+	if len(d.payments(t)) != 0 {
+		t.Fatalf("a stale replace saved: %+v", d.payments(t))
+	}
+	if a := d.api.answers; len(a) == 0 || !strings.Contains(a[len(a)-1], "no longer there") {
+		t.Errorf("answers = %q", a)
+	}
+
+	// Replaced: the services in the place of the sum typed by hand.
+	old, err := d.deps.Bills.Add(context.Background(), d.user(t).ID, domain.CategoryUtilities, 150000, domain.CurrencyUAH, period(time.February),
+		time.Date(2026, 3, 5, 0, 0, 0, 0, loc), "", domain.SourceManual)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.press(t, card.messageID, photoData("rr", d.lastPhoto(t).ID, strconv.FormatInt(old.ID, 10)))
+	pays := d.payments(t)
+	if len(pays) != 2 || pays[0].ID == old.ID || pays[1].ID == old.ID || pays[0].Amount+pays[1].Amount != 150000 || pays[0].Source != domain.SourceOCR {
+		t.Errorf("payments = %+v", pays)
+	}
+	if done := d.api.last(); !strings.HasPrefix(done.text, "🔄 Replaced: ") {
+		t.Errorf("saved =\n%s", done.text)
+	}
+	deleted := d.journaled(domain.EntryPaymentDeleted)
+	if n := len(deleted); n != 2 || deleted[1]["payment_id"] != old.ID || deleted[1]["replaced_by_photo"] != d.lastPhoto(t).ID {
+		t.Errorf("deleted = %+v", deleted)
+	}
+}
+
+// TestPDFDateImpossible: a payment date in the future (or over a year back)
+// is not taken: the card puts down today and says what was printed.
+func TestPDFDateImpossible(t *testing.T) {
+	d := newDocBot(t)
+	for when, want := range map[string]string{
+		"05/03/2027 10:15": "a day that has not come yet",
+		"05/01/2025 10:15": "over a year ago",
+	} {
+		pay := bankPay("ГАЗ ПОСТАЧ", "100,00", "100,00", "0,00")
+		pay.When = when
+		card := d.pdfAndRead(t, "doc-"+when[6:10], pdftest.Build(pdftest.BankPage(pay)))
+		if !strings.Contains(card.text, "⚠️ The receipt says it was paid ") || !strings.Contains(card.text, want) {
+			t.Errorf("%s: card =\n%s", when, card.text)
+		}
+		if r := d.lastPhoto(t).Receipt; r == nil || r.PrintedDate == "" || r.Date == r.PrintedDate {
+			t.Errorf("%s: receipt = %+v", when, r)
+		}
+	}
+	// Tomorrow is still today somewhere: taken as printed.
+	pay := bankPay("ГАЗ ПОСТАЧ", "100,00", "100,00", "0,00")
+	pay.When = d.now().AddDate(0, 0, 1).Format("02/01/2006") + " 10:15"
+	card := d.pdfAndRead(t, "doc-tomorrow", pdftest.Build(pdftest.BankPage(pay)))
+	if strings.Contains(card.text, "⚠️ The receipt says") {
+		t.Errorf("tomorrow:\n%s", card.text)
 	}
 }
 

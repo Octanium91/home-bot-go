@@ -1,5 +1,23 @@
 [
   {
+    "id": 42,
+    "date": "2026-12-19",
+    "lines": {
+      "en": [
+        "🔄 A receipt for a bill you already recorded by hand can take its place: the card of a photo or PDF receipt now has \"🔄 Replace the recorded one\", which saves the receipt (by service when it lists several) and deletes the old bill.",
+        "📅 A receipt whose payment date is in the future or over a year back is no longer quietly put down as today: the card says what date was printed."
+      ],
+      "uk": [
+        "🔄 Квитанція може замінити рахунок, записаний вручну: на картці квитанції з фото чи PDF є «🔄 Замінити записаний» — вона збереже квитанцію (по послугах, якщо їх кілька) і видалить старий рахунок.",
+        "📅 Квитанцію з датою оплати в майбутньому чи понад рік тому більше не записано тихо сьогоднішнім днем: картка каже, яку дату надруковано."
+      ],
+      "ru": [
+        "🔄 Квитанция может заменить счёт, записанный вручную: на карточке квитанции с фото или PDF есть «🔄 Заменить записанный» — она сохранит квитанцию (по услугам, если их несколько) и удалит старый счёт.",
+        "📅 Квитанция с датой оплаты в будущем или больше года назад больше не записывается молча сегодняшним днём: карточка говорит, какая дата напечатана."
+      ]
+    }
+  },
+  {
     "id": 41,
     "date": "2026-12-19",
     "lines": {

@@ -132,6 +132,10 @@ type Receipt struct {
 	// for ("2006-01").
 	Date   string `json:"date"`
 	Period string `json:"period"`
+	// PrintedDate is the date printed on the receipt when it could not be
+	// the payment date (in the future, or over 13 months back): Date is
+	// then today and the card says so.
+	PrintedDate string `json:"printed_date,omitempty"`
 	// Items are the services of a bill that lists several with their own
 	// amounts (two at least); after a save per service broke off, the ones
 	// still to save.

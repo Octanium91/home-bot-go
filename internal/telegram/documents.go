@@ -486,7 +486,7 @@ func (b *Bot) paymentsReceipt(user *domain.User, s *domain.HomeSettings, payment
 			paid = pay.Date
 		}
 	}
-	r.Date, r.Period = b.receiptWhen(user, paid, !paid.IsZero(), nil)
+	r.Date, r.Period, r.PrintedDate = b.receiptWhen(user, paid, !paid.IsZero(), nil)
 	if len(payments) == 1 {
 		r.Category, r.Service = payments[0].Category, truncateRunes(payments[0].Service, maxItemNote)
 		return r
