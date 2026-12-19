@@ -15,7 +15,8 @@ import (
 )
 
 // bill_card.go is the quick way to record a payment: /pay offers the rent,
-// the utilities as one sum and each utility on one screen; a bill needs its
+// the utilities (their own screen: the receipt, the total as one sum, each
+// utility) and another payment; a bill needs its
 // amount only, is saved at once (paid today, for the month the amount step
 // named) and its confirmation is a card that corrects the rest in place:
 // another month, another date, a note, or undo. The card is drawn from the

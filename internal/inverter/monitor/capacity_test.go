@@ -90,6 +90,13 @@ func TestOutageForecast(t *testing.T) {
 			t.Errorf("%s: a forecast %v", name, ev.Details[detailLeft])
 		}
 	}
+	// The switch-over sample reads no load: the load the event carries
+	// (the house before it) makes the forecast. 100% of 200 Wh over 500 W.
+	ev = &domain.InverterEvent{Type: domain.EventGridLost, Details: map[string]any{detailLoadW: 500}}
+	h.mon.addOutageForecast(ctx, 1, sample(gridOff, soc(100), battery(-20), load(0)), ev, now)
+	if got := ev.Details[detailLeft]; got != 2400 {
+		t.Errorf("forecast from the load of the event = %v minutes", got)
+	}
 	// No history of discharges: no forecast.
 	ev = &domain.InverterEvent{Type: domain.EventGridLost, Details: map[string]any{}}
 	h.mon.addOutageForecast(ctx, 2, sample(gridOff, soc(100), battery(-600)), ev, now)

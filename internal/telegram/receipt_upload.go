@@ -13,12 +13,12 @@ import (
 // receipt_upload.go is "📄 Upload receipt": the person says first that the
 // files to come are the receipt of a utilities payment, then sends them
 // (PDF files of the bank, photos, several at once). The button is on the
-// /pay screen (pay:receipt), at the amount step of the bill dialogue
+// utilities screen of /pay (pay:receipt), at the amount step of the bill dialogue
 // (pay:upload; the month picked there is kept) and under the utilities
 // reminder (util:receipt:<YYYY-MM>, the month of the reminder).
 //
 //	bill_receipt   a photo or a PDF file      -> stored as a receipt, stays
-//	               callback pay:back          -> bill_amount (or the /pay screen)
+//	               callback pay:back          -> bill_amount (or the utilities screen)
 //	               callback pay:done          -> idle
 //
 // A file sent in that state is stored with what was said about it

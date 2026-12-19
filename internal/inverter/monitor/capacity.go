@@ -128,12 +128,16 @@ func (m *Monitor) BatteryKWh(ctx context.Context, inverterID int64) (float64, bo
 // taking over how long the battery will carry the house (detailLeft,
 // minutes) at the power it takes in sample t: the charge left times the
 // energy of one percent, over the greater of the house load and the battery
-// discharge.
+// discharge. The load of the event counts too: the sample of the switch-over
+// reads none, and the event carries the load of the house before it.
 func (m *Monitor) addOutageForecast(ctx context.Context, inverterID int64, t *domain.Telemetry, ev *domain.InverterEvent, now time.Time) {
 	if t == nil || t.BatterySOC <= 0 || ev.Details == nil {
 		return
 	}
 	watts := max(t.LoadPowerW, -t.BatteryPowerW)
+	if v, ok := ev.Details[detailLoadW].(int); ok {
+		watts = max(watts, v)
+	}
 	if watts < minForecastLoadW {
 		return
 	}

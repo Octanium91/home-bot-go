@@ -12,8 +12,9 @@ import (
 )
 
 // payments.go implements /pay (and the "Pay" menu button): an inline
-// choice between the rent (only for a rented home), the utilities as one
-// total and a separate utility bill. The rent branch shows the status of
+// choice between the rent (only for a rented home), the utilities (a screen
+// of their own: the receipt to upload, the total as one sum, one utility)
+// and another payment. The rent branch shows the status of
 // the period the user should care about (service.Rent.Upcoming) with a
 // "Paid" button that records the configured rent like the reminder button
 // does (reminders.go) but with source "manual", and a "different amount"
@@ -23,11 +24,13 @@ import (
 // Callback payloads ("pay:" prefix, routed by cbPay):
 //
 //	pay:menu                    show the choice again
+//	pay:util                    the utilities screen
+//	pay:bill:<category>         start the bill of one category
 //	pay:rent                    rent status of the upcoming period
 //	pay:rent:paid:<YYYY-MM>     record the configured rent (source manual)
 //	pay:rent:amount:<YYYY-MM>   ask for the amount actually paid
 //	pay:total                   the utilities of the month as one amount
-//	pay:utility                 start the utility bill dialogue
+//	pay:utility                 start the bill dialogue at its category
 //	pay:receipt                 wait for the receipt of a utilities payment
 //	                            (receipt_upload.go)
 //	pay:cancel                  abort the running finance dialogue

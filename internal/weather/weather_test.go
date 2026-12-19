@@ -99,17 +99,17 @@ func TestLookupPrefersTheExactName(t *testing.T) {
 		res := []any{}
 		switch lang {
 		case "uk":
-			res = append(res, map[string]any{"name": "Березанка", "latitude": 49.8, "longitude": 26.9, "population": 300})
+			res = append(res, map[string]any{"name": "Зорянка", "latitude": 49.5, "longitude": 27.5, "population": 300})
 		case "ru":
-			res = append(res, map[string]any{"name": "Березань", "latitude": 50.31, "longitude": 31.47, "population": 220000})
+			res = append(res, map[string]any{"name": "Зорянськ", "latitude": 50.25, "longitude": 30.75, "population": 220000})
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"results": res})
 	}, func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"daily": map[string]any{"time": []any{"2026-12-05"}, "weather_code": []any{0},
 			"temperature_2m_max": []any{1}, "temperature_2m_min": []any{0}}})
 	})
-	f, err := c.Today(context.Background(), "Березань")
-	if err != nil || f.Place.Lat != 50.31 || len(langs) != 2 {
+	f, err := c.Today(context.Background(), "Зорянськ")
+	if err != nil || f.Place.Lat != 50.25 || len(langs) != 2 {
 		t.Errorf("place = %+v, %v, languages asked %v", f, err, langs)
 	}
 

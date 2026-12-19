@@ -355,8 +355,8 @@ the battery of the technical data of the inverter (`Monitor.BatteryKWh`).
 the house (`load_w`), told in the alert. The sample taken while the inverter
 switches over to the battery reads 0 W although the house did not stop: the
 events then take the load of the sample before (`homeLoad`, from
-`InverterState.Last`). The forecast above still reckons with the sample's
-own load and battery discharge.
+`InverterState.Last`), and the forecast above reckons with that load too
+(the greatest of it, the sample's own load and the battery discharge).
 
 **History and days.** Every `HistoryInterval` (1 min) the last sample becomes
 a row of `inverter_telemetry`. Its energy counters are checked first

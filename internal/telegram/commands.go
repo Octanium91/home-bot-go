@@ -60,7 +60,7 @@ const (
 	cbReport        = "report:"   // + months
 	cbSet           = "set:"      // + lang|tz|location|rent|meters|hour|inv
 	cbInv           = "inv:"      // + menu:<id> | alerts:<id> | alert:<id>:<event> | edit:<field>:<id> | ...
-	cbPay           = "pay:"      // + rent | rent:yes | cat:<category> | date:today | keep | save | cancel
+	cbPay           = "pay:"      // + menu | util | rent[:...] | total | bill:<category> | receipt | cancel | ... (payments.go)
 	cbMtr           = "mtr:"      // + <meter> | done | cancel
 	cbPhoto         = "pho:"      // + <action>:<photo id>[:<arg>] (photos.go)
 	cbReset         = "reset:"    // + yes | no

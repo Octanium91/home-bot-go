@@ -149,7 +149,7 @@ func (c *Client) Day(ctx context.Context, city string, offset int) (*Forecast, e
 // geoLanguages are the languages a city name is looked up in, in turn:
 // the search matches names by their beginning, so the name of a city
 // typed in Ukrainian, looked up in Russian, finds a village whose Russian
-// name starts like it ("Березань" -> "Березанка").
+// name starts like it ("Зорянськ" -> "Зорянка").
 var geoLanguages = []string{"uk", "ru", "en"}
 
 // Place returns where a city is (cached once found).
