@@ -408,7 +408,7 @@ func TestFromScratch(t *testing.T) {
 	// The settings of the bot: a change is stored and restarts the bot in
 	// place; the update that made it is not handled again.
 	me.send("/settings")
-	settings := s.expectButton("set:more", wait)
+	settings := s.expectButton("set:sys", wait)
 	me.press(settings.MessageID, "set:bot")
 	if bot := s.expect("🛠 For technicians", wait); !strings.Contains(bot.Text, "Networks searched for inverters: auto") ||
 		!strings.Contains(bot.Text, "Database: homebot@db:5432/homebot") {
@@ -424,7 +424,7 @@ func TestFromScratch(t *testing.T) {
 		t.Errorf("the change was handled %d times", n)
 	}
 	me.send("/settings")
-	settings = s.expectButton("set:more", wait)
+	settings = s.expectButton("set:sys", wait)
 	me.press(settings.MessageID, "set:bot")
 	s.expect("Networks searched for inverters: 192.168.77.0/24", wait)
 
@@ -469,7 +469,7 @@ func TestFromScratch(t *testing.T) {
 	// The owner switches the web panel off in the bot: it is gone after the
 	// restart, the bot works on.
 	me.send("/settings")
-	menu := s.expectButton("set:more", wait)
+	menu := s.expectButton("set:sys", wait)
 	me.press(menu.MessageID, "set:bot")
 	panel := s.expectButton("set:bot:web", wait)
 	me.press(panel.MessageID, "set:bot:web")
