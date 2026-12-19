@@ -388,6 +388,16 @@ func TestHomeSettings(t *testing.T) {
 	s.Assistant.Provider = "openai"
 	mustErrIs(t, "unknown provider", settings.Upsert(ctx, s), domain.ErrValidation)
 	s.Assistant.Provider = "gemini"
+	// Its memory, the links and Google's reading of pages; no memory named
+	// is no memory.
+	if got.Assistant.Memory != domain.AssistantMemoryOff || got.Assistant.Links || got.Assistant.URLContext {
+		t.Errorf("assistant extras not asked for = %+v", got.Assistant)
+	}
+	s.Assistant.Memory, s.Assistant.Links, s.Assistant.URLContext = domain.AssistantMemoryLog, true, true
+	mustNoErr(t, "upsert the memory of the assistant", settings.Upsert(ctx, s))
+	if got, err = settings.Get(ctx, u.ID); err != nil || got.Assistant != s.Assistant {
+		t.Errorf("assistant with a memory = %+v, %v", got.Assistant, err)
+	}
 
 	// Speech recognition: off until picked; every field is kept; a provider
 	// or a language nobody knows fails.
@@ -1706,6 +1716,33 @@ func TestAssistantLog(t *testing.T) {
 	if st, err := log.Stats(ctx, other.ID, now.Add(-24*time.Hour)); err != nil || st.Questions != 0 {
 		t.Errorf("another home's stats = %+v, %v", st, err)
 	}
+
+	// The lasting memory: the answered questions of one person, oldest
+	// first; not another person's, not the failed ones, not older ones.
+	later := &domain.AssistantRequest{UserID: home.ID, ActorID: home.ID, Role: domain.RoleSuperuser, Language: domain.LangEN,
+		AskedAt: now.Add(-time.Minute), Question: "and the day before?", Answer: "No data.", Status: "no_data",
+		Provider: "gemini", Model: "m", PromptVersion: 7}
+	mustNoErr(t, "add a later one", log.Add(ctx, later))
+	// What else is logged here for the person is no turn of a conversation.
+	voice := &domain.AssistantRequest{UserID: home.ID, ActorID: home.ID, Role: domain.RoleSuperuser, Language: domain.LangEN,
+		AskedAt: now.Add(-30 * time.Second), Question: "[voice] 4 s", Answer: "add milk", Status: "ok", Provider: "gemini", Model: "m"}
+	mustNoErr(t, "add a voice message", log.Add(ctx, voice))
+	recent, err := log.Recent(ctx, home.ID, home.ID, now.Add(-2*time.Hour), 5)
+	mustNoErr(t, "recent", err)
+	if len(recent) != 2 || recent[0].Question != q.Question || recent[0].Answer != q.Answer || recent[1].ID != later.ID {
+		t.Errorf("recent = %+v", recent)
+	}
+	if last, err := log.Recent(ctx, home.ID, home.ID, now.Add(-2*time.Hour), 1); err != nil || len(last) != 1 || last[0].ID != later.ID {
+		t.Errorf("the last one = %+v, %v", last, err)
+	}
+	if none, err := log.Recent(ctx, home.ID, other.ID, now.Add(-2*time.Hour), 5); err != nil || len(none) != 0 {
+		t.Errorf("another person's = %+v, %v", none, err)
+	}
+	if none, err := log.Recent(ctx, home.ID, home.ID, now, 5); err != nil || len(none) != 0 {
+		t.Errorf("since now = %+v, %v", none, err)
+	}
+	_, err = db.pool.Exec(ctx, "DELETE FROM assistant_requests WHERE id IN ($1, $2)", later.ID, voice.ID)
+	mustNoErr(t, "forget the later one", err)
 
 	// Pruned with the journal: the default 3 months.
 	old := &domain.AssistantRequest{UserID: home.ID, Language: domain.LangEN, AskedAt: now.AddDate(0, -4, 0), Question: "old",

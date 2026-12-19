@@ -17,6 +17,8 @@ type table struct {
 	rows    [][]string
 	// total is the number of rows before limit cut them (0: len(rows)).
 	total int
+	// logged, when set, is what the log keeps in place of the answer.
+	logged string
 }
 
 // note adds a summary line.

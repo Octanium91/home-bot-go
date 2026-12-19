@@ -28,6 +28,7 @@ import (
 	"github.com/Octanium91/home-bot-go/internal/inverter/driver"
 	"github.com/Octanium91/home-bot-go/internal/inverter/monitor"
 	"github.com/Octanium91/home-bot-go/internal/journal"
+	"github.com/Octanium91/home-bot-go/internal/linkread"
 	"github.com/Octanium91/home-bot-go/internal/llm"
 	"github.com/Octanium91/home-bot-go/internal/ocr"
 	"github.com/Octanium91/home-bot-go/internal/ollama"
@@ -427,6 +428,7 @@ func serve(ctx context.Context, cfg *config.Config, store *config.Store, pool *p
 	items := service.NewItems(repos)
 	ast := assistant.New(repos, mon, logger)
 	ast.SetLists(items)
+	ast.SetLinks(linkread.New())
 	// The changelog, with the build that first runs a new entry noted.
 	changes := loadChanges(store, logger)
 	ast.SetChanges(changes, buildinfo.Get)

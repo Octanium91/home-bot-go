@@ -66,6 +66,23 @@ type input struct {
 	// docName and docSize describe a document (inputDocument).
 	docName string
 	docSize int64
+	// urls are the links of the message itself; forwarded tells that the
+	// person forwarded it from another chat; quoted is the message it
+	// replies to (nil: none). The assistant takes them (assistant_talk.go).
+	urls      []string
+	forwarded bool
+	quoted    *quotedMessage
+}
+
+// quotedMessage is the message another one replies to: the part the person
+// picked, or its whole text.
+type quotedMessage struct {
+	text string
+	// own: it is a message of the bot itself; id its id (0 for a message
+	// of another chat).
+	own  bool
+	id   int
+	urls []string
 }
 
 // readableImages are the image files the readers take besides photos.
@@ -105,6 +122,7 @@ func parseUpdate(upd *models.Update) (in input, ok bool) {
 			return input{}, false
 		}
 		in = input{from: m.From, chatID: m.Chat.ID, messageID: m.ID}
+		in.urls, in.forwarded, in.quoted = messageContext(m)
 		if len(m.Photo) > 0 {
 			in.kind = inputPhoto
 			best := largestPhoto(m.Photo)

@@ -76,6 +76,9 @@ type Assistant struct {
 	// (SetChanges); nil: no about_bot tool.
 	changes *changelog.Book
 	build   func() buildinfo.Info
+	// reader opens the links a person sent (SetLinks); nil: no read_link
+	// tool.
+	reader LinkReader
 }
 
 // New creates an Assistant over the repositories; battery may be nil.
@@ -84,7 +87,7 @@ func New(repos *domain.Repositories, battery BatteryEstimator, logger *slog.Logg
 		logger = slog.Default()
 	}
 	return &Assistant{repos: repos, battery: battery, now: time.Now, sleep: sleepCtx, log: logger,
-		tools: append(append(tools(), listTools()...), aboutTool())}
+		tools: append(append(tools(), listTools()...), aboutTool(), linkTool())}
 }
 
 // Request is one question.
@@ -95,6 +98,23 @@ type Request struct {
 	Question    string
 	Model       llm.Chatter
 	Options     llm.Options
+	// History are the earlier turns of the person's conversation, oldest
+	// first (the memory the owner picked; none: the question stands alone).
+	History []Turn
+	// Quoted is the message the question is about: the one the person
+	// replies to, or one they forwarded.
+	Quoted *Quoted
+	// Links are the links the person sent lately, the most likely one
+	// first; the model reads one by its number (read_link) when OpenLinks
+	// is set and the assistant has a reader (SetLinks).
+	Links     []Link
+	OpenLinks bool
+	// PageChars bounds the text of a page handed to the model (0:
+	// linkread.MaxText; less for a model with a small context).
+	PageChars int
+	// URLContext lets Google's model fetch a page the bot could not read
+	// (Gemini's URL context, one more request to the model).
+	URLContext bool
 }
 
 // Step is one tool call of a question.
@@ -104,6 +124,9 @@ type Step struct {
 	Args  map[string]any
 	// Result is what the model got (a Markdown table or an error line).
 	Result string
+	// Logged, when set, is what the log keeps in place of Result (a page
+	// that was read: its address and size, never its text).
+	Logged string
 	// Rows is the number of rows before any were left out; Truncated
 	// tells they were.
 	Rows      int
@@ -136,6 +159,11 @@ type Result struct {
 	// Changes are the changes of the lists the answer made, in order (to
 	// undo them).
 	Changes []Change
+	// Pages are the pages the answer read, or tried to.
+	Pages []PageRead
+	// Extra counts the requests to the model besides the rounds (a page
+	// Google fetched).
+	Extra int
 }
 
 // logTimeout bounds writing the log, also after the question ran out of
@@ -160,11 +188,15 @@ func (a *Assistant) record(ctx context.Context, req Request, start time.Time, re
 		q.Error = res.Err.Error()
 	}
 	for i, s := range res.Steps {
+		kept := s.Result
+		if s.Logged != "" {
+			kept = s.Logged
+		}
 		q.Steps = append(q.Steps, domain.AssistantStep{N: i + 1, Round: s.Round, Tool: s.Tool, Args: s.Args,
-			Result: s.Result, Rows: s.Rows, Truncated: s.Truncated, Error: s.Err, Duration: s.Duration})
+			Result: kept, Rows: s.Rows, Truncated: s.Truncated, Error: s.Err, Duration: s.Duration})
 	}
 	usage := domain.AIUsage{HomeID: req.Home.ID, ActorID: q.ActorID, Day: aiusage.Local(start, req.Home.Location()), Feature: domain.AIAssistant,
-		Provider: res.Provider, Model: res.Model, Requests: max(res.Rounds+res.Retries, 1),
+		Provider: res.Provider, Model: res.Model, Requests: max(res.Rounds+res.Retries, 1) + res.Extra,
 		PromptTokens: int64(res.Usage.PromptTokens), OutputTokens: int64(res.Usage.OutputTokens)}
 	if res.Err != nil {
 		usage.Failed = 1
@@ -229,22 +261,27 @@ func (a *Assistant) ask(ctx context.Context, req Request, start time.Time) *Resu
 	if err != nil {
 		return fail(err)
 	}
-	defer func() { res.Changes = e.changes }()
-	offered := a.offered(req.Actor.Role)
-	defs := make([]llm.Tool, len(offered))
-	for i, t := range offered {
-		defs[i] = t.def
-	}
+	e.res = res
+	defer func() { res.Changes, res.Pages = e.changes, e.pages }()
+	offered := a.offered(req.Actor.Role, e.opensLinks())
+	defs := toolDefs(offered, false)
 	question := strings.TrimSpace(req.Question)
 	if r := []rune(question); len(r) > maxQuestionRunes {
 		question = string(r[:maxQuestionRunes])
 	}
-	msgs := []llm.Message{
-		{Role: llm.RoleSystem, Content: e.systemPrompt()},
-		{Role: llm.RoleUser, Content: question},
+	msgs := []llm.Message{{Role: llm.RoleSystem, Content: e.systemPrompt()}}
+	for _, t := range e.history {
+		msgs = append(msgs, llm.Message{Role: llm.RoleUser, Content: t.Question},
+			llm.Message{Role: llm.RoleAssistant, Content: t.Answer})
 	}
+	msgs = append(msgs, llm.Message{Role: llm.RoleUser, Content: e.userMessage(question)})
 	for round := 1; round <= maxRounds; round++ {
 		res.Rounds = round
+		if e.pageRead {
+			// The text of a page is in the conversation: nothing in it
+			// may change the lists.
+			defs = toolDefs(offered, true)
+		}
 		if round == maxRounds {
 			msgs = append(msgs, llm.Message{Role: llm.RoleUser,
 				Content: "Answer now with the data you have, without calling more tools."})
@@ -296,16 +333,30 @@ func (r *Result) finish(text string) {
 	r.Status = StatusOK
 }
 
-// offered returns the tools of the role.
-func (a *Assistant) offered(role domain.Role) []*tool {
+// offered returns the tools of the role; links tells whether the question
+// has links the assistant may open.
+func (a *Assistant) offered(role domain.Role, links bool) []*tool {
 	var out []*tool
 	for _, t := range a.tools {
-		if (t.money && !role.SeesFinance()) || (t.list && a.lists == nil) || (t.about && a.changes == nil) {
+		if (t.money && !role.SeesFinance()) || (t.list && a.lists == nil) || (t.about && a.changes == nil) || (t.link && !links) {
 			continue
 		}
 		out = append(out, t)
 	}
 	return out
+}
+
+// toolDefs describes the tools to the model; readOnly leaves out the ones
+// that change the lists.
+func toolDefs(offered []*tool, readOnly bool) []llm.Tool {
+	defs := make([]llm.Tool, 0, len(offered))
+	for _, t := range offered {
+		if readOnly && t.mutates {
+			continue
+		}
+		defs = append(defs, t.def)
+	}
+	return defs
 }
 
 // call runs one tool call. A wrong argument or a tool the role does not
@@ -326,6 +377,12 @@ func (a *Assistant) call(ctx context.Context, e *env, offered []*tool, round int
 		step.Result = fmt.Sprintf("Error: there is no tool %q.", call.Name)
 		return step
 	}
+	if t.mutates && e.pageRead {
+		step.Err = "the lists are not changed after a page was read"
+		step.Result = "Error: the lists cannot be changed in an answer that read a web page. " +
+			"Tell the person to ask for the change in a message of its own."
+		return step
+	}
 	args := call.Args
 	if args == nil {
 		args = map[string]any{}
@@ -343,7 +400,7 @@ func (a *Assistant) call(ctx context.Context, e *env, offered []*tool, round int
 		}
 		return step
 	}
-	step.Result = tbl.String()
+	step.Result, step.Logged = tbl.String(), tbl.logged
 	step.Rows, step.Truncated = tbl.rowCount(), tbl.truncated()
 	if r := []rune(step.Result); len(r) > maxResultChars {
 		step.Result = string(r[:maxResultChars]) + "\n(cut: ask for a shorter range or fewer rows)"
@@ -355,8 +412,9 @@ func (a *Assistant) call(ctx context.Context, e *env, offered []*tool, round int
 // newEnv prepares what the tools of one question share.
 func (a *Assistant) newEnv(ctx context.Context, req Request) (*env, error) {
 	loc := req.Home.Location()
-	e := &env{a: a, home: req.Home, actor: req.Actor, loc: loc, now: a.now().In(loc),
+	e := &env{a: a, req: req, home: req.Home, actor: req.Actor, loc: loc, now: a.now().In(loc),
 		lang: questionLanguage(req.Question, req.Actor.Lang())}
+	e.takeContext(req)
 	s, err := a.repos.HomeSettings.Get(ctx, req.Home.ID)
 	switch {
 	case errors.Is(err, domain.ErrNotFound):
@@ -374,7 +432,7 @@ func (a *Assistant) newEnv(ctx context.Context, req Request) (*env, error) {
 // ToolNames lists the tools of a role (for the log and the settings).
 func (a *Assistant) ToolNames(role domain.Role) []string {
 	var out []string
-	for _, t := range a.offered(role) {
+	for _, t := range a.offered(role, a.reader != nil) {
 		out = append(out, t.def.Name)
 	}
 	return out

@@ -132,6 +132,22 @@ func (m *memAssistantLog) List(context.Context, int64, time.Time, time.Time) ([]
 	return nil, nil
 }
 
+func (m *memAssistantLog) Recent(_ context.Context, homeID, actorID int64, since time.Time, limit int) ([]*domain.AssistantRequest, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []*domain.AssistantRequest
+	for _, r := range m.reqs {
+		if r.UserID == homeID && r.ActorID == actorID && !r.AskedAt.Before(since) && r.Answer != "" && r.PromptVersion > 0 &&
+			(r.Status == "ok" || r.Status == "no_data") {
+			out = append(out, r)
+		}
+	}
+	if len(out) > limit {
+		out = out[len(out)-limit:]
+	}
+	return out, nil
+}
+
 // withAssistant gives the test bot an assistant with fake models and a log.
 func withAssistant(tb *testBot) (*fakeChats, *memAssistantLog) {
 	log := &memAssistantLog{}

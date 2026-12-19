@@ -45,6 +45,16 @@ SELECT id, user_id, COALESCE(actor_id, 0), role, language, asked_at, question, a
  WHERE user_id = $1 AND asked_at >= $2 AND asked_at < $3
  ORDER BY asked_at, id`
 
+	sqlAssistantRecent = `
+SELECT id, asked_at, question, answer, status
+  FROM (SELECT id, asked_at, question, answer, status
+          FROM assistant_requests
+         WHERE user_id = $1 AND actor_id = $2 AND asked_at >= $3 AND status IN ('ok', 'no_data') AND answer <> ''
+           AND prompt_version > 0
+         ORDER BY asked_at DESC, id DESC
+         LIMIT $4) t
+ ORDER BY asked_at, id`
+
 	sqlAssistantSteps = `
 SELECT s.request_id, s.n, s.round, s.tool, s.args, s.result, s.rows, s.truncated, s.error, s.duration_ms
   FROM assistant_steps s
@@ -182,4 +192,17 @@ func (r *AssistantLog) List(ctx context.Context, homeID int64, from, to time.Tim
 		}
 	}
 	return list, nil
+}
+
+// Recent implements domain.AssistantLogRepository.
+func (r *AssistantLog) Recent(ctx context.Context, homeID, actorID int64, since time.Time, limit int) ([]*domain.AssistantRequest, error) {
+	if limit <= 0 || actorID == 0 {
+		return nil, nil
+	}
+	scan := func(row rowScanner) (*domain.AssistantRequest, error) {
+		q := domain.AssistantRequest{UserID: homeID, ActorID: actorID}
+		err := row.Scan(&q.ID, &q.AskedAt, &q.Question, &q.Answer, &q.Status)
+		return &q, err
+	}
+	return queryAll(ctx, r.pool, "read the recent assistant questions", scan, sqlAssistantRecent, homeID, actorID, since, limit)
 }

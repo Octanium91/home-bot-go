@@ -384,6 +384,12 @@ type AssistantLogRepository interface {
 	// List returns the questions of the home asked in [from, to), oldest
 	// first, with their steps.
 	List(ctx context.Context, homeID int64, from, to time.Time) ([]*AssistantRequest, error)
+	// Recent returns the last limit questions of one person of the home
+	// that got an answer (ok, no_data) since then, oldest first, without
+	// their steps: the lasting memory of the assistant. Only questions to
+	// the assistant itself (a prompt version), not what else is logged
+	// here (a voice message, a digest, a receipt).
+	Recent(ctx context.Context, homeID, actorID int64, since time.Time, limit int) ([]*AssistantRequest, error)
 }
 
 // InlineButton is a Telegram-agnostic description of an inline keyboard button.

@@ -278,6 +278,9 @@ type Bot struct {
 	// changes of the lists the assistant's answers made (assistant.go).
 	undo    undoBox
 	changes changesBox
+	// talks is what each person's conversation with the assistant keeps
+	// in memory (assistant_talk.go).
+	talks talks
 	// gpu is held while the home server's model works (a photo read, an
 	// answer of the assistant): one at a time on one graphics chip.
 	gpu sync.Mutex

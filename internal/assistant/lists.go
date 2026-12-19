@@ -80,7 +80,7 @@ func listTools() []*tool {
 				"include_done": map[string]any{"type": "boolean", "description": "shopping: the bought entries too"},
 			}, "list")},
 			run: toolListItems},
-		{list: true, def: llm.Tool{Name: "add_plan",
+		{list: true, mutates: true, def: llm.Tool{Name: "add_plan",
 			Description: "Adds a plan (with a day and maybe a time) or a note (without them): guests, a birthday, a movie night, " +
 				"a doctor, a holiday at home; or a reminder, once or repeating until a day (\"every evening until 30 December\").",
 			Parameters: object(map[string]any{
@@ -89,14 +89,14 @@ func listTools() []*tool {
 				"remind": remind,
 			}, "text")},
 			run: toolAddPlan},
-		{list: true, def: llm.Tool{Name: "add_shopping",
+		{list: true, mutates: true, def: llm.Tool{Name: "add_shopping",
 			Description: "Adds entries to the shopping list, one per thing to buy.",
 			Parameters: object(map[string]any{
 				"items":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "the things to buy"},
 				"personal": personal,
 			}, "items")},
 			run: toolAddShopping},
-		{list: true, def: llm.Tool{Name: "update_item",
+		{list: true, mutates: true, def: llm.Tool{Name: "update_item",
 			Description: "Changes a plan or a note: its text, its day and time (moving it; a time alone keeps the day), takes the day " +
 				"away (a note), its steps, how it repeats and until when, its reminder; pauses a repeating plan or marks it done today.",
 			Parameters: object(map[string]any{
@@ -110,11 +110,11 @@ func listTools() []*tool {
 				"done_today": map[string]any{"type": "boolean", "description": "true: it is done today, no more reminders today"},
 			}, "id")},
 			run: toolUpdateItem},
-		{list: true, def: llm.Tool{Name: "mark_bought",
+		{list: true, mutates: true, def: llm.Tool{Name: "mark_bought",
 			Description: "Ticks an entry of the shopping list as bought (or not bought).",
 			Parameters:  object(map[string]any{"id": id, "bought": map[string]any{"type": "boolean", "description": "false to untick"}}, "id")},
 			run: toolMarkBought},
-		{list: true, def: llm.Tool{Name: "delete_item",
+		{list: true, mutates: true, def: llm.Tool{Name: "delete_item",
 			Description: "Deletes a plan, a note or an entry of the shopping list. Only what the person asked to delete.",
 			Parameters:  object(map[string]any{"id": id}, "id")},
 			run: toolDeleteItem},

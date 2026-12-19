@@ -23,12 +23,24 @@ type scripted struct {
 	errs  []error
 	sent  [][]llm.Message
 	tools [][]string
+	// provider is the provider it says it is ("": the home server); opts
+	// the options of every request; urlFailed what its replies tell of a
+	// page they were to fetch.
+	provider  string
+	opts      []llm.Options
+	urlFailed bool
 }
 
-func (s *scripted) Name() string  { return "ollama" }
+func (s *scripted) Name() string {
+	if s.provider != "" {
+		return s.provider
+	}
+	return "ollama"
+}
 func (s *scripted) Model() string { return "test-model" }
-func (s *scripted) Chat(_ context.Context, msgs []llm.Message, tools []llm.Tool, _ llm.Options) (*llm.Reply, error) {
+func (s *scripted) Chat(_ context.Context, msgs []llm.Message, tools []llm.Tool, opts llm.Options) (*llm.Reply, error) {
 	s.sent = append(s.sent, slices.Clone(msgs))
+	s.opts = append(s.opts, opts)
 	names := make([]string, len(tools))
 	for i, t := range tools {
 		names[i] = t.Name
@@ -48,7 +60,7 @@ func (s *scripted) Chat(_ context.Context, msgs []llm.Message, tools []llm.Tool,
 	r := s.replies[0]
 	s.replies = s.replies[1:]
 	r.Role = llm.RoleAssistant
-	return &llm.Reply{Message: r, Usage: llm.Usage{PromptTokens: 1000, OutputTokens: 20}}, nil
+	return &llm.Reply{Message: r, Usage: llm.Usage{PromptTokens: 1000, OutputTokens: 20}, URLFailed: s.urlFailed && opts.URLContext}, nil
 }
 
 func call(name string, args map[string]any) llm.Message {

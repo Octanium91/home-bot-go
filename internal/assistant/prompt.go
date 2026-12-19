@@ -11,7 +11,7 @@ import (
 // PromptVersion numbers the system prompt together with the tools: every
 // change to either bumps it, so the log of the questions tells which
 // version answered (assistant_requests.prompt_version).
-const PromptVersion = 6
+const PromptVersion = 7
 
 // noDataMarker ends an answer the model could not give from the data; the
 // assistant strips it and records the question as unanswered.
@@ -91,6 +91,7 @@ func (e *env) systemPrompt() string {
 			"(\"feed, clean up, write a report\") go to notes, one per line, not into the text. A reminder the person asks " +
 			"for themselves (\"remind me\", \"I need to\") is personal. Confirm what, at what time, how often and until when.\n")
 	}
+	b.WriteString(e.contextPrompt())
 	return b.String()
 }
 

@@ -204,6 +204,42 @@ type AssistantSettings struct {
 	Enabled  bool
 	Provider string
 	Model    string
+	// Memory is what the assistant remembers of a person's conversation
+	// (AssistantMemoryOff, AssistantMemoryShort, AssistantMemoryLog); ""
+	// is off.
+	Memory string
+	// Links lets the assistant open the links a person sent it, to read
+	// the page (internal/linkread).
+	Links bool
+	// URLContext lets Google's model fetch a page the bot itself could not
+	// read (Gemini's URL context); only with the Google provider.
+	URLContext bool
+}
+
+// What the assistant remembers of a conversation (AssistantSettings.Memory).
+// The memory is a person's own: nobody sees another's turns.
+const (
+	// AssistantMemoryOff: every question stands alone.
+	AssistantMemoryOff = "off"
+	// AssistantMemoryShort: the last few turns of the last minutes, kept in
+	// the bot's memory and gone with a restart.
+	AssistantMemoryShort = "short"
+	// AssistantMemoryLog: the last turns of the last hours, read from the
+	// log of the assistant (assistant_requests), so they outlive a restart.
+	AssistantMemoryLog = "log"
+)
+
+// AssistantMemories lists the kinds of memory in the order of the settings.
+var AssistantMemories = []string{AssistantMemoryOff, AssistantMemoryShort, AssistantMemoryLog}
+
+// MemoryMode is the kind of memory the settings pick ("" and anything
+// unknown: off).
+func (a AssistantSettings) MemoryMode() string {
+	switch a.Memory {
+	case AssistantMemoryShort, AssistantMemoryLog:
+		return a.Memory
+	}
+	return AssistantMemoryOff
 }
 
 // The providers of speech recognition (VoiceSettings.Provider).
@@ -376,7 +412,7 @@ func DefaultHomeSettings(userID int64) *HomeSettings {
 		HistoryMonths:       DefaultHistoryMonths,
 		Meters:              append([]MeterType(nil), MeterTypes...),
 		OCR:                 OCRSettings{OllamaEnabled: true},
-		Assistant:           AssistantSettings{Provider: "gemini"},
+		Assistant:           AssistantSettings{Provider: "gemini", Memory: AssistantMemoryShort, Links: true},
 	}
 }
 

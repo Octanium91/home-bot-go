@@ -40,7 +40,12 @@ type tool struct {
 	list  bool
 	// about marks about_bot, offered when the assistant has the changelog.
 	about bool
-	run   func(ctx context.Context, e *env, args map[string]any) (*table, error)
+	// link marks read_link, offered when the question has links the
+	// assistant may open; mutates a tool that changes the lists, withheld
+	// once a page was read (its text is not trusted).
+	link    bool
+	mutates bool
+	run     func(ctx context.Context, e *env, args map[string]any) (*table, error)
 }
 
 // errArg is a wrong argument: its message goes back to the model, which can
@@ -155,6 +160,19 @@ type env struct {
 
 	// changes are the changes of the lists this question made.
 	changes []Change
+
+	// req is the question; res its result so far (the tokens and requests
+	// a tool spends on the model are added to it).
+	req Request
+	res *Result
+	// history, quoted and links are the context of the question, bounded
+	// (takeContext); pages the pages read, pageRead that the text of one
+	// is in the conversation.
+	history  []Turn
+	quoted   *Quoted
+	links    []Link
+	pages    []PageRead
+	pageRead bool
 }
 
 // load reads the inverters of the home and their states once.
