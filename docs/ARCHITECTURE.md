@@ -37,6 +37,8 @@ bills, reports) and monitors solar/hybrid inverters on the local network.
 │  internal/stt                 speech to text on the home's servers   │
 │                               (whisper.cpp, Ollama), OGG → WAV       │
 │  internal/weather             a city's weather (Open-Meteo)          │
+│  internal/linkread            web pages for the assistant: public    │
+│                               addresses only (SSRF), text in Go      │
 │  internal/inverter/discovery  LAN scanner (domain.Scanner)           │
 │  internal/inverter/driver     driver factory (domain.DriverFactory)  │
 │  internal/inverter/deye       Deye register profiles → Telemetry     │
@@ -89,10 +91,10 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 | `ai_usage` | the usage ledger of the models (§16.1): one row per home, local day, person (0: the home itself), feature (`assistant`, `digest`, `ocr`, `voice`, `learning`), provider and model, adding up requests, failed ones, prompt and output tokens and searches; kept 13 months whatever `history_months` (migration 00030) |
 | `ai_prices` | the prices the owner set per model, US dollars per 1M prompt/output tokens and per 1000 searches, for the estimate on the AI usage screen (migration 00030) |
 | `ai_limit_notices` | the owner was told that a limit on the paid requests was reached (§16.2): home, `kind` (`home_day`, `home_month`, `person_day`, `searches_month`) and `period` (the day, or the first day of the month, by the home's local date), so that they are told once; pruned with `ai_usage` (migration 00033) |
-| `assistant_requests` | every question to the assistant (§16): the home and who asked (role, language of the answer), the question, the answer, the status and error, provider, model, `prompt_version`, rounds, tokens, duration, the 👍/👎 `feedback`; pruned with the journal (`history_months`) (migration 00014) |
+| `assistant_requests` | every question to the assistant (§16): the home and who asked (role, language of the answer), the question, the answer, the status and error, provider, model, `prompt_version`, rounds, tokens, duration, the 👍/👎 `feedback`; pruned with the journal (`history_months`) (migration 00014); a person's last answered questions are the assistant's lasting memory (§16.3, index `assistant_requests_actor`, migration 00034) |
 | `assistant_steps` | the tool calls of a question in order: round, tool, arguments (`JSONB`), the result the model got, rows, whether rows were left out, error, duration |
 | `locations` | city + address (1:1 with user; set in `/settings` → More, the wizard does not ask) |
-| `home_settings` | whether the home is rented (`rent_enabled`; an own home has no rent, `rent_currency` stays the household currency) and since when (`rent_since`: months due before are never overdue), rent amount (minor units) / currency / due day / remind-days, `utilities_enabled` (the utilities line of the home status), `utilities_day` / `utilities_repeat_days` (the utilities reminder: 0 is off; again every 2, 3, 5 or 7 days), meter day / remind-days, the meters of the home (`meters`, all five by default; empty: no readings; a day/night electricity meter is `electricity_day` and `electricity_night` in place of `electricity`; `meters_since`: when a home without meters got some), notify hour, history retention (`history_months`, 1..24, default 3), the photo readers (`ocr_ollama_*`, `ocr_gemini_*`: switches, address, models, the Gemini key), the assistant (`assistant_enabled`, `assistant_provider` `ollama`/`gemini`, `assistant_model`, empty: the photo reader's model; migration 00015), speech recognition (§16: `voice_provider` ``/`local`/`ollama`/`gemini`, empty: off; `voice_local_url`, `voice_local_model`, `voice_ollama_model`, `voice_language` ``: the speaker's / `auto` / a language code, `voice_fallback`: Google may take over; migration 00031, which sets `gemini` for the homes whose assistant was on with a Google key), the limits on the requests to the paid models (`ai_limit_home_day`, `ai_limit_home_month`, `ai_limit_person_day`, `ai_limit_searches_month`: 0, the default, is no limit; §16.2, migration 00033) |
+| `home_settings` | whether the home is rented (`rent_enabled`; an own home has no rent, `rent_currency` stays the household currency) and since when (`rent_since`: months due before are never overdue), rent amount (minor units) / currency / due day / remind-days, `utilities_enabled` (the utilities line of the home status), `utilities_day` / `utilities_repeat_days` (the utilities reminder: 0 is off; again every 2, 3, 5 or 7 days), meter day / remind-days, the meters of the home (`meters`, all five by default; empty: no readings; a day/night electricity meter is `electricity_day` and `electricity_night` in place of `electricity`; `meters_since`: when a home without meters got some), notify hour, history retention (`history_months`, 1..24, default 3), the photo readers (`ocr_ollama_*`, `ocr_gemini_*`: switches, address, models, the Gemini key), the assistant (`assistant_enabled`, `assistant_provider` `ollama`/`gemini`, `assistant_model`, empty: the photo reader's model; migration 00015; what a question may bring, §16.3: `assistant_memory` `off`/`short`/`log`, `assistant_links`: it opens the links people send, `assistant_url_context`: Google may fetch a page the bot could not read; migration 00034, with `short`, on and off for the homes there are), speech recognition (§16: `voice_provider` ``/`local`/`ollama`/`gemini`, empty: off; `voice_local_url`, `voice_local_model`, `voice_ollama_model`, `voice_language` ``: the speaker's / `auto` / a language code, `voice_fallback`: Google may take over; migration 00031, which sets `gemini` for the homes whose assistant was on with a Google key), the limits on the requests to the paid models (`ai_limit_home_day`, `ai_limit_home_month`, `ai_limit_person_day`, `ai_limit_searches_month`: 0, the default, is no limit; §16.2, migration 00033) |
 | `dialog_states` | persisted FSM session (`state`, `data JSONB`) — the "onboarding params" while the wizard runs |
 | `payments` | rent payments and utility bills; `period` = first day of covered month; `created_by` who recorded it |
 | `meter_readings` | one row per meter per period; `submitted_at` set on confirmation (`submitted_by` who confirmed); `created_by` who recorded it |
@@ -1485,6 +1487,7 @@ miscounted the outages; with the tools it got the numbers right. The tools:
 | `payments` | the payments for the months asked or paid in them (a bill is paid the month after) |
 | `meter_readings` | the readings by month with the consumption |
 | `about_bot` | the build that runs and the changelog (§14), in the language of the question; prompt version 6 |
+| `read_link` | a web page the person sent, by its number in the list of the prompt: its title and main text, read by the bot (§16.3); offered only when the question has links and the owner lets the assistant open them; prompt version 7 |
 
 The money tools (`payments`, `meter_readings`) are offered only to the roles
 that see the money; the journal hides the finance entries from them and the
@@ -1551,7 +1554,8 @@ too, one model at a time on one graphics chip. The answer replaces the
 placeholder in Telegram HTML (`assistantHTML`: tables become an aligned
 monospace block, `**bold**` and `` `code` `` their tags, lists bullets;
 HTML Telegram refuses goes plain), with 👍 / 👎 (`ask:fb:<id>:<1|-1>`, the
-log's feedback). A failure says why in a line: the time ran out, the
+log's feedback) and, while the assistant remembers the conversation,
+🆕 New topic (§16.3). A failure says why in a line: the time ran out, the
 model cannot be reached, Google's quota is used up, Google refuses the key
 (to the owner). A person asks at most 30 questions an hour. ❓ Help adds a
 line about asking while the assistant is on.
@@ -1608,6 +1612,10 @@ goes to the usage ledger and to the assistant's log (`[voice] N s`) under
 its provider and model, and counts against the person's questions an hour.
 The optional whisper.cpp service is `docker-compose.voice.yml`
 (`docs/INSTALL.md`).
+
+**What a question may bring** is §16.3: the earlier turns of the person's
+conversation, the message they reply to or forwarded, and the links they
+sent.
 
 ### 16.1 AI usage (`internal/aiusage`, `internal/telegram/settings_ai.go`)
 
@@ -1681,6 +1689,143 @@ whoever asked the most today).
   "first"), and the journal keeps it (`ai_limit_reached`). The checks of a
   provider in the settings (the assistant's and the speech recognition's
   "check") are the owner's own and are not limited nor counted.
+
+### 16.3 The context of a question (`internal/assistant/context.go`, `internal/telegram/assistant_talk.go`, `internal/linkread`)
+
+A question used to be one message of text. It may now bring three things,
+each bounded and each added to the prompt only when it is there (a bare
+question costs what it did):
+
+* **The message it is about.** `parseUpdate` keeps the message a message
+  replies to (`reply_to_message`: the part the person picked, `quote`, else
+  its text or caption; a reply to a message of another chat has the quote
+  and the link of its preview), whether the message was forwarded
+  (`forward_origin`) and the links of both (the `url` and `text_link`
+  entities, in UTF-16 units; without entities, as in a voice message put
+  into words, the addresses written out). The assistant gets it as
+  `Request.Quoted`, at most 1,500 characters, in front of the question
+  between `<<<` and `>>>` (fences inside it are replaced), named as "the
+  message the person replies to", "your earlier answer" (a reply to the
+  bot: a follow-up that needs no memory) or "a message the person
+  forwarded". The model may summarise, explain or translate it, or put it
+  on the lists; it is told that it is data.
+* **The memory**, the owner's choice (`assistant_memory`, 🤖 Assistant →
+  🧠 Memory): `off`, every question alone; `short` (the default), the last
+  4 turns of the last 20 minutes, kept in the bot's memory (`Bot.talks`)
+  and gone with a restart; `log`, the last 6 answered questions of the last
+  12 hours, read from `assistant_requests`
+  (`AssistantLogRepository.Recent`), which outlives a restart. The turns go
+  as real user and model messages before the question (a question cut at
+  300 characters, an answer at 700): about 100 to 250 tokens a turn, sent
+  again with every round. That is why it is a setting: with Google it is
+  tokens, and a small local model with an 8k context answers worse after a
+  long conversation. 🆕 New topic under an answer (`ask:new:<id>`) forgets
+  the turns, the links and the forwarded message, and nothing older is read
+  from the log either (the moment is kept in memory: after a restart the
+  log's window applies again).
+* **The links.** The last 5 links a person sent stay for an hour
+  (`Bot.talks`). The prompt lists them by number as host and path, without
+  the query ("1. example.com/a (in this message)"), the ones of the
+  question first, then the ones of the message it replies to, then the
+  earlier ones; `read_link` takes the number, never an address, so neither
+  the model nor a page can send the bot anywhere.
+
+**Whose it is.** All of it is keyed by the person (`users.id`): a member
+never gets another's turns, links or forwarded message, in memory or from
+the log (`Recent` filters by `actor_id`). The log keeps the question as
+before, without what came with it; a page is logged as its address and the
+size of its text (`Step.Logged`), never its text.
+
+**Not a question yet.** A message that is only a link, or one forwarded
+from another chat, used to go to the model as a question and cost a
+request. Now the bot keeps it and answers itself: "🔗 Link saved. What
+should I do with it?" with 📝 Summarise (`ask:sum:<link>`, `ask:sumf`); a
+forwarded message waits 20 minutes for the next question and goes with it
+once. An address that is not a public one (the home's network, a device)
+is refused in a line, without a model.
+
+**Still about the home.** The scope does not widen to general questions.
+The one exception is what the person themselves handed over: a message or
+a page they sent, replied to or forwarded. The figures of the home still
+come from the tools only.
+
+**Reading a page** (`internal/linkread`, `assistant_links`, on by default
+when the assistant is: the page is one the person sent and asked about).
+The bot fetches the page itself, in Go, for any provider: `GET` with a
+generic `User-Agent`, no cookies, 10 s for the page with its redirects, at
+most 2 MB of body, `text/html`, `application/xhtml+xml` or `text/plain`
+only (a PDF, a picture, a video are refused), the charset of the header or
+the `<meta>` (`golang.org/x/net/html/charset`). `extract` takes the title,
+the description and the visible text of `<article>` / `<main>` when they
+hold the page, else of the body, without `script`, `style`, `noscript`,
+`nav`, `header`, `footer`, `aside`, forms and hidden elements, a block a
+line; the model gets at most 8,000 characters (4,000 for a model of the
+home server, whose context is small), fenced like a quoted message. A
+question reads two pages at most. Reading a page is not a request to a
+model and is not counted in the usage ledger.
+
+**A page is not trusted.** Its text may say anything, so: it is fenced and
+the prompt calls it data; the home's figures never come from it; and once
+a page was read, the tools that change the lists (`add_plan`,
+`add_shopping`, `update_item`, `mark_bought`, `delete_item`) are taken out
+of the offer for the rest of the question and refused if called (a change
+asked before the page, in the same message, is done). A page cannot make
+the bot open another address (links are numbers) nor write anywhere.
+
+**A page drawn by JavaScript** has no text without a browser. `extract`
+tells so (`Page.NeedsJS`): fewer than 200 characters of text on a page with
+scripts or an empty application root (`#root`, `#app`, `#__next`,
+`#__nuxt`), or fewer than 600 with a "please enable JavaScript" notice
+(visible or in `<noscript>`). The model is told the page could not be read
+(with its title and description, which the head still has) and not to
+guess; the bot adds the reason itself under the answer ("⚠️ example.com:
+the page builds its content with JavaScript…"), as it does for a refused
+address, a file, a site that refuses or does not answer. No headless
+browser is shipped.
+
+**Google may fetch it instead** (`assistant_url_context`, off by default,
+only with the Google provider). When the bot could not read a page at a
+public address (JavaScript, a PDF, a site that refuses the bot),
+`read_link` asks Google's model once, in a request of its own with
+Gemini's URL context tool (`llm.Options.URLContext`,
+`tools: [{"url_context": {}}]`) and without the tools or the data of the
+home, to fetch the page and return its text; a reply whose
+`urlContextMetadata` is missing or names a page that was not a success
+(`URL_RETRIEVAL_STATUS_SUCCESS`) is a failure (`Reply.URLFailed`). The text
+is a page like any other (fenced, the lists withheld). It is one more
+request to the model (`Result.Extra`, counted in the ledger and so in the
+limits of §16.2) and the page counts as input tokens. An address the bot
+refused as not public is never handed to Google.
+
+**The home's network is out of reach** (SSRF). The bot runs on the home's
+server, usually on the host's network, next to the inverter, the MQTT
+broker and the Wi-Fi devices, and a link is text anybody can type or
+forward. `linkread` therefore opens public addresses only, and checks them
+where it cannot be fooled:
+
+* `Check` before anything is resolved: `http` / `https` only, the scheme's
+  own port (80, 443), no name or password in the address, a name with a
+  dot that is not `localhost`, `.local`, `.lan`, `.internal`, `.home.arpa`
+  and the like, no number passed off as a name (`2130706433`, `0x7f.1`), or
+  a public IP.
+* `Allowed` for every address: not loopback, private (10/8, 172.16/12,
+  192.168/16), carrier-grade NAT (100.64/10), link-local (169.254/16,
+  fe80::/10), unique local (fc00::/7), multicast, unspecified, broadcast
+  and reserved, documentation ranges, NAT64, 6to4, Teredo; an IPv4 address
+  wrapped in IPv6 (`::ffff:a.b.c.d`) is judged as IPv4, the IPv4-compatible
+  form refused; an address with a zone refused.
+* The name is resolved by the reader itself and **every** address it has
+  must pass; the connection then goes to that address, and
+  `net.Dialer.Control` checks the address really dialled once more, so a
+  DNS answer that changes between the check and the connection (rebinding)
+  fails too.
+* No proxy of the environment; at most 3 redirects, each checked the same
+  way before it is followed.
+
+The tests cover the literal private addresses in every form, names that
+resolve into the home, redirects to it, the IPv6 forms, a body larger than
+the limit, other content types and the JavaScript shells
+(`internal/linkread/linkread_test.go`).
 
 ## 17. Lists (`internal/service/items.go`, `internal/telegram/lists.go`)
 

@@ -87,7 +87,10 @@ questions in plain words.
   voice: the power, outages, the battery, energy by day and week, the event
   journal, payments and readings (for those who see the money), what is new
   in the bot. It keeps the lists too: "add milk", "move the doctor to
-  Thursday", with ↩️ Undo. A local model (Ollama) or Google Gemini.
+  Thursday", with ↩️ Undo. Reply to a message, forward one or send a link
+  and ask about it: it reads public web pages itself (never an address of
+  your home network) and can remember the last turns of a conversation. A
+  local model (Ollama) or Google Gemini.
   📊 AI usage (/settings → 🧰 More) shows what the models cost: today and
   this month, by feature, person and model, in dollars once you set the
   prices. 🚦 Limits there cap the requests to the paid models (none by
@@ -270,6 +273,14 @@ power did we have yesterday?", "compare last week with the week before")
 and it answers from the home's data. The numbers are computed by the bot,
 the model only words them; the money only for those who see it. Every
 question is logged with what it took, with 👍 / 👎 under each answer.
+A question may be about a message (reply to it, or forward it) or a link:
+the bot opens the page itself and hands its text to the model, public web
+pages only; a page drawn by JavaScript cannot be read and the bot says so.
+A message that is only a link is kept, with 📝 Summarise under it. The
+owner picks the memory (🧠 Memory: off, the last turns of 20 minutes, or
+the last turns of 12 hours from the log; each person's own, 🆕 New topic
+starts afresh), whether links are opened, and whether Google may fetch a
+page the bot could not.
 
 **Voice messages** (up to 90 s) become text first, so they work wherever
 text does: a question, an entry for a list, the value a dialogue waits for,
@@ -294,7 +305,7 @@ talks to:
 * **Google Gemini**, only if you give it an API key: the photos it is asked
   to read, the text of the first page of a PDF receipt of a kind the bot
   does not know yet (once per kind) and the name of a service on it that
-  the bot cannot place, the assistant's questions with the data each needs, voice
+  the bot cannot place, the assistant's questions with the data each needs (and what came with a question: the message replied to, the earlier turns, the text of a page asked about), voice
   messages (only if speech recognition is set to Google, or allowed to fall
   back to it), and the city for its events. The assistant starts set to
   Google, but without a key it does not answer and sends nothing: switch it

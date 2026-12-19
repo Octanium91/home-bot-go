@@ -26,3 +26,9 @@ which build (`/about` in the bot, or `homebot -version`).
   first start.
 * `GET /api/token?token=…` puts the token in the URL: use it from a shell
   whose history you clear, or use the page.
+* The assistant opens links that people of the home send it (🧰 More →
+  🤖 Assistant → 🔗 Opens links). It fetches public web pages only: an
+  address of the home network, of the machine itself or of a device is
+  refused, also behind a redirect or a name that resolves there
+  (`internal/linkread`, `docs/ARCHITECTURE.md` §16.3). If the bot should
+  make no outbound web requests at all, switch it off.

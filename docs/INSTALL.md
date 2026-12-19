@@ -222,6 +222,14 @@ to keep the questions at home. A local model must support tool
 calling and fit an 8k context (`OLLAMA_CONTEXT_LENGTH=8192`); with no model
 chosen it takes the photo model. A free Google
 key allows a few requests a minute and a limited number a day.
+On the same screen: 🧠 Memory (off, short: the last turns of 20 minutes in
+the bot's memory, the default, or lasting: the last turns of 12 hours from
+the log; a small local model does better with short or off), 🔗 Opens
+links (on by default: the bot itself fetches a public page somebody sent
+and asked about; it needs outbound HTTP and HTTPS from the bot, and never
+opens addresses of the home network), and with Google 🌐 Google reads what
+the bot cannot (off by default: pages drawn by JavaScript or PDFs are then
+fetched by Google, one more paid request each).
 
 **What the models are asked** is counted in 🧰 More → 📊 AI usage: today and
 this month, by feature, person and model, in dollars (an estimate) once you

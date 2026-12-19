@@ -17,6 +17,8 @@ every subsystem is in `docs/ARCHITECTURE.md`, installation in
   `internal/assistant`, `internal/llm`, `internal/ollama`, `internal/gemini`:
   models. `internal/stt`: speech to text on the home's servers.
   `internal/pdfreceipt`: PDF receipts read in Go by learned layouts.
+  `internal/linkread`: the web pages the assistant reads, public addresses
+  only.
   `internal/aiusage`: the usage ledger of every model request; the owner's
   limits on the paid ones are checked in `internal/telegram/ai_limits.go`.
   `internal/repository/postgres`: storage.
@@ -53,6 +55,9 @@ end-to-end test is `make e2e` (Docker). New behaviour comes with tests.
   and off by default where they send anything outside the home.
 * Secrets (the bot token, API keys, device keys) are sealed in the database
   (`internal/secret`); never log them or put them in the settings file.
+* The bot sits in the home network. Anything that opens an address a person
+  or a page supplied goes through `internal/linkread` (public addresses
+  only, checked when dialled); never `http.Get` such an address.
 * Go sources are LF (`.gitattributes`); keep the line endings of other files
   as they are.
 * Docs and tests use generic data: `192.168.1.x`, Kyiv or Lviv, synthetic
