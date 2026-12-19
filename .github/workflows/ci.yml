@@ -123,7 +123,7 @@ jobs:
           # and Docker pulls the variant of the machine it runs on.
           mkdir -p dist/home-bot
           python3 scripts/release/compose.py docker-compose.yml "$IMAGE:$TAG" > dist/home-bot/docker-compose.yml
-          cp .env.example docs/INSTALL.md dist/home-bot/
+          cp .env.example docs/INSTALL.md docker-compose.voice.yml dist/home-bot/
           sed -i "s/build-N/$TAG/g" dist/home-bot/INSTALL.md
           (cd dist && zip -qr "homebot-$TAG-docker-compose.zip" home-bot && rm -rf home-bot)
           (cd dist && sha256sum homebot-* > SHA256SUMS)
@@ -138,7 +138,7 @@ jobs:
             echo "> $subject"
             echo
             echo "* \`homebot-linux-386\`, \`homebot-linux-amd64\`, \`homebot-linux-arm64\`: the static binary (\`chmod +x\`; \`./homebot -version\` prints the build)."
-            echo "* \`homebot-$TAG-docker-compose.zip\`: \`docker-compose.yml\` with \`.env.example\` and \`INSTALL.md\`, one for every platform: it runs \`$IMAGE:$TAG\`, which holds linux/386, linux/amd64 and linux/arm64, and Docker pulls the one of the machine."
+            echo "* \`homebot-$TAG-docker-compose.zip\`: \`docker-compose.yml\` with \`.env.example\`, \`INSTALL.md\` and the optional \`docker-compose.voice.yml\` (a speech server for voice messages), one for every platform: it runs \`$IMAGE:$TAG\`, which holds linux/386, linux/amd64 and linux/arm64, and Docker pulls the one of the machine."
             echo "* \`SHA256SUMS\` of the files."
           } > notes.md
           gh release create "$TAG" dist/homebot-* dist/SHA256SUMS \

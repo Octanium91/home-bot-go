@@ -1,0 +1,59 @@
+# Optional: a speech server of the home for voice messages (whisper.cpp).
+#
+# The bot does not need it: speech recognition is off until the owner picks
+# who listens (/settings -> More -> Speech recognition), and Ollama or Google
+# can do it too. With this server the voice never leaves the machine.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.voice.yml up -d
+#
+# (or name both files once in .env: COMPOSE_FILE=docker-compose.yml:docker-compose.voice.yml)
+#
+# Then give the bot its address in the settings: http://whisper:8080 in
+# Docker's usual network, http://127.0.0.1:8178 for a bot with
+# network_mode: host. docs/INSTALL.md, "Voice messages", has the rest.
+#
+# * The server has no login, so its port is published on the loopback of the
+#   host only. Do not open it to the network.
+# * The model is downloaded once, at the first start, into the whispermodels
+#   volume (large-v3-turbo-q8_0: about 0.9 GB, good Ukrainian and Russian on
+#   a processor; q5_0 files are slower there, not faster).
+# * WHISPER_CPUS and WHISPER_THREADS bound what a transcription takes from
+#   the machine, so that the bot (and the reading of the inverters) is never
+#   starved: leave at least a couple of cores free.
+# * The image is pinned to a commit of whisper.cpp (v1.9.6) and its digest,
+#   linux/amd64. For linux/arm64 set WHISPER_IMAGE in .env to
+#   ghcr.io/ggml-org/whisper.cpp:main-arm64-96ec4d9823e9d0211944172da35f9f29134af990
+#   Upstream publishes no linux/386 image.
+
+services:
+  whisper:
+    image: ${WHISPER_IMAGE:-ghcr.io/ggml-org/whisper.cpp:main-96ec4d9823e9d0211944172da35f9f29134af990@sha256:4dfb768b5c2bbdffb327ef4cd9cb49e7e93e15762309c0fdc57c8bf387401deb}
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "-c"]
+    # --convert: the server decodes what it gets (the OGG/Opus of a voice
+    # message) with its own ffmpeg; --inference-path: the OpenAI-style path
+    # the bot asks; -l auto: the language of a request that names none is
+    # detected (the bot names the speaker's language unless told otherwise).
+    command:
+      - |
+        set -e
+        model="/models/ggml-${WHISPER_MODEL:-large-v3-turbo-q8_0}.bin"
+        if [ ! -s "$$model" ]; then
+          echo "whisper: downloading $$model (once)"
+          curl -fL --retry 5 --retry-delay 5 -o "$$model.part" \
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-${WHISPER_MODEL:-large-v3-turbo-q8_0}.bin"
+          mv "$$model.part" "$$model"
+        fi
+        exec whisper-server -m "$$model" --host 0.0.0.0 --port 8080 \
+          --convert --inference-path /v1/audio/transcriptions -l auto -t ${WHISPER_THREADS:-4}
+    ports:
+      - "127.0.0.1:${WHISPER_PORT:-8178}:8080"
+    volumes:
+      - whispermodels:/models
+    deploy:
+      resources:
+        limits:
+          cpus: "${WHISPER_CPUS:-4}"
+
+volumes:
+  whispermodels:

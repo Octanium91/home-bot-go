@@ -35,7 +35,10 @@ RUN pkg=github.com/Octanium91/home-bot-go/internal/buildinfo \
 # ---- Runtime stage (Alpine only) -------------------------------------------
 FROM alpine:3.25
 
-RUN apk add --no-cache ca-certificates tzdata \
+# opus-tools is opusdec: it turns the OGG/Opus of a voice message into WAV for
+# the speech models of Ollama, which take nothing else (internal/stt); about
+# 1.2 MB with its libraries.
+RUN apk add --no-cache ca-certificates tzdata opus-tools \
     && adduser -D -H -u 10001 homebot \
     && mkdir /data && chown homebot:homebot /data && chmod 700 /data
 

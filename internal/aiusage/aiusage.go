@@ -1,5 +1,5 @@
 // Package aiusage keeps the usage ledger of the models (domain.AIUsage):
-// every request to Gemini or Ollama, by the feature that sent it, the
+// every request to Gemini, Ollama or the local speech server, by the feature that sent it, the
 // person and the day, and sums it up for the owner's screen.
 package aiusage
 
@@ -45,9 +45,10 @@ func Local(t time.Time, loc *time.Location) time.Time {
 	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 }
 
-// Billed reports whether requests to the provider cost money: Ollama runs
-// on the home's own machine.
-func Billed(provider string) bool { return provider != "ollama" }
+// Billed reports whether requests to the provider cost money: Ollama and
+// the local speech server ("local", stt.ProviderLocal) run on the home's
+// own machine.
+func Billed(provider string) bool { return provider != "ollama" && provider != "local" }
 
 // Totals is a sum of usage rows.
 type Totals struct {

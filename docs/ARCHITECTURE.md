@@ -34,6 +34,8 @@ bills, reports) and monitors solar/hybrid inverters on the local network.
 │  internal/ocr                 photo reading: prompt, parsing, chain  │
 │  internal/ollama, gemini      the photo readers (ocr.Reader) and     │
 │                               the assistant's models (llm.Chatter)   │
+│  internal/stt                 speech to text on the home's servers   │
+│                               (whisper.cpp, Ollama), OGG → WAV       │
 │  internal/weather             a city's weather (Open-Meteo)          │
 │  internal/inverter/discovery  LAN scanner (domain.Scanner)           │
 │  internal/inverter/driver     driver factory (domain.DriverFactory)  │
@@ -89,7 +91,7 @@ See [`migrations/00001_init.sql`](../migrations/00001_init.sql).
 | `assistant_requests` | every question to the assistant (§16): the home and who asked (role, language of the answer), the question, the answer, the status and error, provider, model, `prompt_version`, rounds, tokens, duration, the 👍/👎 `feedback`; pruned with the journal (`history_months`) (migration 00014) |
 | `assistant_steps` | the tool calls of a question in order: round, tool, arguments (`JSONB`), the result the model got, rows, whether rows were left out, error, duration |
 | `locations` | city + address (1:1 with user; set in `/settings` → More, the wizard does not ask) |
-| `home_settings` | whether the home is rented (`rent_enabled`; an own home has no rent, `rent_currency` stays the household currency) and since when (`rent_since`: months due before are never overdue), rent amount (minor units) / currency / due day / remind-days, `utilities_enabled` (the utilities line of the home status), `utilities_day` / `utilities_repeat_days` (the utilities reminder: 0 is off; again every 2, 3, 5 or 7 days), meter day / remind-days, the meters of the home (`meters`, all five by default; empty: no readings; a day/night electricity meter is `electricity_day` and `electricity_night` in place of `electricity`; `meters_since`: when a home without meters got some), notify hour, history retention (`history_months`, 1..24, default 3), the photo readers (`ocr_ollama_*`, `ocr_gemini_*`: switches, address, models, the Gemini key), the assistant (`assistant_enabled`, `assistant_provider` `ollama`/`gemini`, `assistant_model`, empty: the photo reader's model; migration 00015) |
+| `home_settings` | whether the home is rented (`rent_enabled`; an own home has no rent, `rent_currency` stays the household currency) and since when (`rent_since`: months due before are never overdue), rent amount (minor units) / currency / due day / remind-days, `utilities_enabled` (the utilities line of the home status), `utilities_day` / `utilities_repeat_days` (the utilities reminder: 0 is off; again every 2, 3, 5 or 7 days), meter day / remind-days, the meters of the home (`meters`, all five by default; empty: no readings; a day/night electricity meter is `electricity_day` and `electricity_night` in place of `electricity`; `meters_since`: when a home without meters got some), notify hour, history retention (`history_months`, 1..24, default 3), the photo readers (`ocr_ollama_*`, `ocr_gemini_*`: switches, address, models, the Gemini key), the assistant (`assistant_enabled`, `assistant_provider` `ollama`/`gemini`, `assistant_model`, empty: the photo reader's model; migration 00015), speech recognition (§16: `voice_provider` ``/`local`/`ollama`/`gemini`, empty: off; `voice_local_url`, `voice_local_model`, `voice_ollama_model`, `voice_language` ``: the speaker's / `auto` / a language code, `voice_fallback`: Google may take over; migration 00031, which sets `gemini` for the homes whose assistant was on with a Google key) |
 | `dialog_states` | persisted FSM session (`state`, `data JSONB`) — the "onboarding params" while the wizard runs |
 | `payments` | rent payments and utility bills; `period` = first day of covered month; `created_by` who recorded it |
 | `meter_readings` | one row per meter per period; `submitted_at` set on confirmation (`submitted_by` who confirmed); `created_by` who recorded it |
@@ -860,7 +862,7 @@ each returns nil on context cancellation.
 | `inverter.*` | monitor alert messages, status output |
 | `assistant.*` | the assistant in the chat: its settings screen, thinking, failures, feedback, undo |
 | `lists.*` | 📝 Lists: plans, notes, shopping, their cards |
-| `voice.*` | voice messages: what was heard, why it could not be |
+| `voice.*` | voice messages: what was heard, why it could not be; the speech recognition screen (`voice.settings.*`) |
 | `devices.*` | 📡 Devices: the list and cards, the broker, the schedules, the conditions, the Wi-Fi devices |
 | `web.*` | the web panel (§15) |
 
@@ -995,6 +997,7 @@ repository is a no-op, a failure is logged).
 | `device` | `device_added`, `device_removed`, `device_key_renewed`, `device_registered`, `device_online`, `device_offline`, `device_action`, `device_checked`, `device_notified`, `device_rejected` | `devices.Hub` (§18) | `device` (its id) always; a manifest's `name`, `fw` and counts; an action's `action`, `params`, `req` and `ok` / `text` / `ms` or `error`; a check's `req`, `ok` / `text` / `ms` or `error`; a notification's `id`, `text`; a refused message's `kind`, `why` (at most once an hour per device and kind); `schedule` on an action a schedule sent |
 | `device` | `device_schedule_added`, `device_schedule_changed`, `device_schedule_removed`, `device_schedule_paused`, `device_schedule_resumed`, `device_schedule_missed`, `device_schedule_skipped` | `devices.Schedules` (§18) | `schedule` (its id), `device`, `action`; when: `kind`, `spec`, `params`, `conditions`; a pause's `why`; a skip's `due`, `condition` and `now` (its value then, "" not known); a miss's `due` and `why` (`bot_down`, `offline`, `broker`, `clock`, `unknown`, or why a command checked a moment before was refused: `not_allowed`, `action_gone`, `params`, `error`) |
 | `bot` | `update_available` | telegram (updates.go) | `build` (the newer release), `current`, `entries` (how many new), `url`, `told` (how many people) |
+| `bot` | `voice_fallback`, `voice_failed` | telegram (voice.go; §16) | Google took over from a server of the home (allowed by the owner): `from`, `to`, `reason`, `seconds`; a voice message nobody turned into text: `provider`, `model`, `reason` (`unavailable`, `timeout`, `model`, `no_audio`, `no_endpoint`, `no_decoder`, `auth`, `quota`, `invalid`, `failed`), `seconds` |
 | `people` | `invite_created`, `invite_revoked`, `member_joined`, `member_role`, `member_blocked`, `member_unblocked`, `member_removed` | service Home (members.go) | `invite_id`, `role` and `expires_at`; the `member_id`, `name`, `role` (`from` / `to`), `again` for a member who came back |
 
 Every entry names who caused it (`actor_id`, from the context of the request:
@@ -1402,18 +1405,58 @@ model cannot be reached, Google's quota is used up, Google refuses the key
 (to the owner). A person asks at most 30 questions an hour. ❓ Help adds a
 line about asking while the assistant is on.
 
-**Voice messages** (`internal/telegram/voice.go`, `gemini.Client.Transcribe`).
-A voice message becomes text before it is routed (`route`), so whatever
-takes text takes a voice too: a question, the value a dialogue waits for, a
-command. Google's model listens (the audio inline, Telegram's OGG/Opus, up
-to 90 s), with the photo reader's key, while the home's assistant is on;
-otherwise the person is told how to switch it on (the owner) or to write.
-The prompt names the languages the person most likely speaks (theirs
-first, then Ukrainian or Russian): without it a short message came back in
-another language (a Russian phrase heard as Polish). The bot quotes what it
-heard ("🎤 «…»") as a reply to the voice, then goes on with those words; the
-transcription is logged (`[voice] N s`) and counts against the person's
-questions an hour.
+**Voice messages** (`internal/telegram/voice.go`, `internal/stt`,
+`gemini.Client.Transcribe`). A voice message (Telegram's OGG/Opus, up to
+90 s) becomes text before it is routed (`route`), so whatever takes text
+takes a voice too: a question, the value a dialogue waits for, a command.
+It does not depend on the assistant: only the question path needs it on.
+Who listens is a setting of the home (`domain.VoiceSettings`, off by
+default; ⚙️ → 🧰 More → 🎙 Speech recognition, `settings_voice.go`,
+`set:stt`); all three are an `llm.Transcriber`:
+
+| Provider | Client | What goes out |
+|---|---|---|
+| `local`, a speech server of the home | `stt.Local`: multipart `POST {url}/v1/audio/transcriptions` (whisper.cpp server with `--inference-path` and `--convert`, speaches; an address with a path of its own is kept) | the OGG as it is, `language`, `prompt`, `temperature` 0, `response_format` `json`, `model` when one is named |
+| `ollama`, an audio model of the home's Ollama (at the photo reader's address) | `stt.Ollama`: the same path of Ollama's OpenAI-style API, which takes WAV only | the voice decoded to 16 kHz mono WAV (`stt.Decoder`), `model`, `language`, `prompt` |
+| `gemini` | `gemini.Client.Transcribe`, with the photo reader's key (the assistant's model when it is Google's) | the audio inline and a prompt that names the languages |
+
+The bot does what it can itself and the model gets the least: for a server
+of the home the language is a code (the hint of the settings: the
+speaker's language by default, since a Whisper model that detects the
+language picks one for every 30 s and mixes Ukrainian with Russian; `auto`
+sends none), the `prompt` is a vocabulary built in Go (`voiceVocabulary`,
+`stt.Prompt`: the lists, the meters of the home, the newest shopping
+entries, at most 400 characters), and what such models make up on silence
+("Thanks for watching", "Субтитры сделал …", `[BLANK_AUDIO]`) is dropped in
+Go (`stt.Clean`). Google gets no vocabulary and the languages in words
+(theirs first, then Ukrainian or Russian): without them a short message
+came back in another language (a Russian phrase heard as Polish).
+
+A server of the home hears one message at a time (`Bot.voiceTurn`; Ollama
+also holds `Bot.gpu`, like a photo read) within two minutes, Google within
+one. Ollama's WAV comes from `stt.ExecDecoder`: `opusdec` (opus-tools, in
+the image, about 1.2 MB) or an `ffmpeg` of the machine, run with the voice
+on stdin; the header a decoder leaves unfinished in a pipe is written anew
+and stereo is mixed down (`normalizeWAV`). A build without either answers
+`stt.ErrNoDecoder` and says so. Refusals are typed: `stt.ErrNoAudio` (400,
+the model does not take sound), `stt.ErrNoEndpoint` (404 of the path: an
+Ollama from before the API, a wrong address), `ocr.ErrModelNotFound` (not
+pulled), `ocr.ErrUnavailable` (5xx, no connection), a deadline.
+
+When the provider fails, Google takes over only if the owner allowed it
+(`voice_fallback`, off by default: no tokens are spent silently), which is
+journaled (`voice_fallback`); a message nobody turned into text is too
+(`voice_failed`), and whoever sets the home up reads why in the chat. 🔎
+Check sends `stt.TestClip`, a second of a tone made in Go (no recording of
+a voice is kept with the bot), and tells how long the answer took; for
+Ollama it first asks `/api/show` whether the model has the `audio`
+capability (not pulled: `ollama pull …`; no sound: a model that has it is
+named). The bot quotes what it heard ("🎤 «…»") as a reply to the voice,
+then goes on with those words; every transcription, failed ones included,
+goes to the usage ledger and to the assistant's log (`[voice] N s`) under
+its provider and model, and counts against the person's questions an hour.
+The optional whisper.cpp service is `docker-compose.voice.yml`
+(`docs/INSTALL.md`).
 
 ### 16.1 AI usage (`internal/aiusage`, `internal/telegram/settings_ai.go`)
 
@@ -1423,9 +1466,12 @@ the photo readers through `readWith` (each reader asked, from
 `ocr.Result.Calls`; Gemini reports `usageMetadata`, Ollama its eval counts),
 the assistant once per question (`rounds + retries` requests), the digest's
 AI parts (on the person; a request with Google Search on counts one search,
-though Gemini may run several queries in it), voice messages and the PDF
-layout and service questions. The day is the home's local date. Ollama runs
-on the home's own machine: it is counted but never priced.
+though Gemini may run several queries in it), voice messages (under the
+provider that heard them: `local`, `ollama` or `gemini`) and the PDF
+layout and service questions. The day is the home's local date. Ollama and
+the local speech server run on the home's own machine: they are counted
+(with the tokens they report, none for whisper.cpp) but never priced
+(`aiusage.Billed`).
 
 ⚙️ Settings → 🧰 More → 📊 AI usage (`set:aiu`) shows today and this month:
 totals, by feature, the five people who used the most and the models. The

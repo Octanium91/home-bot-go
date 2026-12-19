@@ -15,7 +15,7 @@ every subsystem is in `docs/ARCHITECTURE.md`, installation in
   digests. `internal/inverter`: discovery, protocols, monitoring.
   `internal/devices` (+ `devices/wifi/*`): MQTT and Wi-Fi devices, schedules.
   `internal/assistant`, `internal/llm`, `internal/ollama`, `internal/gemini`:
-  models. `internal/repository/postgres`: storage.
+  models. `internal/stt`: speech to text on the home's servers. `internal/repository/postgres`: storage.
 * `internal/i18n/locales/*.{en,uk,ru}.json`: every user-facing text.
 * `internal/changelog/changelog.json`: what each build brought.
 * `migrations/`: goose migrations, applied by the bot at start.

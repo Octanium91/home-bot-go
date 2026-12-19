@@ -171,6 +171,9 @@ type HomeSettings struct {
 	// Assistant is the assistant that answers questions about the home.
 	Assistant AssistantSettings
 
+	// Voice selects who turns voice messages into text.
+	Voice VoiceSettings
+
 	UpdatedAt time.Time
 }
 
@@ -199,6 +202,52 @@ type AssistantSettings struct {
 	Provider string
 	Model    string
 }
+
+// The providers of speech recognition (VoiceSettings.Provider).
+const (
+	// VoiceOff: voice messages are not listened to.
+	VoiceOff = ""
+	// VoiceLocal: a speech server of the home with the OpenAI-style
+	// transcription API (whisper.cpp server, speaches).
+	VoiceLocal = "local"
+	// VoiceOllama: an audio model of the home's Ollama.
+	VoiceOllama = "ollama"
+	// VoiceGemini: Google's model, with the photo reader's key.
+	VoiceGemini = "gemini"
+)
+
+// VoiceProviders lists the providers in the order they are offered.
+var VoiceProviders = []string{VoiceOff, VoiceLocal, VoiceOllama, VoiceGemini}
+
+// The language hints of speech recognition (VoiceSettings.Language) besides
+// a language code: the language of the person who speaks, and no hint.
+const (
+	VoiceLangPerson = ""
+	VoiceLangAuto   = "auto"
+)
+
+// VoiceLanguages lists the hints in the order they are offered.
+var VoiceLanguages = []string{VoiceLangPerson, VoiceLangAuto, string(LangUK), string(LangRU), string(LangEN)}
+
+// VoiceSettings select who turns voice messages into text (off until the
+// owner picks a provider) and how. The local server needs its address
+// (LocalURL; LocalModel only when the server asks for one), Ollama a model
+// that takes sound (OllamaModel; the address is the photo reader's), Google
+// the photo reader's key. Language is the hint given to the model: the
+// person's language (VoiceLangPerson), none (VoiceLangAuto) or a language
+// code. Fallback lets Google's model take over when the chosen one fails;
+// it is off unless asked for, so that no tokens are spent silently.
+type VoiceSettings struct {
+	Provider    string
+	LocalURL    string
+	LocalModel  string
+	OllamaModel string
+	Language    string
+	Fallback    bool
+}
+
+// On reports whether a provider is picked.
+func (v VoiceSettings) On() bool { return v.Provider != VoiceOff }
 
 // DefaultDigestHour and DefaultEveningHour are the hours of the digests
 // until the person picks others.

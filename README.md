@@ -236,9 +236,17 @@ right on the card and remembered. The learned layouts are listed in
 switches it on, anybody in the home can ask in their own words ("how much
 power did we have yesterday?", "compare last week with the week before")
 and it answers from the home's data. The numbers are computed by the bot,
-the model only words them; the money only for those who see it. Voice
-messages work too (Gemini listens, up to 90 s). Every question is logged
-with what it took, with 👍 / 👎 under each answer.
+the model only words them; the money only for those who see it. Every
+question is logged with what it took, with 👍 / 👎 under each answer.
+
+**Voice messages** (up to 90 s) become text first, so they work wherever
+text does: a question, an entry for a list, the value a dialogue waits for,
+with or without the assistant. Who listens is the owner's choice (🧰 More →
+🎙 Speech recognition), off until made: a speech server of your own
+(whisper.cpp from the optional `docker-compose.voice.yml`, or any server
+with the OpenAI-style transcription API), a model of your Ollama that takes
+sound, or Google. With the first two the voice stays at home; Google takes
+over from them only if you allow it.
 
 ## What leaves the home
 
@@ -254,7 +262,8 @@ talks to:
 * **Google Gemini**, only if you give it an API key: the photos it is asked
   to read, the text of the first page of a PDF receipt of a kind the bot
   does not know yet (once per kind), the assistant's questions with the data each needs, voice
-  messages, and the city for its events. The assistant starts set to
+  messages (only if speech recognition is set to Google, or allowed to fall
+  back to it), and the city for its events. The assistant starts set to
   Google, but without a key it does not answer and sends nothing: switch it
   to the home server (🧰 More → 🤖 Assistant) to keep the questions at home. With Ollama on your own machine and no key, nothing
   goes to Google.

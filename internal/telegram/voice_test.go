@@ -70,14 +70,15 @@ func TestVoiceBecomesAQuestion(t *testing.T) {
 	onboardWithoutInverter(t, tb)
 	chats, log := withListener(t, tb, "How much power did we have yesterday?")
 
-	// The assistant off: the voice is not listened to; the owner is told how.
-	tb.voice(t, 5)
-	tb.expectLast(t, "Voice messages need the assistant with a Google key")
-
+	// Nobody listens until the owner picks who: the owner is told where.
 	tb.setSettings(t, func(s *domain.HomeSettings) {
 		s.Assistant = domain.AssistantSettings{Enabled: true, Provider: ocr.ReaderGemini}
 		s.OCR.GeminiKey = "AIzaTestKey0123456789abcdefghijklmnop"
 	})
+	tb.voice(t, 5)
+	tb.expectLast(t, "Voice messages need speech recognition: ⚙️ Settings → 🧰 More → 🎙 Speech recognition")
+
+	tb.setSettings(t, func(s *domain.HomeSettings) { s.Voice.Provider = domain.VoiceGemini })
 	tb.voice(t, 5)
 	var quoted, placeholder sentMessage
 	for _, m := range tb.api.msgs {
@@ -110,7 +111,7 @@ func TestVoiceBecomesAQuestion(t *testing.T) {
 	for _, u := range tb.aiRows() {
 		features[u.Feature] = u
 	}
-	if v := features[domain.AIVoice]; v.PromptTokens != 90 || v.Provider != ocr.ReaderGemini || len(features) != 2 || features[domain.AIAssistant].Requests < 1 {
+	if v := features[domain.AIVoice]; v.PromptTokens != 90 || v.Provider != ocr.ReaderGemini || v.Model == "" || len(features) != 2 || features[domain.AIAssistant].Requests < 1 {
 		t.Errorf("ledger = %+v", tb.aiRows())
 	}
 
@@ -125,6 +126,7 @@ func TestVoiceAnswersADialogue(t *testing.T) {
 	tb.setSettings(t, func(s *domain.HomeSettings) {
 		s.Assistant = domain.AssistantSettings{Enabled: true, Provider: ocr.ReaderGemini}
 		s.OCR.GeminiKey = "AIzaTestKey0123456789abcdefghijklmnop"
+		s.Voice.Provider = domain.VoiceGemini
 	})
 	// A dialogue that waits for text takes the words of a voice message.
 	tb.text(t, "/settings")

@@ -156,6 +156,18 @@ func TestHomeSettingsDefaultsAndValidation(t *testing.T) {
 		{"gemini ok", func(s *domain.HomeSettings) {
 			s.OCR = domain.OCRSettings{GeminiEnabled: true, GeminiKey: "AIzaSyA1234567890abcdefghijklmnopqrstu", GeminiModel: "gemini-3.5-flash"}
 		}, ""},
+		{"voice local ok", func(s *domain.HomeSettings) {
+			s.Voice = domain.VoiceSettings{Provider: domain.VoiceLocal, LocalURL: "http://192.168.1.5:8178", LocalModel: "Systran/faster-whisper-small", Language: "uk", Fallback: true}
+		}, ""},
+		{"voice ollama not set up yet", func(s *domain.HomeSettings) { s.Voice.Provider = domain.VoiceOllama }, ""},
+		{"voice gemini, auto", func(s *domain.HomeSettings) {
+			s.Voice = domain.VoiceSettings{Provider: domain.VoiceGemini, Language: domain.VoiceLangAuto}
+		}, ""},
+		{"voice unknown provider", func(s *domain.HomeSettings) { s.Voice.Provider = "vosk" }, ReasonVoiceProvider},
+		{"voice unknown language", func(s *domain.HomeSettings) { s.Voice.Language = "pl" }, ReasonLanguage},
+		{"voice url without scheme", func(s *domain.HomeSettings) { s.Voice.LocalURL = "whisper:8080" }, ReasonURL},
+		{"voice model with a space", func(s *domain.HomeSettings) { s.Voice.OllamaModel = "gemma4 e4b" }, ReasonModel},
+		{"voice local model with a space", func(s *domain.HomeSettings) { s.Voice.LocalModel = "large v3" }, ReasonModel},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

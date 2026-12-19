@@ -389,6 +389,24 @@ func TestHomeSettings(t *testing.T) {
 	mustErrIs(t, "unknown provider", settings.Upsert(ctx, s), domain.ErrValidation)
 	s.Assistant.Provider = "gemini"
 
+	// Speech recognition: off until picked; every field is kept; a provider
+	// or a language nobody knows fails.
+	if got.Voice != (domain.VoiceSettings{}) {
+		t.Errorf("voice of a home that picked nothing = %+v", got.Voice)
+	}
+	s.Voice = domain.VoiceSettings{Provider: domain.VoiceLocal, LocalURL: "http://192.168.1.20:8178", LocalModel: "large-v3-turbo",
+		OllamaModel: "gemma4:e4b", Language: "uk", Fallback: true}
+	mustNoErr(t, "upsert the voice", settings.Upsert(ctx, s))
+	if got, err = settings.Get(ctx, u.ID); err != nil || got.Voice != s.Voice {
+		t.Errorf("voice = %+v, %v", got.Voice, err)
+	}
+	s.Voice.Provider = "vosk"
+	mustErrIs(t, "unknown voice provider", settings.Upsert(ctx, s), domain.ErrValidation)
+	s.Voice.Provider, s.Voice.Language = domain.VoiceOllama, "pl"
+	mustErrIs(t, "unknown voice language", settings.Upsert(ctx, s), domain.ErrValidation)
+	s.Voice = domain.VoiceSettings{}
+	mustNoErr(t, "upsert the voice off", settings.Upsert(ctx, s))
+
 	// History retention: 0 means the default, 1..24 is stored, beyond fails.
 	s.HistoryMonths = 0
 	mustNoErr(t, "upsert default history", settings.Upsert(ctx, s))

@@ -25,7 +25,8 @@ SELECT user_id, rent_amount, rent_currency, rent_day, rent_remind_days, rent_ena
        meter_day, meter_remind_days, notify_hour, history_months, meters,
        ocr_ollama_enabled, ocr_ollama_url, ocr_ollama_model,
        ocr_gemini_enabled, ocr_gemini_key, ocr_gemini_model,
-       assistant_enabled, assistant_provider, assistant_model, utilities_day, utilities_repeat_days, updated_at
+       assistant_enabled, assistant_provider, assistant_model, utilities_day, utilities_repeat_days,
+       voice_provider, voice_local_url, voice_local_model, voice_ollama_model, voice_language, voice_fallback, updated_at
   FROM home_settings
  WHERE user_id = $1`
 
@@ -35,8 +36,10 @@ INSERT INTO home_settings (user_id, rent_amount, rent_currency, rent_day, rent_r
                            ocr_ollama_enabled, ocr_ollama_url, ocr_ollama_model,
                            ocr_gemini_enabled, ocr_gemini_key, ocr_gemini_model,
                            rent_enabled, utilities_enabled, rent_since, meters_since,
-                           assistant_enabled, assistant_provider, assistant_model, utilities_day, utilities_repeat_days)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
+                           assistant_enabled, assistant_provider, assistant_model, utilities_day, utilities_repeat_days,
+                           voice_provider, voice_local_url, voice_local_model, voice_ollama_model, voice_language, voice_fallback)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25,
+        $26, $27, $28, $29, $30, $31)
 ON CONFLICT (user_id) DO UPDATE
    SET rent_amount        = EXCLUDED.rent_amount,
        rent_currency      = EXCLUDED.rent_currency,
@@ -62,6 +65,12 @@ ON CONFLICT (user_id) DO UPDATE
        assistant_model    = EXCLUDED.assistant_model,
        utilities_day      = EXCLUDED.utilities_day,
        utilities_repeat_days = EXCLUDED.utilities_repeat_days,
+       voice_provider     = EXCLUDED.voice_provider,
+       voice_local_url    = EXCLUDED.voice_local_url,
+       voice_local_model  = EXCLUDED.voice_local_model,
+       voice_ollama_model = EXCLUDED.voice_ollama_model,
+       voice_language     = EXCLUDED.voice_language,
+       voice_fallback     = EXCLUDED.voice_fallback,
        updated_at         = now()
 RETURNING updated_at`
 )
@@ -80,7 +89,8 @@ func (r *HomeSettings) Get(ctx context.Context, userID int64) (*domain.HomeSetti
 		&s.MeterDay, &s.MeterRemindDays, &s.NotifyHour, &s.HistoryMonths, &meters,
 		&o.OllamaEnabled, &o.OllamaURL, &o.OllamaModel,
 		&o.GeminiEnabled, &o.GeminiKey, &o.GeminiModel,
-		&s.Assistant.Enabled, &s.Assistant.Provider, &s.Assistant.Model, &s.UtilitiesDay, &s.UtilitiesRepeatDays, &s.UpdatedAt,
+		&s.Assistant.Enabled, &s.Assistant.Provider, &s.Assistant.Model, &s.UtilitiesDay, &s.UtilitiesRepeatDays,
+		&s.Voice.Provider, &s.Voice.LocalURL, &s.Voice.LocalModel, &s.Voice.OllamaModel, &s.Voice.Language, &s.Voice.Fallback, &s.UpdatedAt,
 	)
 	if err != nil {
 		return nil, wrapErr("get home settings", err)
@@ -136,6 +146,7 @@ func (r *HomeSettings) Upsert(ctx context.Context, s *domain.HomeSettings) error
 		o.GeminiEnabled, key, o.GeminiModel,
 		s.RentEnabled, s.UtilitiesEnabled, nullableTime(s.RentSince), nullableTime(s.MetersSince),
 		ast.Enabled, ast.Provider, ast.Model, s.UtilitiesDay, repeat,
+		s.Voice.Provider, s.Voice.LocalURL, s.Voice.LocalModel, s.Voice.OllamaModel, s.Voice.Language, s.Voice.Fallback,
 	).Scan(&s.UpdatedAt)
 	if err != nil {
 		return wrapErr("upsert home settings", err)

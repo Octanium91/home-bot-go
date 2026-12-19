@@ -50,6 +50,7 @@ import (
 	"github.com/Octanium91/home-bot-go/internal/llm"
 	"github.com/Octanium91/home-bot-go/internal/ocr"
 	"github.com/Octanium91/home-bot-go/internal/service"
+	"github.com/Octanium91/home-bot-go/internal/stt"
 )
 
 const (
@@ -280,6 +281,11 @@ type Bot struct {
 	// gpu is held while the home server's model works (a photo read, an
 	// answer of the assistant): one at a time on one graphics chip.
 	gpu sync.Mutex
+	// voiceTurn lets a speech server of the home hear one voice message at
+	// a time; voiceDecoder turns a voice message into WAV for the servers
+	// that take nothing else (voice.go).
+	voiceTurn    sync.Mutex
+	voiceDecoder stt.Decoder
 }
 
 // lockUser takes the per-user mutex of the stateless handlers and returns
@@ -369,6 +375,8 @@ func newBot(cfg *config.Config, deps Deps, a api) *Bot {
 		now:       time.Now,
 		askTurn:   make(chan struct{}, 1),
 		askRate:   newRateLimit(askPerHour, time.Hour),
+
+		voiceDecoder: stt.NewDecoder(),
 	}
 	if a == nil {
 		// Telegram's limits; the tests' fake api has none.

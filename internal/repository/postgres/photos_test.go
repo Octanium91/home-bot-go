@@ -284,6 +284,63 @@ VALUES ($1, 7, 'f', DATE '2026-09-01', 'review', 'meter') RETURNING id`, userID)
 	mustNoErr(t, "migrate down to 5", err)
 }
 
+// TestVoiceSettingsMigration: migration 31 keeps the voice of the homes
+// that had it (the assistant on with a Google key: Google's model heard
+// their voice messages) and leaves speech recognition off for the others.
+func TestVoiceSettingsMigration(t *testing.T) {
+	ctx, pool := newTestPool(t)
+	provider, err := goose.NewProvider(goose.DialectPostgres, stdlib.OpenDBFromPool(pool), migrations.FS)
+	mustNoErr(t, "provider", err)
+	t.Cleanup(func() { _ = provider.Close() })
+	_, err = provider.UpTo(ctx, 30)
+	mustNoErr(t, "migrate to 30", err)
+
+	homes := map[string]struct {
+		assistant bool
+		provider  string
+		key       string
+		want      string
+	}{
+		"heard by Google":              {true, "gemini", "sealed-key", domain.VoiceGemini},
+		"assistant on the home server": {true, "ollama", "sealed-key", domain.VoiceGemini},
+		"assistant off":                {false, "gemini", "sealed-key", domain.VoiceOff},
+		"no key":                       {true, "gemini", "", domain.VoiceOff},
+		"nothing":                      {false, "gemini", "", domain.VoiceOff},
+	}
+	ids := map[string]int64{}
+	var n int64 = 100
+	for name, h := range homes {
+		n++
+		var id int64
+		mustNoErr(t, "user", pool.QueryRow(ctx, `INSERT INTO users (telegram_id, chat_id) VALUES ($1, $1) RETURNING id`, n).Scan(&id))
+		_, err = pool.Exec(ctx, `INSERT INTO home_settings (user_id, assistant_enabled, assistant_provider, ocr_gemini_key) VALUES ($1, $2, $3, $4)`,
+			id, h.assistant, h.provider, h.key)
+		mustNoErr(t, "settings before the migration: "+name, err)
+		ids[name] = id
+	}
+
+	_, err = provider.Up(ctx)
+	mustNoErr(t, "migrate up", err)
+	for name, h := range homes {
+		var v domain.VoiceSettings
+		mustNoErr(t, "voice of "+name, pool.QueryRow(ctx, `
+SELECT voice_provider, voice_local_url, voice_local_model, voice_ollama_model, voice_language, voice_fallback
+  FROM home_settings WHERE user_id = $1`, ids[name]).Scan(&v.Provider, &v.LocalURL, &v.LocalModel, &v.OllamaModel, &v.Language, &v.Fallback))
+		if v != (domain.VoiceSettings{Provider: h.want}) {
+			t.Errorf("%s: voice = %+v, want only the provider %q", name, v, h.want)
+		}
+	}
+	// A home that registers after the migration has it off.
+	var fresh string
+	mustNoErr(t, "user", pool.QueryRow(ctx, `INSERT INTO users (telegram_id, chat_id) VALUES (999, 999) RETURNING id`).Scan(&n))
+	mustNoErr(t, "new settings", pool.QueryRow(ctx, `INSERT INTO home_settings (user_id) VALUES ($1) RETURNING voice_provider`, n).Scan(&fresh))
+	if fresh != domain.VoiceOff {
+		t.Errorf("a new home listens with %q", fresh)
+	}
+	_, err = provider.DownTo(ctx, 30)
+	mustNoErr(t, "migrate down to 30", err)
+}
+
 func TestHomeSettingsMetersAndOCR(t *testing.T) {
 	db := newTestDB(t)
 	ctx, settings := db.ctx, db.repos.HomeSettings

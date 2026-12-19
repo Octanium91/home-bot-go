@@ -309,7 +309,35 @@ func ValidateSettings(s *domain.HomeSettings) error {
 		}
 		seen[m] = true
 	}
+	if err := ValidateVoice(s.Voice); err != nil {
+		return err
+	}
 	return ValidateOCR(s.OCR)
+}
+
+// ValidateVoice checks the speech recognition settings: a known provider
+// and language hint, an http(s) address of the local server, model names
+// without spaces. A provider that is picked and not set up yet (no address,
+// no model) is valid: it only does not listen.
+func ValidateVoice(v domain.VoiceSettings) error {
+	if !slices.Contains(domain.VoiceProviders, v.Provider) {
+		return invalid(ReasonVoiceProvider)
+	}
+	if !slices.Contains(domain.VoiceLanguages, v.Language) {
+		return invalid(ReasonLanguage)
+	}
+	if v.LocalURL != "" {
+		u, err := url.Parse(v.LocalURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || len(v.LocalURL) > maxURLLen {
+			return invalid(ReasonURL)
+		}
+	}
+	for _, m := range []string{v.LocalModel, v.OllamaModel} {
+		if len(m) > maxModelLen || strings.ContainsFunc(m, unicode.IsSpace) {
+			return invalid(ReasonModel)
+		}
+	}
+	return nil
 }
 
 // Limits of the photo reader settings.

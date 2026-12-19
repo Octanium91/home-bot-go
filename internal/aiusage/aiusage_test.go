@@ -82,3 +82,26 @@ func TestPriceCost(t *testing.T) {
 		t.Errorf("cost = %v", got)
 	}
 }
+
+// TestBilled: what runs on the home's own machine costs nothing, whatever
+// price somebody set for a model of the same name.
+func TestBilled(t *testing.T) {
+	for provider, want := range map[string]bool{"gemini": true, "ollama": false, "local": false} {
+		if Billed(provider) != want {
+			t.Errorf("Billed(%q) = %v", provider, !want)
+		}
+	}
+	rows := []domain.AIUsage{
+		{HomeID: 1, Feature: domain.AIVoice, Provider: "local", Model: "whisper", Requests: 4},
+		{HomeID: 1, Feature: domain.AIVoice, Provider: "gemini", Model: "whisper", Requests: 1, PromptTokens: 1_000_000},
+	}
+	s := Summarize(rows, map[string]domain.AIPrice{"whisper": {Model: "whisper", Input: 2}})
+	if v := s.ByFeature[domain.AIVoice]; v.Requests != 5 || v.Cost != 2 || len(s.Models) != 2 {
+		t.Errorf("summary = %+v", s)
+	}
+	for _, m := range s.Models {
+		if m.Provider == "local" && (m.Priced || m.Cost != 0) {
+			t.Errorf("the local server is billed: %+v", m)
+		}
+	}
+}

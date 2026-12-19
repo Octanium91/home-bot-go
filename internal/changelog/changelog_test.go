@@ -25,6 +25,9 @@ func TestFile(t *testing.T) {
 		}
 	}
 	b := Load(nil)
+	if old := b.Until(b.Latest().ID - 1); len(old.Entries()) != len(entries)-1 || old.Latest().ID != entries[1].ID || len(b.Until(0).Entries()) != 0 {
+		t.Errorf("Until: %d entries, latest %d", len(old.Entries()), old.Latest().ID)
+	}
 	if b.Latest().ID != entries[0].ID || len(b.Since(b.Latest().ID-1)) != 1 {
 		t.Errorf("latest %d", b.Latest().ID)
 	}

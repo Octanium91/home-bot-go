@@ -78,6 +78,18 @@ func (b Book) Since(id int) []Entry {
 	return out
 }
 
+// Until returns the book as it was at entry id: that entry and the older
+// ones.
+func (b Book) Until(id int) Book {
+	var out []Entry
+	for _, e := range b.entries {
+		if e.ID <= id {
+			out = append(out, e)
+		}
+	}
+	return Book{entries: out}
+}
+
 // Parse reads the entries of the file and checks them: ids unique and
 // descending, a date, and the same number of lines in every language of the
 // bot.

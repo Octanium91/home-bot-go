@@ -102,6 +102,7 @@ func (b *Bot) moreMenu(ctx context.Context, c *call) (string, *models.InlineKeyb
 	if b.deps.Assistant != nil {
 		rows = append(rows, row(btn(b.t(lang, "assistant.settings.btn_more", map[string]any{"State": b.assistantSummary(lang, st)}), cbSet+"ast")))
 	}
+	rows = append(rows, row(btn(b.t(lang, "voice.settings.btn_more", map[string]any{"State": b.voiceSummary(lang, st)}), cbSet+"stt")))
 	if b.deps.Repos.AIUsage != nil {
 		rows = append(rows, row(btn(b.t(lang, "bot.settings.ai.btn"), cbSet+"aiu")))
 	}
@@ -466,6 +467,8 @@ func (b *Bot) cbSettings(ctx context.Context, c *call, arg string) {
 		b.cbAssistantSettings(ctx, c, strings.Join(parts[1:], ":"))
 	case "aiu":
 		b.cbAIUsage(ctx, c, strings.Join(parts[1:], ":"))
+	case "stt":
+		b.cbVoiceSettings(ctx, c, strings.Join(parts[1:], ":"))
 	case "utilities":
 		if err := b.updateSettings(ctx, c, func(st *domain.HomeSettings) { st.UtilitiesEnabled = !st.UtilitiesEnabled }); err != nil {
 			b.reportError(ctx, c, err)
@@ -702,6 +705,7 @@ func (b *Bot) registerSettingsStates() {
 	b.registerOCRStates()
 	b.registerAssistantStates()
 	b.registerAIUsageStates()
+	b.registerVoiceStates()
 	b.registerListStates()
 	b.registerDeviceStates()
 	b.registerWiFiStates()

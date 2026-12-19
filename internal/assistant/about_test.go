@@ -22,10 +22,11 @@ func TestAboutBot(t *testing.T) {
 		t.Fatal("about_bot offered without the changelog")
 	}
 
-	// Every entry after build 29 noted as build 31; the rows down to build
-	// 27 asked for, however many entries came since.
+	// Every entry after build 29 noted as build 31; the changelog as it was
+	// at entry 21 and its rows down to build 27, however many entries came
+	// since (a tool's answer is cut at maxResultChars, and entries grow).
 	noted, _ := changelog.Stamp(nil, "31")
-	book := changelog.Load(noted)
+	book := changelog.Load(noted).Until(21)
 	limit := book.Latest().ID - 17
 	f.a.SetChanges(&book, func() buildinfo.Info {
 		return buildinfo.Info{Number: "30", Commit: "abcdef0123", Release: true, Date: at(13, 10, 0), Started: at(13, 11, 0)}

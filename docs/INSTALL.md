@@ -49,7 +49,9 @@ cd home-bot
 cp .env.example .env
 ```
 
-`home-bot/` holds `docker-compose.yml`, `.env.example` and this guide. The
+`home-bot/` holds `docker-compose.yml`, `.env.example`, this guide and the
+optional `docker-compose.voice.yml` (a speech server, see
+[Voice messages](#voice-messages-speech-recognition)). The
 compose file runs the image `ghcr.io/octanium91/home-bot-go:build-N`.
 
 Use the compose file of the archive. The `docker-compose.yml` in the
@@ -211,9 +213,88 @@ Ollama or Google key. It starts set to **Google**, but without a Google key
 it does not answer and nothing goes to Google; switch it to the home server
 to keep the questions at home. A local model must support tool
 calling and fit an 8k context (`OLLAMA_CONTEXT_LENGTH=8192`); with no model
-chosen it takes the photo model. **Voice messages** are always heard by
-Gemini, so they need the Google key whichever model answers. A free Google
+chosen it takes the photo model. A free Google
 key allows a few requests a minute and a limited number a day.
+
+### Voice messages: speech recognition
+
+A voice message (up to 90 s) becomes text, and then it is whatever a text
+would be: a question to the assistant, an entry for a list, the value a
+dialogue waits for. Nobody listens until the owner picks who: /settings →
+🧰 More → 🎙 Speech recognition. (A home that used voice before this
+setting existed, with the assistant on and a Google key, stays on Google.)
+The assistant does not have to be on for voice to work.
+
+| Who listens | What it needs | Where the voice goes |
+|---|---|---|
+| 🖥 Speech server | a server with the OpenAI-style `/v1/audio/transcriptions`: whisper.cpp (below) or speaches | stays at home |
+| 🏠 Ollama | a model that takes sound, e.g. `ollama pull gemma4:e4b`, on the Ollama of 📷 Photos | stays at home |
+| ☁️ Google | the Google key of 📷 Photos | to Google; spends tokens |
+
+🔎 Check on that screen asks the chosen one with a second of a tone the bot
+makes itself and tells how long it took; for Ollama it first asks whether
+the model takes sound. 🌐 Language is the hint the model gets: the language
+of who speaks (the default: a Whisper model that guesses mixes Ukrainian
+with Russian), none, or one language for everybody. ☁️ Google if it fails
+lets Google take over from a server of the home that does not answer; it is
+off unless you turn it on, so no tokens are spent behind your back. Every
+transcription is in 📊 AI usage; the home's own servers cost nothing.
+
+**The speech server (whisper.cpp).** The archive has
+`docker-compose.voice.yml`, a second compose file with one service:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.voice.yml up -d
+docker compose -f docker-compose.yml -f docker-compose.voice.yml logs -f whisper
+```
+
+(Or put `COMPOSE_FILE=docker-compose.yml:docker-compose.voice.yml` into
+`.env` once, and plain `docker compose` commands take both. With a
+`docker-compose.override.yml` name it there too, between the two.) At its
+first start the service downloads the model, about 0.9 GB, into the
+`whispermodels` volume; the log then says `whisper server listening`. In
+the bot: 🎙 Speech recognition → 🖥 Speech server, and the address:
+
+* `http://whisper:8080` when the bot runs in Docker's usual network;
+* `http://127.0.0.1:8178` when the bot runs with host networking (above),
+  or as the binary on the same machine.
+
+`.env` sets the rest (all optional):
+
+* `WHISPER_MODEL`: `large-v3-turbo-q8_0` by default, the best for
+  Ukrainian and Russian that is still quick on a processor. `small` or
+  `base` are several times faster and hear worse. The `q5_0` files are
+  smaller but slower on a processor: do not take them for speed.
+* `WHISPER_CPUS` and `WHISPER_THREADS` (4 and 4): how much of the machine a
+  transcription may take. Leave a couple of cores free, so that the bot
+  keeps reading the inverters while somebody talks.
+* `WHISPER_PORT` (8178): the port on `127.0.0.1` of the host. The server
+  has no login: do not publish it to the network.
+* `WHISPER_IMAGE`: the image is pinned to whisper.cpp v1.9.6 for
+  linux/amd64; on linux/arm64 set
+  `ghcr.io/ggml-org/whisper.cpp:main-arm64-96ec4d9823e9d0211944172da35f9f29134af990`.
+  There is no linux/386 image.
+
+How long it takes is an estimate, not a measurement on any particular
+machine: with the default model on four cores of a recent desktop
+processor, expect a few seconds for a short phrase and up to about a minute
+for the full 90 s; an old or small processor takes several times longer
+(pick `small` there). The bot waits up to two minutes and sends one voice
+message at a time to a server of the home.
+
+Another server works the same way if it has the OpenAI-style path: give its
+base address (`/v1/audio/transcriptions` is added) or the whole address of
+its transcription path, and the model if it wants one (speaches does:
+🧠 Model). A whisper.cpp server started by hand needs
+`--inference-path /v1/audio/transcriptions --convert -l auto`.
+
+**Ollama.** Ollama takes WAV only, so the bot decodes the voice message
+first with `opusdec`, which the Docker image carries. The plain binary needs
+it on the machine: `opus-tools` (or `ffmpeg`) from the system's packages;
+without one the bot says so instead of listening. An Ollama from before its
+transcription API answers "too old" in 🔎 Check: update it. One voice
+message at a time, and never together with a photo or an answer of the
+assistant on the same Ollama.
 
 ### Devices: MQTT
 

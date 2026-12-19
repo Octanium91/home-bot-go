@@ -146,6 +146,8 @@ const (
 	ReasonURL = "url"
 	// ReasonModel: a model name is empty, too long or contains spaces.
 	ReasonModel = "model"
+	// ReasonVoiceProvider: the speech recognition provider is not known.
+	ReasonVoiceProvider = "voice_provider"
 	// ReasonAPIKey: the Gemini API key is malformed, or Gemini is switched
 	// on without one.
 	ReasonAPIKey = "api_key"

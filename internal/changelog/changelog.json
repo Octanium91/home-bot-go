@@ -1,5 +1,26 @@
 [
   {
+    "id": 41,
+    "date": "2026-12-19",
+    "lines": {
+      "en": [
+        "🎙 Choose who listens to voice messages: ⚙️ Settings → 🧰 More → 🎙 Speech recognition — a speech server of your own (whisper.cpp), a model of your Ollama that takes sound (e.g. gemma4:e4b), or Google. With the first two the voice stays at home and costs nothing; Google takes over from them only if you allow it. Off for new homes; a home that already used voice stays on Google.",
+        "🎙 Voice no longer needs the assistant: with any provider it adds to lists, answers a dialogue and runs commands. 🔎 Check tells how fast your server answers; 🌐 Language sets the hint (the speaker's language by default).",
+        "🧩 For the speech server there is an optional docker-compose.voice.yml (image ghcr.io/ggml-org/whisper.cpp, v1.9.6; the model, about 0.9 GB, is downloaded at the first start). The bot's image now carries opus-tools (opusdec, about 1.2 MB) to hand voice messages to Ollama."
+      ],
+      "uk": [
+        "🎙 Оберіть, хто слухає голосові: ⚙️ Налаштування → 🧰 Додатково → 🎙 Розпізнавання мовлення — власний сервер мовлення (whisper.cpp), модель вашої Ollama, що вміє слухати звук (наприклад gemma4:e4b), або Google. З першими двома голос лишається вдома й нічого не коштує; Google підхоплює замість них, лише якщо ви дозволите. Для нових домівок вимкнено; дім, що вже користувався голосом, лишається на Google.",
+        "🎙 Голосу більше не потрібен помічник: з будь-яким провайдером він додає до списків, відповідає в діалозі й виконує команди. 🔎 Перевірити покаже, як швидко відповідає ваш сервер; 🌐 Мова задає підказку (типово — мова того, хто говорить).",
+        "🧩 Для сервера мовлення є необов'язковий docker-compose.voice.yml (образ ghcr.io/ggml-org/whisper.cpp, v1.9.6; модель, близько 0,9 ГБ, завантажується під час першого запуску). В образі бота тепер є opus-tools (opusdec, близько 1,2 МБ), щоб передавати голосові до Ollama."
+      ],
+      "ru": [
+        "🎙 Выберите, кто слушает голосовые: ⚙️ Настройки → 🧰 Дополнительно → 🎙 Распознавание речи — свой сервер речи (whisper.cpp), модель вашей Ollama, которая умеет слушать звук (например gemma4:e4b), или Google. С первыми двумя голос остаётся дома и ничего не стоит; Google подхватывает вместо них, только если вы разрешите. Для новых домов выключено; дом, который уже пользовался голосом, остаётся на Google.",
+        "🎙 Голосу больше не нужен помощник: с любым провайдером он добавляет в списки, отвечает в диалоге и выполняет команды. 🔎 Проверить покажет, как быстро отвечает ваш сервер; 🌐 Язык задаёт подсказку (по умолчанию — язык того, кто говорит).",
+        "🧩 Для сервера речи есть необязательный docker-compose.voice.yml (образ ghcr.io/ggml-org/whisper.cpp, v1.9.6; модель, около 0,9 ГБ, скачивается при первом запуске). В образе бота теперь есть opus-tools (opusdec, около 1,2 МБ), чтобы передавать голосовые в Ollama."
+      ]
+    }
+  },
+  {
     "id": 40,
     "date": "2026-12-19",
     "lines": {

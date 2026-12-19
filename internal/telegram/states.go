@@ -64,6 +64,10 @@ const (
 	stSettingsGeminiModel fsm.State = "settings_gemini_model"
 	// stSettingsAssistantModel takes the model of the assistant.
 	stSettingsAssistantModel fsm.State = "settings_assistant_model"
+	// speech recognition (settings_voice.go)
+	stSettingsVoiceURL         fsm.State = "settings_voice_url"
+	stSettingsVoiceModel       fsm.State = "settings_voice_model"
+	stSettingsVoiceOllamaModel fsm.State = "settings_voice_ollama_model"
 	// stSettingsAIPrice takes the price of a model (settings_ai.go).
 	stSettingsAIPrice fsm.State = "settings_ai_price"
 	// the settings of the bot (settings_bot.go)

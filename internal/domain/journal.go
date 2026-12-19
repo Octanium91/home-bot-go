@@ -30,7 +30,8 @@ const (
 	// JournalPeople: the people of the home (invitations, members joining,
 	// their roles, blocks and removals).
 	JournalPeople JournalCategory = "people"
-	// JournalBot: the bot itself (a newer release found).
+	// JournalBot: the bot itself (a newer release found, speech recognition
+	// that failed or fell back).
 	JournalBot JournalCategory = "bot"
 )
 
@@ -100,6 +101,12 @@ const (
 	// A newer release of the bot with news, told to the owner (JournalBot;
 	// internal/telegram/updates.go).
 	EntryUpdateAvailable = "update_available"
+
+	// Speech recognition (JournalBot; internal/telegram/voice.go): Google
+	// took over from the home's server that failed (allowed by the owner),
+	// and a voice message nobody could turn into text.
+	EntryVoiceFallback = "voice_fallback"
+	EntryVoiceFailed   = "voice_failed"
 )
 
 // JournalEntry is one entry of the house event journal.
